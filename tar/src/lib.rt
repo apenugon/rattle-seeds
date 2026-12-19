@@ -14,6 +14,7 @@ use std::string::String;
 use std::vec::Vec;
 
 ghost { from Rattle.tar.specs use BlockAligned, ValidPathLen };
+ghost { from Rattle.tar.types use TarEntry };
 
 /// A single regular file entry inside a `.tar` archive.
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
@@ -164,7 +165,12 @@ fn header_checksum(hdr: &[u8]) -> u64 {
 
 /// Encode regular file entries into a deterministic POSIX USTAR `.tar` archive.
 #[total]
-pub fn encode(entries: &[TarEntry]) -> Result<Vec<u8>, Error> {
+pub fn encode(entries: &[TarEntry]) -> Result<Vec<u8>, Error>
+    ensures {
+        (out : List ℕ) → result ≡ Ok out →
+        BlockAligned (length out) × (1024 ≤ length out)
+    }
+{
     let mut out: Vec<u8> = Vec::new();
     for entry in entries {
         let pbytes = entry.path.as_bytes();
@@ -236,8 +242,10 @@ pub fn encode(entries: &[TarEntry]) -> Result<Vec<u8>, Error> {
         }
     }
     // Two 512-byte zero EOF blocks
-    for _ in 0..1024usize {
-        out.push(0);
+    let eof_blocks: [u8; 1024] = [0; 1024];
+    out.extend_from_slice(eof_blocks.as_slice());
+    if out.len() % 512 != 0 || out.len() < 1024 {
+        return Err(Error::TruncatedArchive);
     }
     Ok(out)
 }
@@ -265,15 +273,22 @@ fn cstr_to_string(bs: &[u8]) -> Result<String, Error> {
 /// and path safety. Directories (`'5'`) are validated and skipped; regular files
 /// (`'0'` / `'\0'`) are returned; symlinks/hardlinks/devices are rejected.
 #[total]
-pub fn decode(archive: &[u8]) -> Result<Vec<TarEntry>, Error> {
+pub fn decode(archive: &[u8]) -> Result<Vec<TarEntry>, Error>
+    ensures {
+        (es : List TarEntry) → result ≡ Ok es →
+        BlockAligned (length archive.now) × (length es ≤ length archive.now / 512)
+    }
+{
     if archive.len() % 512 != 0 {
         return Err(Error::TruncatedArchive);
     }
     let max_blocks = archive.len() / 512;
     let mut entries: Vec<TarEntry> = Vec::new();
     let mut pos: usize = 0;
+    let mut blk: usize = 0;
 
-    for _ in 0..max_blocks {
+    while blk < max_blocks {
+        blk += 1;
         if pos >= archive.len() {
             break;
         }

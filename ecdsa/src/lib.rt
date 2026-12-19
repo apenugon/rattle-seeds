@@ -732,7 +732,14 @@ fn verify_prehash_curve(
 
 /// Reads a single DER length field (short form or 1-byte long form `0x81`).
 #[total]
-fn read_der_len(buf: &[u8], pos: usize) -> Option<(usize, usize)> {
+fn read_der_len(buf: &[u8], pos: usize) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ pos < pair.1
+        ]
+    }
+{
     let first = buf.get(pos).copied()?;
     if first < 0x80 {
         Some((first as usize, pos + 1))
@@ -749,7 +756,14 @@ fn read_der_len(buf: &[u8], pos: usize) -> Option<(usize, usize)> {
 
 /// Reads a positive ASN.1 DER `INTEGER` TLV, stripping a single canonical leading `0x00` sign byte.
 #[total]
-fn read_der_pos_int<'a>(buf: &'a [u8], pos: usize) -> Option<(&'a [u8], usize)> {
+fn read_der_pos_int<'a>(buf: &'a [u8], pos: usize) -> Option<(&'a [u8], usize)>
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (0 < length pair.0.now) × (pos + length pair.0.now < pair.1) × (pair.1 ≤ length buf.now)
+        ]
+    }
+{
     if buf.get(pos).copied()? != 0x02 {
         return None;
     }
@@ -781,7 +795,14 @@ fn read_der_pos_int<'a>(buf: &'a [u8], pos: usize) -> Option<(&'a [u8], usize)> 
 /// Parses a strict ASN.1 DER ECDSA signature `SEQUENCE { INTEGER r, INTEGER s }`.
 /// Returns `Some((r_be_bytes, s_be_bytes))` with any canonical leading `0x00` sign byte stripped.
 #[total]
-pub fn parse_der_signature<'a>(der: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+pub fn parse_der_signature<'a>(der: &'a [u8]) -> Option<(&'a [u8], &'a [u8])>
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (0 < length pair.0.now) × (0 < length pair.1.now) × (length pair.0.now + length pair.1.now + 6 ≤ length der.now)
+        ]
+    }
+{
     if der.get(0).copied()? != 0x30 {
         return None;
     }
@@ -792,7 +813,7 @@ pub fn parse_der_signature<'a>(der: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
     }
     let (r, after_r) = read_der_pos_int(der, body_start)?;
     let (s, after_s) = read_der_pos_int(der, after_r)?;
-    if after_s != der.len() {
+    if after_s != der.len() || r.len() + s.len() + 6 > der.len() {
         return None;
     }
     Some((r, s))
@@ -802,14 +823,26 @@ pub fn parse_der_signature<'a>(der: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
 
 /// Verifies an ECDSA P-256 signature `(r, s)` over a precomputed 32-byte SHA-256 digest.
 #[total]
-pub fn verify_p256_prehash(pubkey: &[u8], hash: &[u8; 32], r: &[u8], s: &[u8]) -> bool {
+pub fn verify_p256_prehash(pubkey: &[u8], hash: &[u8; 32], r: &[u8], s: &[u8]) -> bool
+    ensures {
+        result ≡ true →
+        P256PubkeyLen (length pubkey.now)
+        × (0 < length r.now) × (length r.now ≤ 32)
+        × (0 < length s.now) × (length s.now ≤ 32)
+    }
+{
+    if pubkey.len() != 65 || r.is_empty() || r.len() > 32 || s.is_empty() || s.len() > 32 {
+        return false;
+    }
     let curve = p256_curve();
     verify_prehash_curve(pubkey, hash.as_slice(), r, s, &curve)
 }
 
 /// Verifies an ASN.1 DER ECDSA P-256 (`ecdsa_secp256r1_sha256`) signature over `msg`.
 #[total]
-pub fn verify_p256_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool {
+pub fn verify_p256_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool
+    ensures { result ≡ true → P256PubkeyLen (length pubkey.now) × (8 ≤ length der_sig.now) }
+{
     let (r, s) = match parse_der_signature(der_sig) {
         Some(pair) => pair,
         None => return false,
@@ -820,14 +853,26 @@ pub fn verify_p256_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool {
 
 /// Verifies an ECDSA P-384 signature `(r, s)` over a precomputed 48-byte SHA-384 digest.
 #[total]
-pub fn verify_p384_prehash(pubkey: &[u8], hash: &[u8; 48], r: &[u8], s: &[u8]) -> bool {
+pub fn verify_p384_prehash(pubkey: &[u8], hash: &[u8; 48], r: &[u8], s: &[u8]) -> bool
+    ensures {
+        result ≡ true →
+        P384PubkeyLen (length pubkey.now)
+        × (0 < length r.now) × (length r.now ≤ 48)
+        × (0 < length s.now) × (length s.now ≤ 48)
+    }
+{
+    if pubkey.len() != 97 || r.is_empty() || r.len() > 48 || s.is_empty() || s.len() > 48 {
+        return false;
+    }
     let curve = p384_curve();
     verify_prehash_curve(pubkey, hash.as_slice(), r, s, &curve)
 }
 
 /// Verifies an ASN.1 DER ECDSA P-384 (`ecdsa_secp384r1_sha384`) signature over `msg`.
 #[total]
-pub fn verify_p384_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool {
+pub fn verify_p384_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool
+    ensures { result ≡ true → P384PubkeyLen (length pubkey.now) × (8 ≤ length der_sig.now) }
+{
     let (r, s) = match parse_der_signature(der_sig) {
         Some(pair) => pair,
         None => return false,

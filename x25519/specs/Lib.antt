@@ -2,9 +2,31 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Formal specifications for RFC 7748 X25519 Curve25519 scalar multiplication.
-from Prim.Native.Nat use ℕ
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
 -- X25519 keys and shared secrets are always 32 bytes.
 abbrev pub KeyBytes : ℕ → Type 0
 KeyBytes n = n ≡ 32
+
+-- RFC 7748 Section 5 scalar byte clamping specifications:
+-- byte 0 has low 3 bits cleared; byte 31 has bit 7 cleared and bit 6 set.
+abbrev pub clamp_byte0_spec : ℕ → ℕ
+clamp_byte0_spec b = bit_and b 248
+
+abbrev pub clamp_byte31_spec : ℕ → ℕ
+clamp_byte31_spec b = bit_or (bit_and b 127) 64
+
+-- Constant-time bitwise-OR fold over a byte slice.
+unfoldable pub or_fold : ℕ → List ℕ → ℕ
+or_fold acc [] = acc
+or_fold acc (b ∷ rest) = or_fold (bit_or acc b) rest
+
+-- Exact constant-time all-zero specification.
+abbrev pub is_all_zero_spec : List ℕ → Bool
+is_all_zero_spec bs = eqb (or_fold 0 bs) 0

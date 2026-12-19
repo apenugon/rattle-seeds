@@ -2,9 +2,56 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Formal specifications for RFC 8439 ChaCha20-Poly1305 AEAD.
-from Prim.Native.Nat use ℕ, ◌+◌
+
+from Prim.Native.Nat use bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
--- ChaCha20-Poly1305 appends a 16-byte authentication tag.
-abbrev pub SealedLen : ℕ → ℕ → Type 0
-SealedLen pt_len ct_len = ct_len ≡ pt_len + 16
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
+
+-- RFC 8439 Section 2.1 ChaCha20 quarter round specification
+abbrev pub quarter_round_spec : ℕ → ℕ → ℕ → ℕ → List ℕ
+quarter_round_spec a0 b0 c0 d0 =
+  let a1 = add32 a0 b0 in
+  let d1 = rotate_left 32 (bit_xor d0 a1) 16 in
+  let c1 = add32 c0 d1 in
+  let b1 = rotate_left 32 (bit_xor b0 c1) 12 in
+  let a2 = add32 a1 b1 in
+  let d2 = rotate_left 32 (bit_xor d1 a2) 8 in
+  let c2 = add32 c1 d2 in
+  let b2 = rotate_left 32 (bit_xor b1 c2) 7 in
+  a2 ∷ b2 ∷ c2 ∷ d2 ∷ []
+
+abbrev pub BlockBytes : ℕ → Type 0
+BlockBytes n = n ≡ 64
+
+abbrev pub TagBytes : ℕ → Type 0
+TagBytes n = n ≡ 16
+
+abbrev pub SealedLen : ℕ → ℕ
+SealedLen n = n + 16
+
+-- Exact 16-byte constant-time equality specification
+abbrev pub diff16 : List ℕ → List ℕ → ℕ
+diff16 a b =
+  bit_or (bit_xor (get_or a 0 0) (get_or b 0 0))
+  (bit_or (bit_xor (get_or a 1 0) (get_or b 1 0))
+  (bit_or (bit_xor (get_or a 2 0) (get_or b 2 0))
+  (bit_or (bit_xor (get_or a 3 0) (get_or b 3 0))
+  (bit_or (bit_xor (get_or a 4 0) (get_or b 4 0))
+  (bit_or (bit_xor (get_or a 5 0) (get_or b 5 0))
+  (bit_or (bit_xor (get_or a 6 0) (get_or b 6 0))
+  (bit_or (bit_xor (get_or a 7 0) (get_or b 7 0))
+  (bit_or (bit_xor (get_or a 8 0) (get_or b 8 0))
+  (bit_or (bit_xor (get_or a 9 0) (get_or b 9 0))
+  (bit_or (bit_xor (get_or a 10 0) (get_or b 10 0))
+  (bit_or (bit_xor (get_or a 11 0) (get_or b 11 0))
+  (bit_or (bit_xor (get_or a 12 0) (get_or b 12 0))
+  (bit_or (bit_xor (get_or a 13 0) (get_or b 13 0))
+  (bit_or (bit_xor (get_or a 14 0) (get_or b 14 0))
+          (bit_xor (get_or a 15 0) (get_or b 15 0))))))))))))))))

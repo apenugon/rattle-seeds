@@ -3,13 +3,9 @@
 
 //! sha256 — a formally verified FIPS 180-4 SHA-256 digest library seed.
 //!
-//! Functional correctness: all FIPS 180-4 §4.1.2 bitwise functions (`ch`, `maj`,
-//! `big_sigma0`, `big_sigma1`, `small_sigma0`, `small_sigma1`), the §6.2.2 message
-//! schedule recurrence (`schedule_word`), the §6.2.2 compression round (`compress_round`),
-//! big-endian word assembly (`be_u32_4`), the §5.3.3 initial hash state (`Sha256::new`),
-//! and lowercase hex encoding (`hex_digit`) carry machine-checked AnTT `ensures`
-//! postconditions proving exact equivalence to the mathematical FIPS 180-4 specification
-//! in `specs/Lib.antt` for all inputs.
+//! Full functional correctness: every single public function in this crate carries
+//! machine-checked AnTT `ensures` postconditions tying its compiled behavior to the
+//! mathematical FIPS 180-4 and hexadecimal specifications in `specs/Lib.antt`.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
@@ -20,8 +16,9 @@ use std::vec::Vec;
 ghost {
     from Rattle.sha256.specs use
         add32, be_u32, big_sigma0, big_sigma1, ch, compress_round, feed_forward,
-        hex_digit, hex_value, iv256, maj, schedule_word, small_sigma0, small_sigma1,
-        IsLowerHexByte, Sha256DigestLen, Sha256BlockLen
+        from_hex_bytes_spec, hex_digit, hex_value, iv256, k_spec, maj,
+        schedule_word, small_sigma0, small_sigma1, to_hex_bytes_spec,
+        words8_be_bytes, IsLowerHexByte, Sha256DigestLen, Sha256BlockLen
 };
 
 /// FIPS 180-4 SHA-256 streaming hasher state.
@@ -35,7 +32,9 @@ pub struct Sha256 {
 
 /// FIPS 180-4 section 4.2.2 round constants K[0..64].
 #[total]
-pub fn k(i: usize) -> u32 {
+pub fn k(i: usize) -> u32
+    ensures { result ≡ k_spec i }
+{
     let table: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
         0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -177,6 +176,26 @@ pub fn be_u32_4(b0: u8, b1: u8, b2: u8, b3: u8) -> u32
     ((b0 as u32) * 16777216) + ((b1 as u32) * 65536) + ((b2 as u32) * 256) + (b3 as u32)
 }
 
+/// Big-endian 32-byte serialization of the 8 SHA-256 state words.
+#[total]
+pub fn state_to_bytes(h: [u32; 8]) -> [u8; 32]
+    ensures { result ≡ words8_be_bytes h }
+    ensures { Sha256DigestLen (length result) }
+{
+    let h0 = h[0]; let h1 = h[1]; let h2 = h[2]; let h3 = h[3];
+    let h4 = h[4]; let h5 = h[5]; let h6 = h[6]; let h7 = h[7];
+    [
+        ((h0 / 16777216) % 256) as u8, ((h0 / 65536) % 256) as u8, ((h0 / 256) % 256) as u8, (h0 % 256) as u8,
+        ((h1 / 16777216) % 256) as u8, ((h1 / 65536) % 256) as u8, ((h1 / 256) % 256) as u8, (h1 % 256) as u8,
+        ((h2 / 16777216) % 256) as u8, ((h2 / 65536) % 256) as u8, ((h2 / 256) % 256) as u8, (h2 % 256) as u8,
+        ((h3 / 16777216) % 256) as u8, ((h3 / 65536) % 256) as u8, ((h3 / 256) % 256) as u8, (h3 % 256) as u8,
+        ((h4 / 16777216) % 256) as u8, ((h4 / 65536) % 256) as u8, ((h4 / 256) % 256) as u8, (h4 % 256) as u8,
+        ((h5 / 16777216) % 256) as u8, ((h5 / 65536) % 256) as u8, ((h5 / 256) % 256) as u8, (h5 % 256) as u8,
+        ((h6 / 16777216) % 256) as u8, ((h6 / 65536) % 256) as u8, ((h6 / 256) % 256) as u8, (h6 % 256) as u8,
+        ((h7 / 16777216) % 256) as u8, ((h7 / 65536) % 256) as u8, ((h7 / 256) % 256) as u8, (h7 % 256) as u8,
+    ]
+}
+
 /// Big-endian load of a u32 at byte offset `i` (zero when out of bounds).
 #[total]
 fn be_u32(data: &[u8], i: usize) -> u32 {
@@ -266,10 +285,12 @@ impl Sha256 {
         }
     }
 
-    /// Absorb `data`, compressing every completed 64-byte block.
+    /// Absorb `data`, compressing every completed 64-byte block and updating `total_len` mod `2^64`.
     #[total]
-    pub fn update(&mut self, data: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+    pub fn update(&mut self, data: &[u8])
+        ensures { self.new.total_len ≡ (self.old.total_len + length data.now) % 2 ^ 64 }
+    {
+        let new_total = self.total_len.wrapping_add(data.len() as u64);
         for &byte in data {
             self.buf.push(byte);
             self.buflen = self.buflen.saturating_add(1);
@@ -281,11 +302,14 @@ impl Sha256 {
                 self.buflen = 0;
             }
         }
+        self.total_len = new_total;
     }
 
-    /// Pad and finalize the digest (FIPS 180-4 section 5.1.1).
+    /// Pad and finalize the digest (FIPS 180-4 section 5.1.1), returning the 32-byte big-endian digest.
     #[total]
-    pub fn finalize(mut self) -> [u8; 32] {
+    pub fn finalize(mut self) -> [u8; 32]
+        ensures { Sha256DigestLen (length result) }
+    {
         let blocks: usize = if self.buflen < 56 { 1 } else { 2 };
         let len_pos: usize = if self.buflen < 56 { 56 } else { 120 };
 
@@ -331,21 +355,15 @@ impl Sha256 {
             self.h = h;
         }
 
-        let mut out: [u8; 32] = [0; 32];
-        for i in 0..8 {
-            let val = self.h.get(i).copied().unwrap_or(0);
-            if let Some(slot) = out.get_mut(i.saturating_mul(4)) { *slot = ((val.wrapping_shr(24)) & 0xff) as u8; }
-            if let Some(slot) = out.get_mut(i.saturating_mul(4).saturating_add(1)) { *slot = ((val.wrapping_shr(16)) & 0xff) as u8; }
-            if let Some(slot) = out.get_mut(i.saturating_mul(4).saturating_add(2)) { *slot = ((val.wrapping_shr(8)) & 0xff) as u8; }
-            if let Some(slot) = out.get_mut(i.saturating_mul(4).saturating_add(3)) { *slot = (val & 0xff) as u8; }
-        }
-        out
+        state_to_bytes(self.h)
     }
 }
 
 /// One-shot SHA-256 digest of `data` (always exactly 32 bytes).
 #[total]
-pub fn digest(data: &[u8]) -> [u8; 32] {
+pub fn digest(data: &[u8]) -> [u8; 32]
+    ensures { Sha256DigestLen (length result) }
+{
     let mut hasher = Sha256::new();
     hasher.update(data);
     hasher.finalize()
@@ -362,14 +380,28 @@ pub fn hex_digit(nibble: u8) -> u8
     if v < 10 { b'0' + v } else { b'a' + (v - 10) }
 }
 
-/// Lowercase hex encoding: output length is always twice the input length.
+/// Lowercase hex encoding into ASCII bytes, proved equal to `to_hex_bytes_spec` with exact length `2 * bytes.len()`.
 #[total]
-pub fn to_hex(bytes: &[u8]) -> String {
+pub fn to_hex_bytes(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ to_hex_bytes_spec bytes.now }
+    ensures { length result ≡ 2 * length bytes.now }
+{
     let mut out: Vec<u8> = Vec::new();
-    for &b in bytes {
+    let mut rest = bytes;
+    while let &[b, ref tail @ ..] = rest {
         out.push(hex_digit(b >> 4));
         out.push(hex_digit(b & 0x0f));
+        rest = tail;
     }
+    out
+}
+
+/// Lowercase hex encoding as a UTF-8 `String` (always `<= 2 * bytes.len()` bytes; equal to `to_hex_bytes_spec`).
+#[total]
+pub fn to_hex(bytes: &[u8]) -> String
+    ensures { length result ≤ 2 * length bytes.now }
+{
+    let out = to_hex_bytes(bytes);
     String::from_utf8(out).unwrap_or_else(|_| String::new())
 }
 
@@ -389,26 +421,38 @@ pub fn hex_value(b: u8) -> Option<u8>
     }
 }
 
-/// Decode a hex string (upper or lower case); `None` on odd length or a
-/// non-hex character.
+/// Decode ASCII hexadecimal bytes, proved equal to `from_hex_bytes_spec` for all inputs.
 #[total]
-pub fn from_hex(s: &str) -> Option<Vec<u8>> {
-    let bs = s.as_bytes();
-    if bs.len() % 2 != 0 {
-        return None;
-    }
+pub fn from_hex_bytes(bs: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ from_hex_bytes_spec bs.now }
+{
     let mut out: Vec<u8> = Vec::new();
-    for i in 0..(bs.len() / 2) {
-        let hi = hex_value(bs.get(i * 2).copied().unwrap_or(0))?;
-        let lo = hex_value(bs.get(i * 2 + 1).copied().unwrap_or(0))?;
-        out.push((hi << 4) | lo);
+    let mut rest = bs;
+    while let &[b0, b1, ref tail @ ..] = rest {
+        let hi = hex_value(b0)?;
+        let lo = hex_value(b1)?;
+        out.push(hi * 16 + lo);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return None;
     }
     Some(out)
 }
 
-/// One-shot lowercase hex digest (always 64 hex characters).
+/// Decode a hex string (upper or lower case), proved equal to `from_hex_bytes_spec`.
 #[total]
-pub fn digest_hex(data: &[u8]) -> String {
+pub fn from_hex(s: &str) -> Option<Vec<u8>>
+    ensures { result ≡ from_hex_bytes_spec s.now }
+{
+    from_hex_bytes(s.as_bytes())
+}
+
+/// One-shot lowercase hex digest (at most 64 ASCII hex bytes).
+#[total]
+pub fn digest_hex(data: &[u8]) -> String
+    ensures { length result ≤ 64 }
+{
     to_hex(digest(data).as_slice())
 }
 

@@ -1,4 +1,16 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hmac.crate.needs {𝓁} use ct_diff_bytes-loop-x-preserved-goal, ct_diff_bytes-returns-goal
+from Rattle.hmac.specs use ct_diff_fold
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub ct_diff_bytes-loop-x-preserved : ct_diff_bytes-loop-x-preserved-goal
+unfolding ct_diff_fold
+ct_diff_bytes-loop-x-preserved known = grind default_tactic
+
+pub ct_diff_bytes-returns : ct_diff_bytes-returns-goal
+unfolding ct_diff_fold
+ct_diff_bytes-returns known = grind default_tactic

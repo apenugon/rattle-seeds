@@ -3,20 +3,19 @@
 
 //! Formally verified IEEE 802.3 CRC-32 checksum (RFC 1952 gzip polynomial `0xEDB88320`).
 //!
-//! Functional correctness: RFC 1952 §2.1.3 bit-level CRC recurrence (`crc_bit_step`),
-//! 8-bit processing (`crc_byte_bits`), byte-level step (`crc_step_byte`), initial state (`crc_init`),
-//! and final XOR (`crc_finalize`) carry machine-checked AnTT `ensures` postconditions proving exact
-//! equivalence to the mathematical IEEE 802.3 specification in `specs/Lib.antt`.
-//!
-//! Every function in this crate is `#[total]` — guaranteed to terminate and never panic.
+//! Full functional correctness: every single public function in this crate carries a
+//! machine-checked AnTT `ensures` postcondition proving exact equivalence to the
+//! mathematical RFC 1952 IEEE 802.3 CRC-32 specification in `specs/Lib.antt` for
+//! arbitrary-length byte slices.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use std::string::String;
-use std::vec::Vec;
-
-ghost { from Rattle.crc32.specs use poly_ieee, crc_bit_step, crc_byte_bits, crc_step_byte, crc_init, crc_finalize, ValidCrc32 };
+ghost {
+    from Rattle.crc32.specs use
+        poly_ieee, crc_bit_step, crc_byte_bits, crc_step_byte, crc_init, crc_finalize,
+        crc32_fold, crc32_update_spec, crc32_spec, crc32_bytes_le_spec, ValidCrc32
+};
 
 const POLY: u32 = 0xEDB8_8320;
 
@@ -60,17 +59,22 @@ pub fn crc_finalize(crc: u32) -> u32
     crc ^ 0xFFFF_FFFF
 }
 
+/// Fold the RFC 1952 IEEE 802.3 CRC-32 recurrence over an arbitrary byte slice.
+#[total]
+pub fn crc32_fold(mut state: u32, mut rest: &[u8]) -> u32
+    ensures { result ≡ crc32_fold state rest.now }
+{
+    while let &[first, ref tail @ ..] = rest {
+        state = crc_step_byte(state, first);
+        rest = tail;
+    }
+    state
+}
+
 /// Incremental IEEE 802.3 CRC-32 hasher.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub struct Crc32 {
     state: u32,
-}
-
-#[total]
-fn step_byte(mut crc: u32, byte: u8) -> u32
-    ensures { result ≡ crc_step_byte crc byte }
-{
-    crc_step_byte(crc, byte)
 }
 
 impl Crc32 {
@@ -84,54 +88,46 @@ impl Crc32 {
 
     /// Feed a slice of bytes into the running CRC-32 state.
     #[total]
-    pub fn update(&mut self, data: &[u8]) {
-        let mut s = self.state;
-        for &b in data {
-            s = step_byte(s, b);
-        }
-        self.state = s;
+    pub fn update(&mut self, data: &[u8])
+        ensures { self.new.state ≡ crc32_fold self.old.state data.now }
+    {
+        self.state = crc32_fold(self.state, data);
     }
 
     /// Return the finalized IEEE 802.3 CRC-32 checksum (RFC 1952 final XOR).
     #[total]
-    pub fn finalize(mut self) -> u32
+    pub fn finalize(self) -> u32
         ensures { result ≡ crc_finalize self.state }
         ensures { ValidCrc32 result }
     {
-        self.state ^ 0xFFFF_FFFF
+        crc_finalize(self.state)
     }
 }
 
 /// Update an already-finalized CRC-32 checksum with additional `data`.
 #[total]
 pub fn crc32_update(running: u32, data: &[u8]) -> u32
+    ensures { result ≡ crc32_update_spec running data.now }
     ensures { ValidCrc32 result }
 {
-    let mut s = running ^ 0xFFFF_FFFF;
-    for &b in data {
-        s = step_byte(s, b);
-    }
-    s ^ 0xFFFF_FFFF
+    crc_finalize(crc32_fold(crc_finalize(running), data))
 }
 
 /// Compute the IEEE 802.3 CRC-32 checksum of `data`.
 #[total]
 pub fn crc32(data: &[u8]) -> u32
+    ensures { result ≡ crc32_spec data.now }
     ensures { ValidCrc32 result }
 {
-    crc32_update(0, data)
+    crc_finalize(crc32_fold(crc_init(), data))
 }
 
 /// Compute the CRC-32 checksum encoded as 4 little-endian bytes (RFC 1952 trailer order).
 #[total]
-pub fn crc32_bytes_le(data: &[u8]) -> [u8; 4] {
-    let c = crc32(data);
-    [
-        (c & 0xff) as u8,
-        ((c >> 8) & 0xff) as u8,
-        ((c >> 16) & 0xff) as u8,
-        ((c >> 24) & 0xff) as u8,
-    ]
+pub fn crc32_bytes_le(data: &[u8]) -> [u8; 4]
+    ensures { result ≡ crc32_bytes_le_spec data.now }
+{
+    crc32(data).to_le_bytes()
 }
 
 #[test]

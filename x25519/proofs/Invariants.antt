@@ -1,0 +1,16 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.x25519.crate.given {𝓁} use bytes_or_fold-given
+from Rattle.x25519.specs use or_fold
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub bytes_or_fold : bytes_or_fold-given
+bytes_or_fold = record {
+  loop-rest = λ now.
+      or_fold now.acc now.rest.now ≡ or_fold now.args.acc now.args.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+}

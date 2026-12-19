@@ -3,10 +3,21 @@
 
 -- Formal specifications for RFC 1952 gzip framing over verified DEFLATE + CRC-32.
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
 
 -- Minimum valid RFC 1952 gzip stream size: 10-byte header + 8-byte trailer = 18 bytes.
 abbrev pub MinGzipBytes : ℕ → Type 0
 MinGzipBytes n = 18 ≤ n
+
+-- Valid RFC 1952 gzip magic & DEFLATE method header bytes (ID1=0x1f, ID2=0x8b, CM=0x08).
+abbrev pub HasGzipHeader : List ℕ → Type 0
+HasGzipHeader bs =
+  (MinGzipBytes (length bs))
+  × (get_or bs 0 0 ≡ 0x1f)
+  × (get_or bs 1 0 ≡ 0x8b)
+  × (get_or bs 2 0 ≡ 0x08)
 
 -- Upper bound on RFC 1952 gzip output length for `n` input bytes:
 -- 10-byte header + stored DEFLATE bound + 8-byte CRC-32/ISIZE trailer.

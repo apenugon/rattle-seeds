@@ -10,6 +10,7 @@
 #![total(derives)]
 
 ghost { from Rattle.x509.specs use ValidP256KeyLen, ValidP384KeyLen, BoundedAdvance };
+ghost { from Rattle.x509.types use Certificate };
 
 use base64::decode as base64_decode;
 use ecdsa::{verify_p256_der, verify_p384_der};
@@ -346,7 +347,14 @@ fn parse_extensions(buf: &[u8], ext_outer: &Tlv, is_ca: &mut bool, dns_sans: &mu
 
 /// Parses a DER-encoded X.509 certificate.
 #[total]
-pub fn parse_cert(der: &[u8]) -> Result<Certificate, Error> {
+pub fn parse_cert(der: &[u8]) -> Result<Certificate, Error>
+    ensures {
+        elim result [
+          | Err _ ↦ ⊤
+          | Ok c ↦ (0 < length c.tbs_raw) × (0 < length c.issuer_raw) × (0 < length c.subject_raw) × (length c.tbs_raw ≤ length der.now)
+        ]
+    }
+{
     let root = match parse_tlv(der, 0, der.len()) {
         Some(t) => t,
         None => return Err(Error::MalformedDer),
@@ -488,6 +496,10 @@ pub fn parse_cert(der: &[u8]) -> Result<Certificate, Error> {
         opt_pos = opt_tlv.val_end;
     }
 
+    if tbs_raw.is_empty() || issuer_raw.is_empty() || subject_raw.is_empty() || tbs_raw.len() > der.len() {
+        return Err(Error::MalformedDer);
+    }
+
     Ok(Certificate {
         tbs_raw,
         sig_alg,
@@ -524,7 +536,9 @@ fn starts_with_at(haystack: &[u8], pos: usize, needle: &[u8]) -> bool {
 
 /// Parses all `-----BEGIN CERTIFICATE-----` blocks from a PEM bundle into DER byte vectors.
 #[total]
-pub fn parse_pem_bundle(pem: &str) -> Vec<Vec<u8>> {
+pub fn parse_pem_bundle(pem: &str) -> Vec<Vec<u8>>
+    ensures { length result ≤ length pem.now }
+{
     let bytes = pem.as_bytes();
     let begin = b"-----BEGIN CERTIFICATE-----";
     let end = b"-----END CERTIFICATE-----";
@@ -533,8 +547,10 @@ pub fn parse_pem_bundle(pem: &str) -> Vec<Vec<u8>> {
     let mut b64_buf: Vec<u8> = Vec::new();
 
     let mut i: usize = 0;
+    let mut step: usize = 0;
     let n = bytes.len();
-    for _ in 0..n {
+    while step < n {
+        step += 1;
         if i >= n {
             break;
         }
@@ -597,7 +613,9 @@ fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
 /// Checks whether a certificate DNS SAN `pattern` matches `host` (RFC 6125):
 /// exact case-insensitive match or single-label left-most wildcard (`*.example.com`).
 #[total]
-pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool {
+pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool
+    ensures { result ≡ true → (0 < length pattern.now) × (0 < length host.now) }
+{
     if pattern.is_empty() || host.is_empty() {
         return false;
     }
@@ -653,8 +671,13 @@ pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool {
 
 /// Returns `true` if any `dNSName` SAN on `cert` matches `host`.
 #[total]
-pub fn cert_matches_host(cert: &Certificate, host: &str) -> bool {
+pub fn cert_matches_host(cert: &Certificate, host: &str) -> bool
+    ensures { result ≡ true → (0 < length cert.now.dns_sans) × (0 < length host.now) }
+{
     let host_bytes = host.as_bytes();
+    if host_bytes.is_empty() || cert.dns_sans.is_empty() {
+        return false;
+    }
     for i in 0..cert.dns_sans.len() {
         if let Some(san) = cert.dns_sans.get(i) {
             if dns_name_matches(san.as_slice(), host_bytes) {
@@ -670,11 +693,24 @@ pub fn cert_matches_host(cert: &Certificate, host: &str) -> bool {
 /// Verifies that `child` was cryptographically signed by `issuer` (matching DN,
 /// `issuer.is_ca == true`, and valid ECDSA P-256 or P-384 signature over `child.tbs_raw`).
 #[total]
-pub fn verify_cert_signed_by(child: &Certificate, issuer: &Certificate) -> bool {
+pub fn verify_cert_signed_by(child: &Certificate, issuer: &Certificate) -> bool
+    ensures {
+        result ≡ true →
+        (issuer.now.is_ca ≡ true)
+        × (length child.now.issuer_raw ≡ length issuer.now.subject_raw)
+        × (0 < length issuer.now.pubkey_bytes)
+    }
+{
     if !issuer.is_ca {
         return false;
     }
+    if child.issuer_raw.len() != issuer.subject_raw.len() {
+        return false;
+    }
     if !bytes_eq(child.issuer_raw.as_slice(), issuer.subject_raw.as_slice()) {
+        return false;
+    }
+    if issuer.pubkey_bytes.is_empty() {
         return false;
     }
     match (child.sig_alg, issuer.pubkey_curve) {
@@ -723,7 +759,14 @@ pub fn verify_chain(
     chain_ders: &[Vec<u8>],
     trust_anchors_pem: &str,
     host: &str,
-) -> Result<Certificate, Error> {
+) -> Result<Certificate, Error>
+    ensures {
+        elim result [
+          | Err _ ↦ ⊤
+          | Ok leaf ↦ (0 < length chain_ders.now) × (0 < length host.now) × (0 < length leaf.dns_sans) × (0 < length leaf.tbs_raw)
+        ]
+    }
+{
     if chain_ders.is_empty() {
         return Err(Error::EmptyChain);
     }
@@ -739,6 +782,9 @@ pub fn verify_chain(
         Some(c) => c.clone(),
         None => return Err(Error::EmptyChain),
     };
+    if leaf.tbs_raw.is_empty() {
+        return Err(Error::MalformedDer);
+    }
 
     if !cert_matches_host(&leaf, host) {
         return Err(Error::HostnameMismatch);

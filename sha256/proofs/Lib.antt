@@ -1,6 +1,40 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Proofs for the FIPS 180-4 SHA-256 seed.
-
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.sha256.crate.needs {𝓁} use
+    to_hex_bytes-loop-rest-preserved-goal, to_hex_bytes-returns-goal,
+    from_hex_bytes-loop-rest-preserved-goal, from_hex_bytes-returns-goal,
+    from_hex_bytes-returns-in_err-hi-goal, from_hex_bytes-returns-in_err-lo-goal,
+    from_hex_bytes-returns-then-not-is_empty-goal
+from Rattle.sha256.specs use to_hex_acc, from_hex_acc
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub to_hex_bytes-loop-rest-preserved : to_hex_bytes-loop-rest-preserved-goal
+unfolding to_hex_acc
+to_hex_bytes-loop-rest-preserved known = grind default_tactic
+
+pub to_hex_bytes-returns : to_hex_bytes-returns-goal
+unfolding to_hex_acc
+to_hex_bytes-returns known = grind default_tactic
+
+pub from_hex_bytes-loop-rest-preserved : from_hex_bytes-loop-rest-preserved-goal
+unfolding from_hex_acc
+from_hex_bytes-loop-rest-preserved known = grind default_tactic
+
+pub from_hex_bytes-returns-in_err-hi : from_hex_bytes-returns-in_err-hi-goal
+unfolding from_hex_acc
+from_hex_bytes-returns-in_err-hi known = grind default_tactic
+
+pub from_hex_bytes-returns-in_err-lo : from_hex_bytes-returns-in_err-lo-goal
+unfolding from_hex_acc
+from_hex_bytes-returns-in_err-lo known = grind default_tactic
+
+pub from_hex_bytes-returns-then-not-is_empty : from_hex_bytes-returns-then-not-is_empty-goal
+unfolding from_hex_acc
+from_hex_bytes-returns-then-not-is_empty known = grind default_tactic
+
+pub from_hex_bytes-returns : from_hex_bytes-returns-goal
+unfolding from_hex_acc
+from_hex_bytes-returns known = grind default_tactic

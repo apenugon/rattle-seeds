@@ -1,0 +1,15 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.chacha20poly1305.crate.given {𝓁} use chacha20_xor-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub chacha20_xor : chacha20_xor-given
+chacha20_xor = record {
+  loop-pos = λ now. (now.pos ≤ length now.args.data.now) × (length now.out ≡ now.pos);
+  loop-pos-measure = λ now. length now.args.data - now.pos;
+}

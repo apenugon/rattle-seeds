@@ -10,7 +10,7 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-ghost { from Rattle.x25519.specs use KeyBytes };
+ghost { from Rattle.x25519.specs use KeyBytes, clamp_byte0_spec, clamp_byte31_spec, or_fold, is_all_zero_spec };
 
 /// Field element in `GF(2^255 - 19)` represented in 16 signed 64-bit limbs (radix `2^16`).
 type Fe = [i64; 16];
@@ -212,17 +212,40 @@ fn inv25519(i_val: &Fe) -> Fe {
     c
 }
 
+/// RFC 7748 Section 5 clamping of scalar byte 0 (clears low 3 bits).
+#[total]
+pub fn clamp_byte0(b: u8) -> u8
+    ensures { result ≡ clamp_byte0_spec b }
+{
+    b & 248
+}
+
+/// RFC 7748 Section 5 clamping of scalar byte 31 (clears bit 7, sets bit 6).
+#[total]
+pub fn clamp_byte31(b: u8) -> u8
+    ensures { result ≡ clamp_byte31_spec b }
+{
+    (b & 127) | 64
+}
+
+/// RFC 7748 Section 5 scalar clamping across all 32 bytes.
+#[total]
+pub fn clamp_scalar(scalar: &[u8; 32]) -> [u8; 32]
+    ensures { KeyBytes (length result) }
+{
+    let mut z = *scalar;
+    z[0] = clamp_byte0(scalar[0]);
+    z[31] = clamp_byte31(scalar[31]);
+    z
+}
+
 /// RFC 7748 X25519 scalar multiplication: `X25519(scalar, u_coord) -> [u8; 32]`.
 /// Clamps `scalar` per RFC 7748 Section 5 before executing the constant-time Montgomery ladder.
 #[total]
-pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
-    let mut z = *scalar;
-    if let Some(s) = z.get_mut(0) {
-        *s &= 248;
-    }
-    if let Some(s) = z.get_mut(31) {
-        *s = (*s & 127) | 64;
-    }
+pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32]
+    ensures { KeyBytes (length result) }
+{
+    let z = clamp_scalar(scalar);
 
     let x = unpack25519(u_coord);
     let mut a = fe_one();
@@ -272,18 +295,30 @@ pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
 
 /// Derive the X25519 public key from a 32-byte private scalar (`x25519(scalar, BASEPOINT)`).
 #[total]
-pub fn public_key(scalar: &[u8; 32]) -> [u8; 32] {
+pub fn public_key(scalar: &[u8; 32]) -> [u8; 32]
+    ensures { KeyBytes (length result) }
+{
     x25519(scalar, &BASEPOINT)
+}
+
+/// Constant-time bitwise-OR fold over a byte slice.
+#[total]
+pub fn bytes_or_fold(mut acc: u8, mut rest: &[u8]) -> u8
+    ensures { result ≡ or_fold acc rest.now }
+{
+    while let &[b, ref tail @ ..] = rest {
+        acc = acc | b;
+        rest = tail;
+    }
+    acc
 }
 
 /// Constant-time check for an all-zero shared secret (low-order peer public key).
 #[total]
-pub fn is_all_zero(key: &[u8; 32]) -> bool {
-    let mut acc: u8 = 0;
-    for &b in key.as_slice() {
-        acc |= b;
-    }
-    acc == 0
+pub fn is_all_zero(key: &[u8; 32]) -> bool
+    ensures { result ≡ is_all_zero_spec key.now }
+{
+    bytes_or_fold(0, key.as_slice()) == 0
 }
 
 // ---------------------------------------------------------------------------

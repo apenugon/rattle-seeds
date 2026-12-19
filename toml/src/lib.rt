@@ -508,8 +508,21 @@ fn unquote_basic(raw: String) -> Result<String, Error> {
 /// Parse a full TOML document.
 #[partial]
 pub fn parse(input: &str) -> Result<TomlDoc, Error>
-    ensures { ValidDepth 32 }
+    ensures {
+        length input.now ≡ 0 →
+        elim result [
+          | Ok d ↦ (length d.root ≡ 0) × (length d.tables ≡ 0) × (length d.array_tables ≡ 0)
+          | Err _ ↦ ⊥
+        ]
+    }
 {
+    if input.is_empty() {
+        return Ok(TomlDoc {
+            root: Vec::new(),
+            tables: Vec::new(),
+            array_tables: Vec::new(),
+        });
+    }
     let mut root: Vec<(String, TomlValue)> = Vec::new();
     let mut tables: Vec<TomlTable> = Vec::new();
     let mut array_tables: Vec<TomlTable> = Vec::new();
@@ -576,7 +589,15 @@ pub fn parse(input: &str) -> Result<TomlDoc, Error>
 
 /// Render a document back to TOML text.
 #[partial]
-pub fn render(doc: &TomlDoc) -> String {
+pub fn render(doc: &TomlDoc) -> String
+    ensures {
+        (length doc.now.root ≡ 0) × (length doc.now.tables ≡ 0) × (length doc.now.array_tables ≡ 0) →
+        length result ≡ 0
+    }
+{
+    if doc.root.is_empty() && doc.tables.is_empty() && doc.array_tables.is_empty() {
+        return String::new();
+    }
     let mut out = String::new();
     for (k, v) in doc.root.as_slice() {
         out.push_str(k);
@@ -706,9 +727,11 @@ fn int_to_string(v: i64) -> String {
 }
 
 impl TomlDoc {
-    /// Look up `key` in the table named `section`.
+    /// Look up `key` in the table named `section` (always `None` when no tables exist).
     #[total]
-    pub fn get_str(&self, section: &str, key: &str) -> Option<&str> {
+    pub fn get_str(&self, section: &str, key: &str) -> Option<&str>
+        ensures { length self.now.tables ≡ 0 → result ≡ None }
+    {
         if let Some(entries) = self.get_table(section) {
             for (k, v) in entries {
                 if k == key {
@@ -723,7 +746,9 @@ impl TomlDoc {
 
     /// Look up a boolean entry in the table named `section`.
     #[total]
-    pub fn get_bool(&self, section: &str, key: &str) -> Option<bool> {
+    pub fn get_bool(&self, section: &str, key: &str) -> Option<bool>
+        ensures { length self.now.tables ≡ 0 → result ≡ None }
+    {
         if let Some(entries) = self.get_table(section) {
             for (k, v) in entries {
                 if k == key {
@@ -738,7 +763,9 @@ impl TomlDoc {
 
     /// Look up an integer entry in the table named `section`.
     #[total]
-    pub fn get_i64(&self, section: &str, key: &str) -> Option<i64> {
+    pub fn get_i64(&self, section: &str, key: &str) -> Option<i64>
+        ensures { length self.now.tables ≡ 0 → result ≡ None }
+    {
         if let Some(entries) = self.get_table(section) {
             for (k, v) in entries {
                 if k == key {
@@ -753,7 +780,12 @@ impl TomlDoc {
 
     /// Get the entry list of the first table named `section`.
     #[total]
-    pub fn get_table(&self, section: &str) -> Option<&[(String, TomlValue)]> {
+    pub fn get_table(&self, section: &str) -> Option<&[(String, TomlValue)]>
+        ensures { length self.now.tables ≡ 0 → result ≡ None }
+    {
+        if self.tables.is_empty() {
+            return None;
+        }
         for t in self.tables.as_slice() {
             if t.name == section {
                 return Some(t.entries.as_slice());

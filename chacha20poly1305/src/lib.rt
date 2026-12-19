@@ -11,7 +11,7 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.chacha20poly1305.specs use SealedLen };
+ghost { from Rattle.chacha20poly1305.specs use BlockBytes, TagBytes, SealedLen, quarter_round_spec };
 
 /// Errors returned by AEAD decryption.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -45,13 +45,11 @@ fn write_u32_le(dst: &mut [u8], off: usize, v: u32) {
     }
 }
 
+/// RFC 8439 Section 2.1 ChaCha20 quarter round on 4 state words.
 #[total]
-fn quarter_round(st: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-    let mut sa = st.get(a).copied().unwrap_or(0);
-    let mut sb = st.get(b).copied().unwrap_or(0);
-    let mut sc = st.get(c).copied().unwrap_or(0);
-    let mut sd = st.get(d).copied().unwrap_or(0);
-
+pub fn quarter_round_words(mut sa: u32, mut sb: u32, mut sc: u32, mut sd: u32) -> [u32; 4]
+    ensures { result ≡ quarter_round_spec sa sb sc sd }
+{
     sa = sa.wrapping_add(sb);
     sd ^= sa;
     sd = sd.rotate_left(16);
@@ -68,15 +66,27 @@ fn quarter_round(st: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     sb ^= sc;
     sb = sb.rotate_left(7);
 
-    if let Some(s) = st.get_mut(a) { *s = sa; }
-    if let Some(s) = st.get_mut(b) { *s = sb; }
-    if let Some(s) = st.get_mut(c) { *s = sc; }
-    if let Some(s) = st.get_mut(d) { *s = sd; }
+    [sa, sb, sc, sd]
+}
+
+#[total]
+fn quarter_round(st: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    let sa = st.get(a).copied().unwrap_or(0);
+    let sb = st.get(b).copied().unwrap_or(0);
+    let sc = st.get(c).copied().unwrap_or(0);
+    let sd = st.get(d).copied().unwrap_or(0);
+    let res = quarter_round_words(sa, sb, sc, sd);
+    if let Some(s) = st.get_mut(a) { *s = res[0]; }
+    if let Some(s) = st.get_mut(b) { *s = res[1]; }
+    if let Some(s) = st.get_mut(c) { *s = res[2]; }
+    if let Some(s) = st.get_mut(d) { *s = res[3]; }
 }
 
 /// Generate one 64-byte ChaCha20 keystream block (RFC 8439 Section 2.3).
 #[total]
-pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64]
+    ensures { BlockBytes (length result) }
+{
     let init: [u32; 16] = [
         0x6170_7865,
         0x3320_646e,
@@ -119,29 +129,35 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
 
 /// Apply ChaCha20 XOR stream encryption/decryption starting at `initial_counter`.
 #[total]
-pub fn chacha20_xor(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], data: &[u8]) -> Vec<u8> {
+pub fn chacha20_xor(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], data: &[u8]) -> Vec<u8>
+    ensures { length result ≡ length data.now }
+{
     let mut out: Vec<u8> = Vec::new();
-    let num_blocks = (data.len().saturating_add(63)) / 64;
-    for b in 0..num_blocks {
-        let ctr = initial_counter.wrapping_add((b & 0xFFFF_FFFF) as u32);
-        let ks = chacha20_block(key, ctr, nonce);
-        let base = b.saturating_mul(64);
-        for j in 0..64usize {
-            let idx = base.saturating_add(j);
-            if idx >= data.len() {
-                break;
-            }
-            let db = data.get(idx).copied().unwrap_or(0);
-            let kb = ks.get(j).copied().unwrap_or(0);
-            out.push(db ^ kb);
+    let mut pos: usize = 0;
+    let mut cur_block_idx: usize = 0;
+    let mut ks: [u8; 64] = [0; 64];
+    let mut have_block = false;
+    while pos < data.len() {
+        let blk = pos / 64;
+        if !have_block || blk != cur_block_idx {
+            let ctr = initial_counter.wrapping_add((blk & 0xFFFF_FFFF) as u32);
+            ks = chacha20_block(key, ctr, nonce);
+            cur_block_idx = blk;
+            have_block = true;
         }
+        let db = data.get(pos).copied().unwrap_or(0);
+        let kb = ks.get(pos % 64).copied().unwrap_or(0);
+        out.push(db ^ kb);
+        pos += 1;
     }
     out
 }
 
 /// RFC 8439 Section 2.5 Poly1305 one-time authenticator (5x26-bit limbs mod `2^130 - 5`).
 #[total]
-pub fn poly1305_mac(otk: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+pub fn poly1305_mac(otk: &[u8; 32], msg: &[u8]) -> [u8; 16]
+    ensures { TagBytes (length result) }
+{
     let t0 = read_u32_le(otk.as_slice(), 0) as u64;
     let t1 = read_u32_le(otk.as_slice(), 4) as u64;
     let t2 = read_u32_le(otk.as_slice(), 8) as u64;
@@ -330,7 +346,9 @@ fn compute_aead_tag(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ciphertext: &[
 
 /// Constant-time 16-byte tag equality check.
 #[total]
-pub fn ct_eq_16(a: &[u8; 16], b: &[u8]) -> bool {
+pub fn ct_eq_16(a: &[u8; 16], b: &[u8]) -> bool
+    ensures { result ≡ true → length b.now ≡ 16 }
+{
     if b.len() != 16 {
         return false;
     }
@@ -343,7 +361,9 @@ pub fn ct_eq_16(a: &[u8; 16], b: &[u8]) -> bool {
 
 /// RFC 8439 AEAD encrypt: returns `ciphertext || 16-byte Poly1305 tag`.
 #[total]
-pub fn seal(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+pub fn seal(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8>
+    ensures { length result ≡ SealedLen (length plaintext.now) }
+{
     let mut ct = chacha20_xor(key, 1, nonce, plaintext);
     let tag = compute_aead_tag(key, nonce, aad, ct.as_slice());
     ct.extend_from_slice(tag.as_slice());
@@ -358,7 +378,12 @@ pub fn open(
     nonce: &[u8; 12],
     aad: &[u8],
     ciphertext_and_tag: &[u8],
-) -> Result<Vec<u8>, Error> {
+) -> Result<Vec<u8>, Error>
+    ensures {
+        (pt : List ℕ) → result ≡ Ok pt →
+        (16 ≤ length ciphertext_and_tag.now) × (SealedLen (length pt) ≡ length ciphertext_and_tag.now)
+    }
+{
     if ciphertext_and_tag.len() < 16 {
         return Err(Error::CiphertextTooShort);
     }

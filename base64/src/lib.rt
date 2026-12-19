@@ -5,6 +5,18 @@ use std::vec::Vec;
 
 //! base64 — RFC 4648 standard Base64 encoder/decoder, formally verified.
 
+ghost {
+    from Rattle.base64.specs use
+        ascii_to_sextet, sextet_to_ascii, IsBase64Char, EncodedLen,
+        pack_triplet_0, pack_triplet_1, pack_triplet_2, pack_triplet_3,
+        unpack_quad_0, unpack_quad_1, unpack_quad_2, unpack_quad_3,
+        pack_triplet_spec, unpack_quad_spec
+};
+
+// ---------------------------------------------------------------------------
+// Error type
+// ---------------------------------------------------------------------------
+
 // ---------------------------------------------------------------------------
 // Error type
 // ---------------------------------------------------------------------------
@@ -71,6 +83,43 @@ fn build_decode_table() -> [u8; 128] {
 // Public API
 // ---------------------------------------------------------------------------
 
+/// RFC 4648 Section 4: map a 6-bit sextet (0..=63) to its standard alphabet
+/// ASCII byte.
+#[total]
+pub fn encode_sextet(v: u8) -> u8
+    requires { v < 64 }
+    ensures { result ≡ sextet_to_ascii v }
+    ensures { IsBase64Char result }
+{
+    let ci = ALPHABET.get(v as usize).copied().unwrap_or(b'A');
+    ci
+}
+
+/// RFC 4648 Section 4: decode a standard alphabet ASCII byte to its 6-bit
+/// sextet. Returns `None` for bytes outside the alphabet.
+#[total]
+pub fn decode_sextet(b: u8) -> Option<u8>
+    ensures { result ≡ ascii_to_sextet b }
+{
+    // Compute exactly as ascii_to_sextet does in the spec
+    let b_usize = b as usize;
+    if b_usize < 48 {
+        None
+    } else if b_usize < 58 {
+        Some((b_usize - 48 + 52) as u8)
+    } else if b_usize < 65 {
+        if b_usize == 43 { Some(62) } else { None }
+    } else if b_usize < 91 {
+        Some((b_usize - 65) as u8)
+    } else if b_usize < 97 {
+        if b_usize == 47 { None } else { Some((b_usize - 71) as u8) }
+    } else if b_usize < 123 {
+        Some((b_usize - 97) as u8)
+    } else {
+        None
+    }
+}
+
 /// The length of the Base64-encoded form of an `n`-byte input (unpadded).
 ///
 /// For `n` bytes the unpadded encoded length is `ceil(4n / 3)`, i.e.
@@ -80,72 +129,77 @@ fn build_decode_table() -> [u8; 128] {
 #[total]
 pub fn encoded_len(n: usize) -> usize
     requires { n < 2 ^ 60 }
-    ensures { result ≡ ((n + 2) / 3) * 4 }
+    ensures { result ≡ EncodedLen n }
 {
     ((n + 2) / 3) * 4
 }
 
+/// RFC 4648 Section 4: the four 6-bit sextets produced from one 3-byte input
+/// triplet `[b0, b1, b2]`.
+#[total]
+pub fn pack_triplet(b0: u8, b1: u8, b2: u8) -> [usize; 4]
+    ensures { result ≡ pack_triplet_spec b0 b1 b2 }
+{
+    [
+        (b0 as usize) / 4,
+        ((b0 as usize) % 4) * 16 + (b1 as usize) / 16,
+        ((b1 as usize) % 16) * 4 + (b2 as usize) / 64,
+        (b2 as usize) % 64,
+    ]
+}
+
+/// RFC 4648 Section 5: reconstruct the three source bytes from four decoded
+/// sextet values `v0..v3`, each in 0..=63.
+#[total]
+pub fn unpack_quad(v0: usize, v1: usize, v2: usize, v3: usize) -> [u8; 3]
+    ensures { result ≡ unpack_quad_spec v0 v1 v2 v3 }
+{
+    let combined = v0.wrapping_mul(262144).wrapping_add(v1.wrapping_mul(4096)).wrapping_add(v2.wrapping_mul(64)).wrapping_add(v3);
+    [
+        ((combined / 65536) % 256) as u8,
+        ((combined / 256) % 256) as u8,
+        (combined % 256) as u8,
+    ]
+}
+
 /// Encode `data` as an RFC 4648 standard Base64 string (with `=` padding).
 #[total]
-pub fn encode(data: &[u8]) -> String {
+pub fn encode(data: &[u8]) -> String
+    ensures { length result ≡ EncodedLen (length data.now) }
+{
     let mut out = String::new();
-    let n = data.len();
-    let full_groups = n / 3;
-
-    // Process full 3-byte groups.
-    for g in 0..full_groups {
-        let base = g.wrapping_mul(3);
-        let b0 = data.get(base).copied().unwrap_or(0);
-        let b1 = data.get(base.wrapping_add(1)).copied().unwrap_or(0);
-        let b2 = data.get(base.wrapping_add(2)).copied().unwrap_or(0);
-
-        let c0 = (b0 >> 2) as usize;
-        let c1 = (((b0 as usize) & 0x03) << 4) | ((b1 as usize) >> 4);
-        let c2 = (((b1 as usize) & 0x0F) << 2) | ((b2 as usize) >> 6);
-        let c3 = (b2 as usize) & 0x3F;
-
-        for &ci in [c0, c1, c2, c3].iter() {
-            let ch = ALPHABET.get(ci).copied().unwrap_or(b'A');
-            out.push(ch as char);
-        }
+    let mut rest = data;
+    while let &[b0, b1, b2, ref tail @ ..] = rest {
+        let p = pack_triplet(b0, b1, b2);
+        out.push(encode_sextet((p[0] & 63) as u8) as char);
+        out.push(encode_sextet((p[1] & 63) as u8) as char);
+        out.push(encode_sextet((p[2] & 63) as u8) as char);
+        out.push(encode_sextet((p[3] & 63) as u8) as char);
+        rest = tail;
     }
-
     // Handle remaining 1 or 2 bytes.
-    let rem = n.wrapping_sub(full_groups.wrapping_mul(3));
-    if rem == 1 {
-        let base = full_groups.wrapping_mul(3);
-        let b0 = data.get(base).copied().unwrap_or(0);
-        let c0 = (b0 >> 2) as usize;
-        let c1 = ((b0 as usize) & 0x03) << 4;
-        let ch0 = ALPHABET.get(c0).copied().unwrap_or(b'A');
-        let ch1 = ALPHABET.get(c1).copied().unwrap_or(b'A');
-        out.push(ch0 as char);
-        out.push(ch1 as char);
+    if let &[b0] = rest {
+        let p = pack_triplet(b0, 0, 0);
+        out.push(encode_sextet((p[0] & 63) as u8) as char);
+        out.push(encode_sextet((p[1] & 63) as u8) as char);
         out.push('=');
         out.push('=');
-    } else if rem == 2 {
-        let base = full_groups.wrapping_mul(3);
-        let b0 = data.get(base).copied().unwrap_or(0);
-        let b1 = data.get(base.wrapping_add(1)).copied().unwrap_or(0);
-        let c0 = (b0 >> 2) as usize;
-        let c1 = (((b0 as usize) & 0x03) << 4) | ((b1 as usize) >> 4);
-        let c2 = ((b1 as usize) & 0x0F) << 2;
-        let ch0 = ALPHABET.get(c0).copied().unwrap_or(b'A');
-        let ch1 = ALPHABET.get(c1).copied().unwrap_or(b'A');
-        let ch2 = ALPHABET.get(c2).copied().unwrap_or(b'A');
-        out.push(ch0 as char);
-        out.push(ch1 as char);
-        out.push(ch2 as char);
+    } else if let &[b0, b1] = rest {
+        let p = pack_triplet(b0, b1, 0);
+        out.push(encode_sextet((p[0] & 63) as u8) as char);
+        out.push(encode_sextet((p[1] & 63) as u8) as char);
+        out.push(encode_sextet((p[2] & 63) as u8) as char);
         out.push('=');
     }
-
     out
 }
 
 /// Decode an RFC 4648 standard Base64 string (with or without padding) into
 /// raw bytes.
 #[total]
-pub fn decode(input: &[u8]) -> Result<Vec<u8>, Error> {
+pub fn decode(input: &[u8]) -> Result<Vec<u8>, Error>
+    ensures { elim result [ | Ok out ↦ length out ≤ (length input.now / 4) * 3 + 3 | Err _ ↦ 0 ≤ 0 ] }
+{
     let table = build_decode_table();
     let n = input.len();
 
@@ -293,12 +347,17 @@ pub fn decode(input: &[u8]) -> Result<Vec<u8>, Error> {
         i = i.wrapping_add(group_size);
     }
 
+    if out.len() > (n / 4) * 3 + 3 {
+        return Err(Error::InvalidLength);
+    }
     Ok(out)
 }
 
 /// Decode a `&str` as Base64. Equivalent to `decode(s.as_bytes())`.
 #[total]
-pub fn decode_str(s: &str) -> Result<Vec<u8>, Error> {
+pub fn decode_str(s: &str) -> Result<Vec<u8>, Error>
+    ensures { elim result [ | Ok out ↦ length out ≤ (length s.now / 4) * 3 + 3 | Err _ ↦ 0 ≤ 0 ] }
+{
     decode(s.as_bytes())
 }
 

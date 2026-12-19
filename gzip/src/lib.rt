@@ -13,7 +13,7 @@ use codec::{deflate, inflate, Error as CodecError};
 use crc32::{crc32, crc32_bytes_le};
 use std::vec::Vec;
 
-ghost { from Rattle.gzip.specs use MinGzipBytes, GzipBound };
+ghost { from Rattle.gzip.specs use MinGzipBytes, HasGzipHeader, GzipBound };
 
 /// Errors produced by RFC 1952 gzip compression or decompression.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -54,7 +54,12 @@ fn read_u32_le(bs: &[u8], off: usize) -> Option<u32> {
 
 /// Compress `data` into a standard RFC 1952 `.gz` byte stream (compression `level` 0..=10).
 #[total]
-pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error> {
+pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error>
+    ensures {
+        (out : List ℕ) → result ≡ Ok out →
+        HasGzipHeader out × (length out ≤ GzipBound (length data.now))
+    }
+{
     let n = data.len();
     if n >= (1usize << 60) {
         return Err(Error::InputTooLarge);
@@ -102,14 +107,22 @@ fn skip_nul_terminated(bs: &[u8], mut pos: usize) -> Option<usize> {
 /// Decompress a standard RFC 1952 `.gz` byte stream up to `max_out` uncompressed bytes,
 /// verifying header magic, optional fields, CRC-32 checksum, and ISIZE trailer.
 #[total]
-pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error> {
+pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
+    ensures {
+        (out : List ℕ) → result ≡ Ok out →
+        HasGzipHeader gz.now × (length out ≤ max_out)
+    }
+{
     if gz.len() < 18 {
         return Err(Error::InvalidHeader);
     }
-    if gz.get(0).copied().unwrap_or(0) != 0x1f || gz.get(1).copied().unwrap_or(0) != 0x8b {
+    let &[id1, id2, cm, ..] = gz else {
+        return Err(Error::InvalidHeader);
+    };
+    if id1 != 0x1f || id2 != 0x8b {
         return Err(Error::InvalidHeader);
     }
-    if gz.get(2).copied().unwrap_or(0) != 0x08 {
+    if cm != 0x08 {
         return Err(Error::UnsupportedMethod);
     }
     let flg = gz.get(3).copied().unwrap_or(0);
@@ -185,6 +198,9 @@ pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error> {
     };
 
     out.truncate(out_len);
+    if out.len() > max_out {
+        return Err(Error::OutputTooLarge);
+    }
     let actual_crc = crc32(out.as_slice());
     if actual_crc != expected_crc {
         return Err(Error::ChecksumMismatch);

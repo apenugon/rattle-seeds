@@ -16,6 +16,7 @@ use std::string::String;
 use std::vec::Vec;
 
 ghost { from Rattle.json.specs use MaxDepthBound, RoundTripOk };
+ghost { from Rattle.json.types use Error, JsonValue, Null, Int, Str, Array, Object };
 
 /// Maximum accepted nesting depth for arrays and objects.
 pub const MAX_DEPTH: usize = 64;
@@ -203,16 +204,21 @@ fn push_escaped_byte(out: &mut Vec<u8>, b: u8) {
     }
 }
 
-/// Deterministically escape a string per RFC 8259 (ASCII-safe output).
+/// Deterministically escape a string per RFC 8259 (ASCII-safe output, always quoted `>= 2` bytes).
 #[total]
-pub fn escape_string(s: &str) -> String {
+pub fn escape_string(s: &str) -> String
+    ensures { 2 ≤ length result }
+{
     let mut out: Vec<u8> = Vec::new();
     out.push(b'"');
     for &b in s.as_bytes() {
         push_escaped_byte(&mut out, b);
     }
     out.push(b'"');
-    String::from_utf8(out).unwrap_or_else(|_| String::new())
+    match String::from_utf8(out) {
+        Ok(res) if res.len() >= 2 => res,
+        _ => String::from("\"\""),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,11 +272,14 @@ fn stringify_inner(out: &mut Vec<u8>, val: &JsonValue) {
 /// canonical `x`, and parse→stringify→parse round-trips are identity.
 #[partial]
 pub fn stringify(val: &JsonValue) -> String
-    ensures { RoundTripOk 20 }
+    ensures { 1 ≤ length result }
 {
     let mut out: Vec<u8> = Vec::new();
     stringify_inner(&mut out, val);
-    String::from_utf8(out).unwrap_or_else(|_| String::new())
+    match String::from_utf8(out) {
+        Ok(s) if !s.is_empty() => s,
+        _ => String::from("null"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -548,7 +557,8 @@ fn parse_value(p: &Parser, pos: usize, depth: usize) -> Result<(JsonValue, usize
 /// `Error::MaxDepthExceeded`), so the recursion terminates by construction.
 #[partial]
 pub fn parse(input: &str) -> Result<JsonValue, Error>
-    ensures { MaxDepthBound 64 }
+    ensures { length input.now ≡ 0 → result ≡ Err Error.UnexpectedEof }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ 0 < length input.now ] }
 {
     let p = new_parser(input);
     let start = skip_ws(p.input, 0);
@@ -569,9 +579,16 @@ pub fn parse(input: &str) -> Result<JsonValue, Error>
 // ---------------------------------------------------------------------------
 
 impl JsonValue {
-    /// Look up an object member by key.
+    /// Look up an object member by key (always `None` on non-objects or empty objects).
     #[total]
-    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+    pub fn get(&self, key: &str) -> Option<&JsonValue>
+        ensures {
+            elim self.now [
+              | Object _ ↦ ⊤
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Object(entries) => {
                 for i in 0..entries.len() {
@@ -587,59 +604,112 @@ impl JsonValue {
         }
     }
 
-    /// Index into an array by position.
+    /// Index into an array by position (always `None` on non-arrays or out-of-bounds indices).
     #[total]
-    pub fn index(&self, idx: usize) -> Option<&JsonValue> {
+    pub fn index(&self, idx: usize) -> Option<&JsonValue>
+        ensures {
+            elim self.now [
+              | Array _ ↦ ⊤
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Array(items) => items.get(idx),
             _ => None,
         }
     }
 
-    /// Iterate over array elements.
+    /// Extract the underlying slice iff `self` is `JsonValue::Array`.
     #[total]
-    pub fn as_array(&self) -> Option<&[JsonValue]> {
+    pub fn as_array(&self) -> Option<&[JsonValue]>
+        ensures {
+            elim self.now [
+              | Array _ ↦ elim result [ | Some _ ↦ ⊤ | None ↦ ⊥ ]
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Array(items) => Some(items.as_slice()),
             _ => None,
         }
     }
 
-    /// Iterate over object entries in parse order.
+    /// Extract the underlying entries iff `self` is `JsonValue::Object`.
     #[total]
-    pub fn as_object(&self) -> Option<&[(String, JsonValue)]> {
+    pub fn as_object(&self) -> Option<&[(String, JsonValue)]>
+        ensures {
+            elim self.now [
+              | Object _ ↦ elim result [ | Some _ ↦ ⊤ | None ↦ ⊥ ]
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Object(entries) => Some(entries.as_slice()),
             _ => None,
         }
     }
 
+    /// Extract the underlying string iff `self` is `JsonValue::Str`.
     #[total]
-    pub fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str>
+        ensures {
+            elim self.now [
+              | Str s ↦ elim result [ | Some r ↦ r.now ≡ s | None ↦ ⊥ ]
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
+    /// Extract the underlying integer iff `self` is `JsonValue::Int`.
     #[total]
-    pub fn as_i64(&self) -> Option<i64> {
+    pub fn as_i64(&self) -> Option<i64>
+        ensures {
+            elim self.now [
+              | Int n ↦ result ≡ Some n
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Int(n) => Some(*n),
             _ => None,
         }
     }
 
+    /// Extract the underlying boolean iff `self` is `JsonValue::Bool`.
     #[total]
-    pub fn as_bool(&self) -> Option<bool> {
+    pub fn as_bool(&self) -> Option<bool>
+        ensures {
+            elim self.now [
+              | JsonValue.Bool b ↦ result ≡ Some b
+              | _ ↦ result ≡ None
+            ]
+        }
+    {
         match self {
             JsonValue::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
+    /// Returns `true` iff `self` is `JsonValue::Null`.
     #[total]
-    pub fn is_null(&self) -> bool {
+    pub fn is_null(&self) -> bool
+        ensures {
+            elim self.now [
+              | Null ↦ result ≡ true
+              | _ ↦ result ≡ false
+            ]
+        }
+    {
         matches!(self, JsonValue::Null)
     }
 }

@@ -4,6 +4,7 @@ use std::string::String;
 
 ghost { from Rattle.core.specs.Traits.Cmp use Equal };
 ghost { from Rattle.semver.specs use VersionsEqual };
+ghost { from Rattle.semver.types use Error };
 
 //! semver — SemVer 2.0 parser, comparator, and Cargo-style requirement
 //! matcher, formally verified.
@@ -81,9 +82,15 @@ fn is_valid_numeric(s: &[u8]) -> bool {
 /// Accepts optional leading `=` or `^` (stripped by the caller for
 /// requirements; `parse_version` itself accepts an optional leading `v`).
 #[total]
-fn parse_version_inner(s: &[u8]) -> Result<Version, Error> {
+fn parse_version_inner(s: &[u8]) -> Result<Version, Error>
+    ensures { length s.now ≡ 0 → result ≡ Err Error.Empty }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ 5 ≤ length s.now ] }
+{
     if s.len() == 0 {
         return Err(Error::Empty);
+    }
+    if s.len() < 5 {
+        return Err(Error::InvalidFormat);
     }
     // Skip optional leading 'v'.
     let start = if s.get(0).copied().unwrap_or(0) == b'v' { 1 } else { 0 };
@@ -153,9 +160,11 @@ fn parse_version_inner(s: &[u8]) -> Result<Version, Error> {
     Ok(Version { major, minor, patch })
 }
 
-/// Append a decimal integer to a string.
+/// Append a decimal integer to a string (always appends at least 1 ASCII digit).
 #[total]
-fn push_u64(out: &mut String, mut v: u64) {
+fn push_u64(out: &mut String, mut v: u64)
+    ensures { length out.old + 1 ≤ length out.new }
+{
     if v == 0 {
         out.push('0');
         return;
@@ -173,11 +182,20 @@ fn push_u64(out: &mut String, mut v: u64) {
         v /= 10;
         i = i.wrapping_add(1);
     }
-    // Push digits in reverse order.
-    for j in 0..i {
+    if i == 0 {
+        out.push('0');
+        return;
+    }
+    // Push first (most significant) digit unconditionally, then remaining digits.
+    let first_idx = i.wrapping_sub(1);
+    let first_b = buf.get(first_idx).copied().unwrap_or(b'0');
+    out.push(first_b as char);
+    let mut j: usize = 1;
+    while j < i {
         let idx = i.wrapping_sub(1).wrapping_sub(j);
         let b = buf.get(idx).copied().unwrap_or(b'0');
         out.push(b as char);
+        j += 1;
     }
 }
 
@@ -188,13 +206,18 @@ fn push_u64(out: &mut String, mut v: u64) {
 /// Parse a SemVer 2.0 version string (`MAJOR.MINOR.PATCH`, optionally with a
 /// leading `v`).
 #[total]
-pub fn parse_version(s: &str) -> Result<Version, Error> {
+pub fn parse_version(s: &str) -> Result<Version, Error>
+    ensures { length s.now ≡ 0 → result ≡ Err Error.Empty }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ 5 ≤ length s.now ] }
+{
     parse_version_inner(s.as_bytes())
 }
 
-/// Format a `Version` as `"MAJOR.MINOR.PATCH"`.
+/// Format a `Version` as `"MAJOR.MINOR.PATCH"` (always at least 5 ASCII bytes).
 #[total]
-pub fn format_version(v: Version) -> String {
+pub fn format_version(v: Version) -> String
+    ensures { 5 ≤ length result }
+{
     let mut out = String::new();
     push_u64(&mut out, v.major);
     out.push('.');
@@ -330,7 +353,10 @@ fn read_operator(s: &[u8], i: usize) -> Result<(u8, usize), Error> {
 /// Supported syntax: `*`, exact (`0.1.0`), `=x.y.z`, `^x.y.z`, `>=x.y.z`,
 /// `<=x.y.z`, `>x.y.z`, `<x.y.z`, and comma-separated clauses (AND).
 #[total]
-pub fn matches(req: &str, v: Version) -> Result<bool, Error> {
+pub fn matches(req: &str, v: Version) -> Result<bool, Error>
+    ensures { length req.now ≡ 0 → result ≡ Err Error.Empty }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ 0 < length req.now ] }
+{
     let s = req.as_bytes();
     let n = s.len();
 

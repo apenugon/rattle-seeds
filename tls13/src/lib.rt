@@ -28,6 +28,8 @@ use x25519::{is_all_zero, public_key, x25519};
 use x509::{verify_chain, Certificate, Error as X509Error, PubKeyCurve};
 
 ghost { from Rattle.tls13.specs use MaxPlaintextLen, RecordHeaderLen };
+ghost { from Rattle.tls13.types use Error };
+ghost { from native.List use get_or };
 
 /// Errors returned by TLS 1.3 handshake, record decryption, or hostname validation.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -91,28 +93,43 @@ pub struct TlsStream {
 
 /// Compute per-record AEAD nonce: `iv XOR zero_padded_be_u64(seq)` (RFC 8446 Section 5.3).
 #[total]
-pub fn compute_record_nonce(iv: &[u8; 12], seq: u64) -> [u8; 12] {
-    let mut nonce = *iv;
-    for i in 0..8usize {
-        let shift = (7 - i) * 8;
-        let sb = ((seq >> shift) & 0xff) as u8;
-        let idx = 4 + i;
-        let cur = nonce.get(idx).copied().unwrap_or(0);
-        if let Some(s) = nonce.get_mut(idx) {
-            *s = cur ^ sb;
-        }
+pub fn compute_record_nonce(iv: &[u8; 12], seq: u64) -> [u8; 12]
+    ensures {
+        (length result ≡ 12)
+        × (get_or result 0 0 ≡ get_or iv.now 0 0)
+        × (get_or result 1 0 ≡ get_or iv.now 1 0)
+        × (get_or result 2 0 ≡ get_or iv.now 2 0)
+        × (get_or result 3 0 ≡ get_or iv.now 3 0)
     }
-    nonce
+{
+    let b0 = iv.get(0).copied().unwrap_or(0);
+    let b1 = iv.get(1).copied().unwrap_or(0);
+    let b2 = iv.get(2).copied().unwrap_or(0);
+    let b3 = iv.get(3).copied().unwrap_or(0);
+    let b4 = iv.get(4).copied().unwrap_or(0) ^ (((seq >> 56) & 0xff) as u8);
+    let b5 = iv.get(5).copied().unwrap_or(0) ^ (((seq >> 48) & 0xff) as u8);
+    let b6 = iv.get(6).copied().unwrap_or(0) ^ (((seq >> 40) & 0xff) as u8);
+    let b7 = iv.get(7).copied().unwrap_or(0) ^ (((seq >> 32) & 0xff) as u8);
+    let b8 = iv.get(8).copied().unwrap_or(0) ^ (((seq >> 24) & 0xff) as u8);
+    let b9 = iv.get(9).copied().unwrap_or(0) ^ (((seq >> 16) & 0xff) as u8);
+    let b10 = iv.get(10).copied().unwrap_or(0) ^ (((seq >> 8) & 0xff) as u8);
+    let b11 = iv.get(11).copied().unwrap_or(0) ^ ((seq & 0xff) as u8);
+    [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11]
 }
 
 #[total]
-fn push_u16_be(out: &mut Vec<u8>, v: u16) {
+fn push_u16_be(out: &mut Vec<u8>, v: u16)
+    ensures { length out.new ≡ length out.old + 2 }
+{
     out.push(((v >> 8) & 0xff) as u8);
     out.push((v & 0xff) as u8);
 }
 
 #[total]
-fn push_u24_be(out: &mut Vec<u8>, v: usize) {
+fn push_u24_be(out: &mut Vec<u8>, v: usize)
+    ensures { length out.new ≡ length out.old + 3 }
+    ensures { 0 < length out.old → get_or out.new 0 0 ≡ get_or out.old 0 0 }
+{
     out.push(((v >> 16) & 0xff) as u8);
     out.push(((v >> 8) & 0xff) as u8);
     out.push((v & 0xff) as u8);
@@ -141,7 +158,9 @@ pub fn build_client_hello(
     client_random: &[u8; 32],
     legacy_session_id: &[u8; 32],
     client_x25519_pub: &[u8; 32],
-) -> Vec<u8> {
+) -> Vec<u8>
+    ensures { 79 ≤ length result }
+{
     let mut exts: Vec<u8> = Vec::new();
 
     // 1. server_name (0x0000) — SNI (skip for bare IPv4 literals)
@@ -218,7 +237,10 @@ fn is_ipv4_literal(bs: &[u8]) -> bool {
 /// Parse a TLS 1.3 `ServerHello` body (after the 4-byte handshake header) and extract
 /// the peer's 32-byte X25519 public key.
 #[total]
-pub fn parse_server_hello(body: &[u8]) -> Result<[u8; 32], Error> {
+pub fn parse_server_hello(body: &[u8]) -> Result<[u8; 32], Error>
+    ensures { length body.now < 38 → result ≡ Err Error.BadHandshake }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok pk ↦ (38 ≤ length body.now) × (length pk ≡ 32) ] }
+{
     if body.len() < 38 {
         return Err(Error::BadHandshake);
     }
@@ -313,7 +335,9 @@ fn ascii_lower(b: u8) -> u8 {
 /// Match a DNS pattern from an X.509 SAN (`maraca.dev` or wildcard `*.maraca.dev`)
 /// against a target hostname per RFC 6125.
 #[total]
-pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool {
+pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool
+    ensures { result ≡ true → (0 < length pattern.now) × (0 < length host.now) }
+{
     if pattern.is_empty() || host.is_empty() {
         return false;
     }
@@ -368,7 +392,10 @@ pub fn dns_name_matches(pattern: &[u8], host: &[u8]) -> bool {
 /// (OID `2.5.29.17` = `06 03 55 1d 11`) and verify at least one `dNSName` (`0x82`)
 /// matches `host`.
 #[total]
-pub fn verify_cert_der_hostname(cert_der: &[u8], host: &str) -> bool {
+pub fn verify_cert_der_hostname(cert_der: &[u8], host: &str) -> bool
+    ensures { length host.now ≡ 0 → result ≡ true }
+    ensures { result ≡ false → 0 < length host.now }
+{
     let hb = host.as_bytes();
     if hb.is_empty() || is_ipv4_literal(hb) {
         return true;
@@ -453,7 +480,9 @@ fn read_der_len(bs: &[u8], off: usize) -> Option<(usize, usize)> {
 /// Extract the full X.509 DER certificate chain from a TLS 1.3 `Certificate`
 /// handshake message body (RFC 8446 Section 4.4.2).
 #[total]
-pub fn extract_cert_chain(cert_msg_body: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub fn extract_cert_chain(cert_msg_body: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { elim result [ | None ↦ ⊤ | Some chain ↦ (0 < length chain) × (4 ≤ length cert_msg_body.now) ] }
+{
     let ctx_len = cert_msg_body.get(0).copied()? as usize;
     let list_off = 1usize.checked_add(ctx_len)?;
     let list_len = read_u24_be(cert_msg_body, list_off)?;
@@ -497,7 +526,9 @@ pub fn verify_certificate_verify(
     leaf_pubkey: &[u8],
     transcript_hash: &[u8; 32],
     cv_body: &[u8],
-) -> bool {
+) -> bool
+    ensures { result ≡ true → 4 ≤ length cv_body.now }
+{
     let sig_scheme = match read_u16_be(cv_body, 0) {
         Some(s) => s,
         None => return false,
@@ -539,7 +570,9 @@ pub fn verify_certificate_verify(
 /// Extract the first (leaf) X.509 DER certificate from a TLS 1.3 `Certificate`
 /// handshake message body (RFC 8446 Section 4.4.2).
 #[total]
-pub fn extract_leaf_cert(cert_msg_body: &[u8]) -> Option<&[u8]> {
+pub fn extract_leaf_cert(cert_msg_body: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ | None ↦ ⊤ | Some cert ↦ (7 ≤ length cert_msg_body.now) × (length cert.now ≤ length cert_msg_body.now) ] }
+{
     let ctx_len = cert_msg_body.get(0).copied()? as usize;
     let list_off = 1usize.checked_add(ctx_len)?;
     let _list_len = read_u24_be(cert_msg_body, list_off)?;
@@ -553,7 +586,10 @@ pub fn extract_leaf_cert(cert_msg_body: &[u8]) -> Option<&[u8]> {
 /// Strip RFC 8446 Section 5.4 trailing zero padding from a decrypted `TLSInnerPlaintext`
 /// and return `(inner_content_type, content_slice)`.
 #[total]
-pub fn unpad_inner_plaintext(plain: &[u8]) -> Result<(u8, &[u8]), Error> {
+pub fn unpad_inner_plaintext(plain: &[u8]) -> Result<(u8, &[u8]), Error>
+    ensures { length plain.now ≡ 0 → result ≡ Err Error.InvalidRecord }
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok p ↦ (0 < p.0) × (length p.1.now < length plain.now) ] }
+{
     let mut end = plain.len();
     for k in 0..plain.len() {
         let idx = plain.len() - 1 - k;
@@ -744,7 +780,9 @@ impl TlsStream {
     #[partial]
     #[never_panics]
     #[unconfined]
-    pub fn connect(host: &str, port: u16) -> Result<TlsStream, Error> {
+    pub fn connect(host: &str, port: u16) -> Result<TlsStream, Error>
+        ensures { elim result [ | Err _ ↦ ⊤ | Ok s ↦ (s.eof ≡ false) × (s.read_pos ≡ 0) × (length s.read_buf ≡ 0) ] }
+    {
         let ca_pem = load_system_ca_bundle()?;
         TlsStream::connect_with_ca_pem(host, port, ca_pem.as_str())
     }
@@ -754,7 +792,9 @@ impl TlsStream {
     #[partial]
     #[never_panics]
     #[unconfined]
-    pub fn connect_with_ca_pem(host: &str, port: u16, ca_pem: &str) -> Result<TlsStream, Error> {
+    pub fn connect_with_ca_pem(host: &str, port: u16, ca_pem: &str) -> Result<TlsStream, Error>
+        ensures { elim result [ | Err _ ↦ ⊤ | Ok s ↦ (s.eof ≡ false) × (s.read_pos ≡ 0) × (length s.read_buf ≡ 0) ] }
+    {
         let client_random = fill_random_32()?;
         let legacy_sid = fill_random_32()?;
         let client_priv = fill_random_32()?;
@@ -979,7 +1019,9 @@ impl TlsStream {
     #[partial]
     #[never_panics]
     #[unconfined]
-    pub fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub fn write_all(&mut self, data: &[u8]) -> Result<(), Error>
+        ensures { (self.new.eof ≡ self.old.eof) × (self.new.read_pos ≡ self.old.read_pos) }
+    {
         let mut off: usize = 0;
         while off < data.len() {
             let rem = data.len().saturating_sub(off);
@@ -998,7 +1040,9 @@ impl TlsStream {
     #[partial]
     #[never_panics]
     #[unconfined]
-    pub fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, Error> {
+    pub fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, Error>
+        ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ self.new.eof ≡ true ] }
+    {
         let start_len = out.len();
         if self.read_pos < self.read_buf.len() {
             if let Some(rest) = self.read_buf.get(self.read_pos..) {

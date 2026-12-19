@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.tar.crate.given {𝓁} use decode-given
+from native.List use length
+
+abbrev pub decode : decode-given
+decode = record {
+  loop-blk = λ now. (now.blk ≤ now.max_blocks) × (length now.entries ≤ now.blk);
+  loop-blk-measure = λ now. now.max_blocks - now.blk;
+}
