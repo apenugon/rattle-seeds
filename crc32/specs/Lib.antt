@@ -1,0 +1,9 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for IEEE 802.3 CRC-32 (RFC 1952 gzip checksum).
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+
+-- Every CRC-32 digest fits in 32 bits.
+abbrev pub ValidCrc32 : ℕ → Type 0
+ValidCrc32 c = c < 2 ^ 32

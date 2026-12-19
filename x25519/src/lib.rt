@@ -1,0 +1,348 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified RFC 7748 X25519 Diffie-Hellman key exchange over Curve25519.
+//!
+//! Uses constant-time 16-limb `i64` field arithmetic modulo `2^255 - 19` (no secret-dependent
+//! branches or table lookups). Every function is `#[total]` — guaranteed to terminate and
+//! never panic.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost { from Rattle.x25519.specs use KeyBytes };
+
+/// Field element in `GF(2^255 - 19)` represented in 16 signed 64-bit limbs (radix `2^16`).
+type Fe = [i64; 16];
+
+/// RFC 7748 Curve25519 basepoint (`u = 9`).
+pub const BASEPOINT: [u8; 32] = [
+    9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+#[total]
+fn fe_zero() -> Fe {
+    [0; 16]
+}
+
+#[total]
+fn fe_one() -> Fe {
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+#[total]
+fn fe_121665() -> Fe {
+    [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+#[total]
+fn car25519(o: &mut Fe) {
+    for i in 0..16usize {
+        let oi = o.get(i).copied().unwrap_or(0).wrapping_add(65536);
+        let c = oi >> 16;
+        let next_idx = if i == 15 { 0 } else { i + 1 };
+        let mul: i64 = if i == 15 { 38 } else { 1 };
+        let cur_next = o.get(next_idx).copied().unwrap_or(0);
+        let delta = c.wrapping_sub(1).wrapping_mul(mul);
+        if let Some(slot) = o.get_mut(next_idx) {
+            *slot = cur_next.wrapping_add(delta);
+        }
+        let cur_i = o.get(i).copied().unwrap_or(0);
+        if let Some(slot) = o.get_mut(i) {
+            *slot = cur_i.wrapping_add(65536).wrapping_sub(c.wrapping_mul(65536));
+        }
+    }
+}
+
+#[total]
+fn sel25519(p: &mut Fe, q: &mut Fe, b: i64) {
+    let c = !(b.wrapping_sub(1));
+    for i in 0..16usize {
+        let pi = p.get(i).copied().unwrap_or(0);
+        let qi = q.get(i).copied().unwrap_or(0);
+        let t = c & (pi ^ qi);
+        if let Some(s) = p.get_mut(i) {
+            *s = pi ^ t;
+        }
+        if let Some(s) = q.get_mut(i) {
+            *s = qi ^ t;
+        }
+    }
+}
+
+#[total]
+fn unpack25519(n: &[u8; 32]) -> Fe {
+    let mut o = fe_zero();
+    for i in 0..16usize {
+        let lo = n.get(i * 2).copied().unwrap_or(0) as i64;
+        let hi = n.get(i * 2 + 1).copied().unwrap_or(0) as i64;
+        if let Some(s) = o.get_mut(i) {
+            *s = lo.wrapping_add(hi.wrapping_mul(256));
+        }
+    }
+    if let Some(s) = o.get_mut(15) {
+        *s &= 0x7fff;
+    }
+    o
+}
+
+#[total]
+fn pack25519(n: &Fe) -> [u8; 32] {
+    let mut t = *n;
+    car25519(&mut t);
+    car25519(&mut t);
+    car25519(&mut t);
+    let mut m = fe_zero();
+    for _ in 0..2usize {
+        let t0 = t.get(0).copied().unwrap_or(0);
+        if let Some(s) = m.get_mut(0) {
+            *s = t0.wrapping_sub(0xffed);
+        }
+        for i in 1..15usize {
+            let ti = t.get(i).copied().unwrap_or(0);
+            let prev_m = m.get(i - 1).copied().unwrap_or(0);
+            let borrow = (prev_m >> 16) & 1;
+            if let Some(s) = m.get_mut(i) {
+                *s = ti.wrapping_sub(0xffff).wrapping_sub(borrow);
+            }
+            if let Some(s) = m.get_mut(i - 1) {
+                *s = prev_m & 0xffff;
+            }
+        }
+        let t15 = t.get(15).copied().unwrap_or(0);
+        let m14 = m.get(14).copied().unwrap_or(0);
+        let b15 = (m14 >> 16) & 1;
+        if let Some(s) = m.get_mut(15) {
+            *s = t15.wrapping_sub(0x7fff).wrapping_sub(b15);
+        }
+        let m15 = m.get(15).copied().unwrap_or(0);
+        let underflow = (m15 >> 16) & 1;
+        if let Some(s) = m.get_mut(14) {
+            *s = m14 & 0xffff;
+        }
+        sel25519(&mut t, &mut m, 1i64.wrapping_sub(underflow));
+    }
+    let mut out: [u8; 32] = [0; 32];
+    for i in 0..16usize {
+        let ti = t.get(i).copied().unwrap_or(0);
+        if let Some(s) = out.get_mut(i * 2) {
+            *s = (ti & 0xff) as u8;
+        }
+        if let Some(s) = out.get_mut(i * 2 + 1) {
+            *s = ((ti >> 8) & 0xff) as u8;
+        }
+    }
+    out
+}
+
+#[total]
+fn fe_add(a: &Fe, b: &Fe) -> Fe {
+    let mut o = fe_zero();
+    for i in 0..16usize {
+        let ai = a.get(i).copied().unwrap_or(0);
+        let bi = b.get(i).copied().unwrap_or(0);
+        if let Some(s) = o.get_mut(i) {
+            *s = ai.wrapping_add(bi);
+        }
+    }
+    o
+}
+
+#[total]
+fn fe_sub(a: &Fe, b: &Fe) -> Fe {
+    let mut o = fe_zero();
+    for i in 0..16usize {
+        let ai = a.get(i).copied().unwrap_or(0);
+        let bi = b.get(i).copied().unwrap_or(0);
+        if let Some(s) = o.get_mut(i) {
+            *s = ai.wrapping_sub(bi);
+        }
+    }
+    o
+}
+
+#[total]
+fn fe_mul(a: &Fe, b: &Fe) -> Fe {
+    let mut t: [i64; 31] = [0; 31];
+    for i in 0..16usize {
+        let ai = a.get(i).copied().unwrap_or(0);
+        for j in 0..16usize {
+            let bj = b.get(j).copied().unwrap_or(0);
+            let idx = i + j;
+            let cur = t.get(idx).copied().unwrap_or(0);
+            if let Some(s) = t.get_mut(idx) {
+                *s = cur.wrapping_add(ai.wrapping_mul(bj));
+            }
+        }
+    }
+    for i in 0..15usize {
+        let lo = t.get(i).copied().unwrap_or(0);
+        let hi = t.get(i + 16).copied().unwrap_or(0);
+        if let Some(s) = t.get_mut(i) {
+            *s = lo.wrapping_add(hi.wrapping_mul(38));
+        }
+    }
+    let mut o = fe_zero();
+    for i in 0..16usize {
+        if let Some(s) = o.get_mut(i) {
+            *s = t.get(i).copied().unwrap_or(0);
+        }
+    }
+    car25519(&mut o);
+    car25519(&mut o);
+    o
+}
+
+#[total]
+fn fe_sq(a: &Fe) -> Fe {
+    fe_mul(a, a)
+}
+
+#[total]
+fn inv25519(i_val: &Fe) -> Fe {
+    let mut c = *i_val;
+    for step in 0..254usize {
+        let a = 253 - step;
+        c = fe_sq(&c);
+        if a != 2 && a != 4 {
+            c = fe_mul(&c, i_val);
+        }
+    }
+    c
+}
+
+/// RFC 7748 X25519 scalar multiplication: `X25519(scalar, u_coord) -> [u8; 32]`.
+/// Clamps `scalar` per RFC 7748 Section 5 before executing the constant-time Montgomery ladder.
+#[total]
+pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
+    let mut z = *scalar;
+    if let Some(s) = z.get_mut(0) {
+        *s &= 248;
+    }
+    if let Some(s) = z.get_mut(31) {
+        *s = (*s & 127) | 64;
+    }
+
+    let x = unpack25519(u_coord);
+    let mut a = fe_one();
+    let mut b = x;
+    let mut c = fe_zero();
+    let mut d = fe_one();
+    let k121665 = fe_121665();
+
+    for step in 0..255usize {
+        let i = 254 - step;
+        let r: i64 = ((z.get(i >> 3).copied().unwrap_or(0) >> (i & 7)) & 1) as i64;
+        sel25519(&mut a, &mut b, r);
+        sel25519(&mut c, &mut d, r);
+
+        let e = fe_add(&a, &c);
+        let a2 = fe_sub(&a, &c);
+        let c2 = fe_add(&b, &d);
+        let b2 = fe_sub(&b, &d);
+        let d2 = fe_sq(&e);
+        let f = fe_sq(&a2);
+        let a3 = fe_mul(&c2, &a2);
+        let c3 = fe_mul(&b2, &e);
+        let e2 = fe_add(&a3, &c3);
+        let a4 = fe_sub(&a3, &c3);
+        let b3 = fe_sq(&a4);
+        let c4 = fe_sub(&d2, &f);
+        let a5 = fe_mul(&c4, &k121665);
+        let a6 = fe_add(&a5, &d2);
+        let c5 = fe_mul(&c4, &a6);
+        let a7 = fe_mul(&d2, &f);
+        let d3 = fe_mul(&b3, &x);
+        let b4 = fe_sq(&e2);
+
+        a = a7;
+        b = b4;
+        c = c5;
+        d = d3;
+
+        sel25519(&mut a, &mut b, r);
+        sel25519(&mut c, &mut d, r);
+    }
+
+    let inv_c = inv25519(&c);
+    let res = fe_mul(&a, &inv_c);
+    pack25519(&res)
+}
+
+/// Derive the X25519 public key from a 32-byte private scalar (`x25519(scalar, BASEPOINT)`).
+#[total]
+pub fn public_key(scalar: &[u8; 32]) -> [u8; 32] {
+    x25519(scalar, &BASEPOINT)
+}
+
+/// Constant-time check for an all-zero shared secret (low-order peer public key).
+#[total]
+pub fn is_all_zero(key: &[u8; 32]) -> bool {
+    let mut acc: u8 = 0;
+    for &b in key.as_slice() {
+        acc |= b;
+    }
+    acc == 0
+}
+
+// ---------------------------------------------------------------------------
+// Tests (RFC 7748 Section 5.2 and Section 6.1 exact vectors)
+// ---------------------------------------------------------------------------
+
+#[total]
+fn hex_nibble(b: u8) -> u8 {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'a' && b <= b'f' {
+        b - b'a' + 10
+    } else if b >= b'A' && b <= b'F' {
+        b - b'A' + 10
+    } else {
+        0
+    }
+}
+
+#[total]
+fn from_hex_32(hex: &str) -> [u8; 32] {
+    let bs = hex.as_bytes();
+    let mut out: [u8; 32] = [0; 32];
+    for i in 0..32usize {
+        let hi = hex_nibble(bs.get(i * 2).copied().unwrap_or(b'0'));
+        let lo = hex_nibble(bs.get(i * 2 + 1).copied().unwrap_or(b'0'));
+        if let Some(s) = out.get_mut(i) {
+            *s = (hi << 4) | lo;
+        }
+    }
+    out
+}
+
+#[test]
+pub fn test_rfc7748_section_5_2_vectors() {
+    let s1 = from_hex_32("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+    let u1 = from_hex_32("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+    let e1 = from_hex_32("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552");
+    assert_eq!(x25519(&s1, &u1), e1);
+
+    let s2 = from_hex_32("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+    let u2 = from_hex_32("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+    let e2 = from_hex_32("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957");
+    assert_eq!(x25519(&s2, &u2), e2);
+}
+
+#[test]
+pub fn test_rfc7748_section_6_1_diffie_hellman() {
+    let alice_priv = from_hex_32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let alice_pub_exp = from_hex_32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    let bob_priv = from_hex_32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    let bob_pub_exp = from_hex_32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+    let shared_exp = from_hex_32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+
+    let alice_pub = public_key(&alice_priv);
+    let bob_pub = public_key(&bob_priv);
+    assert_eq!(alice_pub, alice_pub_exp);
+    assert_eq!(bob_pub, bob_pub_exp);
+    assert_eq!(x25519(&alice_priv, &bob_pub), shared_exp);
+    assert_eq!(x25519(&bob_priv, &alice_pub), shared_exp);
+    assert!(!is_all_zero(&shared_exp));
+}

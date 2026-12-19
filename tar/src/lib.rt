@@ -1,0 +1,479 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified POSIX USTAR `.tar` archive builder and path-traversal-safe reader.
+//!
+//! Every function is `#[total]` — guaranteed to terminate and never panic.
+//! Rejects path traversal (`..`, `.`, leading `/`, `\`, NUL), invalid checksums,
+//! truncated blocks, and symlinks/hardlinks/special device nodes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from Rattle.tar.specs use BlockAligned, ValidPathLen };
+
+/// A single regular file entry inside a `.tar` archive.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct TarEntry {
+    pub path: String,
+    pub mode: u32,
+    pub data: Vec<u8>,
+}
+
+/// Errors produced when encoding or decoding a `.tar` archive.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    InvalidPath,
+    PathTooLong,
+    TruncatedArchive,
+    BadChecksum,
+    InvalidOctal,
+    UnsupportedEntryType,
+    UnsafePath,
+}
+
+/// Returns true iff `path` is a safe relative POSIX path (`1..=100` bytes, no leading
+/// or trailing `/`, no `//`, no `\`, no NUL, and no `.` or `..` segments).
+#[total]
+pub fn is_safe_rel_path(path: &str) -> bool
+    ensures { result ≡ true → ValidPathLen (length path.now) }
+{
+    let bs = path.as_bytes();
+    if bs.is_empty() || bs.len() > 100 {
+        return false;
+    }
+    if bs.get(0).copied().unwrap_or(0) == b'/' {
+        return false;
+    }
+    if bs.get(bs.len() - 1).copied().unwrap_or(0) == b'/' {
+        return false;
+    }
+    let mut seg_start: usize = 0;
+    for i in 0..=bs.len() {
+        let is_end = i == bs.len();
+        let b = if is_end { b'/' } else { bs.get(i).copied().unwrap_or(0) };
+        if !is_end && (b == 0 || b == b'\\') {
+            return false;
+        }
+        if b == b'/' {
+            let seg_len = i.saturating_sub(seg_start);
+            if seg_len == 0 {
+                return false;
+            }
+            if seg_len == 1 && bs.get(seg_start).copied().unwrap_or(0) == b'.' {
+                return false;
+            }
+            if seg_len == 2
+                && bs.get(seg_start).copied().unwrap_or(0) == b'.'
+                && bs.get(seg_start.saturating_add(1)).copied().unwrap_or(0) == b'.'
+            {
+                return false;
+            }
+            seg_start = i.saturating_add(1);
+        }
+    }
+    true
+}
+
+/// Round a payload byte length up to a 512-byte tar block boundary.
+#[total]
+pub fn pad_to_block(len: usize) -> usize
+    requires { len < 2 ^ 60 }
+    ensures { BlockAligned result }
+{
+    let rem = len % 512;
+    if rem == 0 {
+        len
+    } else {
+        len + (512 - rem)
+    }
+}
+
+#[total]
+fn write_octal(dst: &mut [u8], mut val: u64) {
+    let n = dst.len();
+    if n == 0 {
+        return;
+    }
+    // Last byte is NUL terminator; fill preceding bytes with leading '0' octal digits.
+    if let Some(last) = dst.get_mut(n - 1) {
+        *last = 0;
+    }
+    let digits = n - 1;
+    for k in 0..digits {
+        let idx = digits - 1 - k;
+        if let Some(slot) = dst.get_mut(idx) {
+            *slot = b'0' + ((val & 7) as u8);
+        }
+        val >>= 3;
+    }
+}
+
+#[total]
+fn parse_octal(field: &[u8]) -> Result<u64, Error> {
+    let mut acc: u64 = 0;
+    let mut saw_digit = false;
+    for &b in field {
+        if b == 0 || b == b' ' {
+            if saw_digit {
+                break;
+            }
+            continue;
+        }
+        if b < b'0' || b > b'7' {
+            return Err(Error::InvalidOctal);
+        }
+        saw_digit = true;
+        acc = match acc.checked_mul(8) {
+            Some(v) => match v.checked_add((b - b'0') as u64) {
+                Some(v2) => v2,
+                None => return Err(Error::InvalidOctal),
+            },
+            None => return Err(Error::InvalidOctal),
+        };
+    }
+    Ok(acc)
+}
+
+#[total]
+fn is_zero_block(block: &[u8]) -> bool {
+    for &b in block {
+        if b != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn header_checksum(hdr: &[u8]) -> u64 {
+    let mut sum: u64 = 0;
+    for i in 0..512usize {
+        let b: u64 = if i >= 148 && i < 156 {
+            b' ' as u64
+        } else {
+            hdr.get(i).copied().unwrap_or(0) as u64
+        };
+        sum = sum.wrapping_add(b);
+    }
+    sum
+}
+
+/// Encode regular file entries into a deterministic POSIX USTAR `.tar` archive.
+#[total]
+pub fn encode(entries: &[TarEntry]) -> Result<Vec<u8>, Error> {
+    let mut out: Vec<u8> = Vec::new();
+    for entry in entries {
+        let pbytes = entry.path.as_bytes();
+        if pbytes.len() > 100 {
+            return Err(Error::PathTooLong);
+        }
+        if !is_safe_rel_path(entry.path.as_str()) {
+            return Err(Error::UnsafePath);
+        }
+
+        let mut hdr: [u8; 512] = [0; 512];
+        // Name (0..100)
+        for i in 0..pbytes.len() {
+            if let Some(slot) = hdr.get_mut(i) {
+                *slot = pbytes.get(i).copied().unwrap_or(0);
+            }
+        }
+        // Mode (100..108), uid (108..116), gid (116..124), size (124..136), mtime (136..148)
+        if let Some(s) = hdr.get_mut(100..108) {
+            write_octal(s, (entry.mode & 0o7777) as u64);
+        }
+        if let Some(s) = hdr.get_mut(108..116) {
+            write_octal(s, 0);
+        }
+        if let Some(s) = hdr.get_mut(116..124) {
+            write_octal(s, 0);
+        }
+        if let Some(s) = hdr.get_mut(124..136) {
+            write_octal(s, entry.data.len() as u64);
+        }
+        if let Some(s) = hdr.get_mut(136..148) {
+            write_octal(s, 0);
+        }
+        // Checksum placeholder spaces (148..156)
+        for i in 148..156usize {
+            if let Some(slot) = hdr.get_mut(i) {
+                *slot = b' ';
+            }
+        }
+        // Typeflag '0' (regular file) at 156
+        if let Some(slot) = hdr.get_mut(156) {
+            *slot = b'0';
+        }
+        // USTAR magic "ustar\0" (257..263) and version "00" (263..265)
+        let magic = b"ustar\000";
+        for i in 0..8usize {
+            if let Some(slot) = hdr.get_mut(257 + i) {
+                *slot = magic.get(i).copied().unwrap_or(0);
+            }
+        }
+
+        // Write actual checksum (6 octal digits + NUL + space) at 148..156
+        let csum = header_checksum(hdr.as_slice());
+        if let Some(s) = hdr.get_mut(148..155) {
+            write_octal(s, csum);
+        }
+        if let Some(slot) = hdr.get_mut(155) {
+            *slot = b' ';
+        }
+
+        out.extend_from_slice(hdr.as_slice());
+        out.extend_from_slice(entry.data.as_slice());
+        let rem = entry.data.len() % 512;
+        if rem != 0 {
+            let pad = 512 - rem;
+            for _ in 0..pad {
+                out.push(0);
+            }
+        }
+    }
+    // Two 512-byte zero EOF blocks
+    for _ in 0..1024usize {
+        out.push(0);
+    }
+    Ok(out)
+}
+
+#[total]
+fn cstr_to_string(bs: &[u8]) -> Result<String, Error> {
+    let mut end = bs.len();
+    for i in 0..bs.len() {
+        if bs.get(i).copied().unwrap_or(0) == 0 {
+            end = i;
+            break;
+        }
+    }
+    let slice = match bs.get(0..end) {
+        Some(s) => s,
+        None => return Err(Error::InvalidPath),
+    };
+    match String::from_utf8(slice.to_vec()) {
+        Ok(s) => Ok(s),
+        Err(_) => Err(Error::InvalidPath),
+    }
+}
+
+/// Safely decode a POSIX USTAR `.tar` archive, verifying checksums, entry types,
+/// and path safety. Directories (`'5'`) are validated and skipped; regular files
+/// (`'0'` / `'\0'`) are returned; symlinks/hardlinks/devices are rejected.
+#[total]
+pub fn decode(archive: &[u8]) -> Result<Vec<TarEntry>, Error> {
+    if archive.len() % 512 != 0 {
+        return Err(Error::TruncatedArchive);
+    }
+    let max_blocks = archive.len() / 512;
+    let mut entries: Vec<TarEntry> = Vec::new();
+    let mut pos: usize = 0;
+
+    for _ in 0..max_blocks {
+        if pos >= archive.len() {
+            break;
+        }
+        let hdr_end = match pos.checked_add(512) {
+            Some(e) if e <= archive.len() => e,
+            _ => return Err(Error::TruncatedArchive),
+        };
+        let hdr = match archive.get(pos..hdr_end) {
+            Some(h) => h,
+            None => return Err(Error::TruncatedArchive),
+        };
+        if is_zero_block(hdr) {
+            break;
+        }
+
+        // Validate USTAR checksum
+        let csum_field = match hdr.get(148..156) {
+            Some(f) => f,
+            None => return Err(Error::BadChecksum),
+        };
+        let expected_csum = parse_octal(csum_field)?;
+        let actual_csum = header_checksum(hdr);
+        if expected_csum != actual_csum {
+            return Err(Error::BadChecksum);
+        }
+
+        // Validate entry typeflag
+        let typeflag = hdr.get(156).copied().unwrap_or(0);
+        if typeflag != b'0' && typeflag != 0 && typeflag != b'5' {
+            return Err(Error::UnsupportedEntryType);
+        }
+
+        // Extract path (with optional USTAR prefix 345..500)
+        let name_field = match hdr.get(0..100) {
+            Some(f) => f,
+            None => return Err(Error::InvalidPath),
+        };
+        let mut path = cstr_to_string(name_field)?;
+        if let Some(prefix_field) = hdr.get(345..500) {
+            let prefix = cstr_to_string(prefix_field)?;
+            if !prefix.is_empty() {
+                let mut full = prefix;
+                full.push('/');
+                full.push_str(path.as_str());
+                path = full;
+            }
+        }
+        // Strip leading "./" if present (common in GNU tar archives)
+        if path.as_bytes().len() >= 2 && path.as_bytes().get(0..2) == Some(b"./".as_slice()) {
+            if let Some(rest) = path.as_bytes().get(2..) {
+                if let Ok(trimmed) = String::from_utf8(rest.to_vec()) {
+                    path = trimmed;
+                }
+            }
+        }
+
+        let mode_field = match hdr.get(100..108) {
+            Some(f) => f,
+            None => return Err(Error::InvalidOctal),
+        };
+        let mode = (parse_octal(mode_field)? & 0o7777) as u32;
+
+        let size_field = match hdr.get(124..136) {
+            Some(f) => f,
+            None => return Err(Error::InvalidOctal),
+        };
+        let size_u64 = parse_octal(size_field)?;
+        if size_u64 > (archive.len() as u64) {
+            return Err(Error::TruncatedArchive);
+        }
+        let size = size_u64 as usize;
+
+        let data_end = match hdr_end.checked_add(size) {
+            Some(e) if e <= archive.len() => e,
+            _ => return Err(Error::TruncatedArchive),
+        };
+        let rem = size % 512;
+        let pad = if rem == 0 { 0 } else { 512 - rem };
+        let next_pos = match data_end.checked_add(pad) {
+            Some(e) if e <= archive.len() => e,
+            _ => return Err(Error::TruncatedArchive),
+        };
+
+        if typeflag == b'5' {
+            // Directory entry: validate path (stripping optional trailing '/') and skip
+            let dir_path = if path.as_bytes().last().copied() == Some(b'/') {
+                match path.as_bytes().get(0..path.len().saturating_sub(1)) {
+                    Some(sl) => String::from_utf8(sl.to_vec()).unwrap_or_else(|_| String::new()),
+                    None => String::new(),
+                }
+            } else {
+                path
+            };
+            if !dir_path.is_empty() && dir_path.as_str() != "." && !is_safe_rel_path(dir_path.as_str()) {
+                return Err(Error::UnsafePath);
+            }
+        } else {
+            if !is_safe_rel_path(path.as_str()) {
+                return Err(Error::UnsafePath);
+            }
+            let data = match archive.get(hdr_end..data_end) {
+                Some(d) => d.to_vec(),
+                None => return Err(Error::TruncatedArchive),
+            };
+            entries.push(TarEntry { path, mode, data });
+        }
+        pos = next_pos;
+    }
+
+    Ok(entries)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_safe_rel_path_rules() {
+    assert!(is_safe_rel_path("Seed.toml"));
+    assert!(is_safe_rel_path("src/lib.rt"));
+    assert!(is_safe_rel_path("specs/Lib.antt"));
+    assert!(!is_safe_rel_path(""));
+    assert!(!is_safe_rel_path("/etc/passwd"));
+    assert!(!is_safe_rel_path("../etc/passwd"));
+    assert!(!is_safe_rel_path("src/../secret"));
+    assert!(!is_safe_rel_path("./foo"));
+    assert!(!is_safe_rel_path("foo//bar"));
+    assert!(!is_safe_rel_path("foo\\bar"));
+    assert!(!is_safe_rel_path("dir/"));
+}
+
+#[test]
+pub fn test_roundtrip_multi_file_and_block_boundaries() {
+    let mut big_512: Vec<u8> = Vec::new();
+    for i in 0..512usize {
+        big_512.push((i & 0xff) as u8);
+    }
+    let mut big_513 = big_512.clone();
+    big_513.push(0xAB);
+
+    let entries = vec![
+        TarEntry {
+            path: String::from("Seed.toml"),
+            mode: 0o644,
+            data: b"[seed]\nname = \"demo\"\n".to_vec(),
+        },
+        TarEntry {
+            path: String::from("empty.txt"),
+            mode: 0o644,
+            data: Vec::new(),
+        },
+        TarEntry {
+            path: String::from("exact512.bin"),
+            mode: 0o644,
+            data: big_512,
+        },
+        TarEntry {
+            path: String::from("over513.bin"),
+            mode: 0o755,
+            data: big_513,
+        },
+    ];
+
+    let archive = encode(entries.as_slice()).unwrap();
+    assert_eq!(archive.len() % 512, 0);
+    let decoded = decode(archive.as_slice()).unwrap();
+    assert_eq!(decoded, entries);
+}
+
+#[test]
+pub fn test_rejects_bad_checksum_symlink_and_traversal() {
+    let entries = vec![TarEntry {
+        path: String::from("src/lib.rt"),
+        mode: 0o644,
+        data: b"pub fn hi() {}\n".to_vec(),
+    }];
+    let mut archive = encode(entries.as_slice()).unwrap();
+
+    // Corrupt a header byte -> BadChecksum
+    if let Some(slot) = archive.get_mut(0) {
+        *slot = b'X';
+    }
+    assert_eq!(decode(archive.as_slice()), Err(Error::BadChecksum));
+
+    // Unsafe path rejected at encode time
+    let evil = vec![TarEntry {
+        path: String::from("../etc/passwd"),
+        mode: 0o644,
+        data: b"nope".to_vec(),
+    }];
+    assert_eq!(encode(evil.as_slice()), Err(Error::UnsafePath));
+
+    // Symlink typeflag ('2') with recomputed valid checksum -> UnsupportedEntryType
+    let mut sym_arch = encode(entries.as_slice()).unwrap();
+    if let Some(slot) = sym_arch.get_mut(156) {
+        *slot = b'2';
+    }
+    let csum = header_checksum(sym_arch.get(0..512).unwrap());
+    if let Some(s) = sym_arch.get_mut(148..155) {
+        write_octal(s, csum);
+    }
+    assert_eq!(decode(sym_arch.as_slice()), Err(Error::UnsupportedEntryType));
+}

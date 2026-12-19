@@ -1,0 +1,1192 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure-Rattle RFC 9110 / RFC 9112 HTTP/1.1 protocol library and TCP client.
+//!
+//! All pure protocol functions (URL parsing, percent-encoding, header validation,
+//! HTTP/1.1 wire formatting, response parsing, and chunked transfer decoding) are
+//! formally verified memory-safe and panic-free (`#[total]` / `#[never_panics]`).
+//! The TCP transport layer uses Rattle's `std::net::TcpStream` directly with zero
+//! external dependencies.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::string::String;
+use std::time::Duration;
+use std::vec::Vec;
+use tls13::TlsStream;
+
+ghost { from Rattle.http.specs use ValidStatus, SuccessStatus, RedirectStatus };
+
+/// Supported URL schemes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+impl Scheme {
+    #[total]
+    pub fn default_port(self) -> u16 {
+        match self {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        }
+    }
+
+    #[total]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+        }
+    }
+}
+
+/// HTTP request methods.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Method {
+    #[total]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Head => "HEAD",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+        }
+    }
+}
+
+/// Errors returned by HTTP URL parsing, wire framing, or TCP transport.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    InvalidUrl,
+    InvalidPort,
+    HeaderInjection,
+    InvalidResponse,
+    InvalidStatus,
+    InvalidChunkedEncoding,
+    TooManyRedirects,
+    MissingLocation,
+    HttpsUnsupported,
+    TlsError,
+    IoError,
+}
+
+/// A parsed `http://` or `https://` URL.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Url {
+    pub scheme: Scheme,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+/// A single HTTP header name/value pair.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
+}
+
+/// An HTTP/1.1 request.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Request {
+    pub method: Method,
+    pub url: Url,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+}
+
+/// An HTTP/1.1 response.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Response {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+}
+
+// ---------------------------------------------------------------------------
+// Pure ASCII & validation helpers
+// ---------------------------------------------------------------------------
+
+#[total]
+fn ascii_lower(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+#[total]
+pub fn eq_ignore_ascii_case(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    for i in 0..ab.len() {
+        let ca = ab.get(i).copied().unwrap_or(0);
+        let cb = bb.get(i).copied().unwrap_or(0);
+        if ascii_lower(ca) != ascii_lower(cb) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns true iff `s` contains CR (`\r`), LF (`\n`), or NUL (`\0`).
+#[total]
+pub fn has_crlf_or_nul(s: &str) -> bool {
+    for &b in s.as_bytes() {
+        if b == b'\r' || b == b'\n' || b == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true iff `name` is a non-empty RFC 9110 header field-name token
+/// (no whitespace, colon, control chars, or non-ASCII).
+#[total]
+pub fn is_valid_header_name(name: &str) -> bool {
+    let bs = name.as_bytes();
+    if bs.is_empty() {
+        return false;
+    }
+    for &b in bs {
+        let ok = (b >= b'a' && b <= b'z')
+            || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9')
+            || b == b'-'
+            || b == b'_'
+            || b == b'.';
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn hex_upper(nibble: u8) -> u8 {
+    let v = nibble & 0x0f;
+    if v < 10 {
+        b'0' + v
+    } else {
+        b'A' + (v - 10)
+    }
+}
+
+/// RFC 3986 percent-encoding for URL query values and path segments.
+#[total]
+pub fn percent_encode(input: &str) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    for &b in input.as_bytes() {
+        let unreserved = (b >= b'A' && b <= b'Z')
+            || (b >= b'a' && b <= b'z')
+            || (b >= b'0' && b <= b'9')
+            || b == b'-'
+            || b == b'_'
+            || b == b'.'
+            || b == b'~';
+        if unreserved {
+            out.push(b);
+        } else {
+            out.push(b'%');
+            out.push(hex_upper(b >> 4));
+            out.push(hex_upper(b & 0x0f));
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| String::new())
+}
+
+#[total]
+fn parse_u16_decimal(bytes: &[u8]) -> Option<u16> {
+    if bytes.is_empty() || bytes.len() > 5 {
+        return None;
+    }
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        let d = (b - b'0') as u32;
+        let mul = acc.checked_mul(10)?;
+        acc = mul.checked_add(d)?;
+        if acc > 65535 {
+            return None;
+        }
+    }
+    if acc <= 65535 {
+        Some(acc as u16)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn parse_usize_decimal(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc: usize = 0;
+    for &b in bytes {
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        let d = (b - b'0') as usize;
+        let mul = acc.checked_mul(10)?;
+        acc = mul.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+#[total]
+fn parse_usize_hex(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc: usize = 0;
+    for &b in bytes {
+        let d: usize = if b >= b'0' && b <= b'9' {
+            (b - b'0') as usize
+        } else if b >= b'a' && b <= b'f' {
+            (b - b'a' + 10) as usize
+        } else if b >= b'A' && b <= b'F' {
+            (b - b'A' + 10) as usize
+        } else {
+            return None;
+        };
+        let mul = acc.checked_mul(16)?;
+        acc = mul.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+#[total]
+fn push_usize_decimal(out: &mut Vec<u8>, mut n: usize) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits: [u8; 20] = [0; 20];
+    let mut len: usize = 0;
+    for slot_idx in 0..20usize {
+        if n == 0 {
+            break;
+        }
+        if let Some(slot) = digits.get_mut(slot_idx) {
+            *slot = b'0' + ((n % 10) as u8);
+        }
+        n /= 10;
+        len = slot_idx + 1;
+    }
+    for k in 0..len {
+        let idx = len - 1 - k;
+        if let Some(&d) = digits.get(idx) {
+            out.push(d);
+        }
+    }
+}
+
+#[total]
+fn bytes_to_string_lossy_ascii(bs: &[u8]) -> String {
+    match String::from_utf8(bs.to_vec()) {
+        Ok(s) => s,
+        Err(_) => {
+            let mut clean: Vec<u8> = Vec::new();
+            for &b in bs {
+                if b < 128 {
+                    clean.push(b);
+                } else {
+                    clean.push(b'?');
+                }
+            }
+            String::from_utf8(clean).unwrap_or_else(|_| String::new())
+        }
+    }
+}
+
+#[total]
+fn trim_ascii_ows(bs: &[u8]) -> &[u8] {
+    let mut start: usize = 0;
+    for i in 0..bs.len() {
+        let b = bs.get(i).copied().unwrap_or(0);
+        if b == b' ' || b == b'\t' {
+            start = i + 1;
+        } else {
+            break;
+        }
+    }
+    let mut end: usize = bs.len();
+    for k in 0..bs.len() {
+        let idx = bs.len() - 1 - k;
+        if idx < start {
+            break;
+        }
+        let b = bs.get(idx).copied().unwrap_or(0);
+        if b == b' ' || b == b'\t' {
+            end = idx;
+        } else {
+            break;
+        }
+    }
+    match bs.get(start..end) {
+        Some(s) => s,
+        None => &[],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// URL parsing
+// ---------------------------------------------------------------------------
+
+/// Parse an `http://` or `https://` URL.
+#[total]
+pub fn parse_url(raw: &str) -> Result<Url, Error> {
+    if has_crlf_or_nul(raw) {
+        return Err(Error::InvalidUrl);
+    }
+    let bs = raw.as_bytes();
+    let (scheme, rest_start): (Scheme, usize) = if bs.len() >= 7
+        && bs.get(0..7) == Some(b"http://".as_slice())
+    {
+        (Scheme::Http, 7)
+    } else if bs.len() >= 8 && bs.get(0..8) == Some(b"https://".as_slice()) {
+        (Scheme::Https, 8)
+    } else {
+        return Err(Error::InvalidUrl);
+    };
+
+    let rest = match bs.get(rest_start..) {
+        Some(r) => r,
+        None => return Err(Error::InvalidUrl),
+    };
+    if rest.is_empty() {
+        return Err(Error::InvalidUrl);
+    }
+
+    let mut auth_end: usize = rest.len();
+    for i in 0..rest.len() {
+        let b = rest.get(i).copied().unwrap_or(0);
+        if b == b'/' || b == b'?' {
+            auth_end = i;
+            break;
+        }
+    }
+
+    let authority = match rest.get(0..auth_end) {
+        Some(a) => a,
+        None => return Err(Error::InvalidUrl),
+    };
+    if authority.is_empty() {
+        return Err(Error::InvalidUrl);
+    }
+
+    let mut colon_pos: Option<usize> = None;
+    for j in 0..authority.len() {
+        let b = authority.get(j).copied().unwrap_or(0);
+        if b == b':' {
+            colon_pos = Some(j);
+        } else if b == b' ' || b == b'\t' || b == b'@' {
+            return Err(Error::InvalidUrl);
+        }
+    }
+
+    let (host_bytes, port): (&[u8], u16) = match colon_pos {
+        Some(c) => {
+            let h = match authority.get(0..c) {
+                Some(s) => s,
+                None => return Err(Error::InvalidUrl),
+            };
+            let p_bytes = match authority.get((c + 1)..) {
+                Some(s) => s,
+                None => return Err(Error::InvalidPort),
+            };
+            let p = match parse_u16_decimal(p_bytes) {
+                Some(v) if v > 0 => v,
+                _ => return Err(Error::InvalidPort),
+            };
+            (h, p)
+        }
+        None => (authority, scheme.default_port()),
+    };
+
+    if host_bytes.is_empty() {
+        return Err(Error::InvalidUrl);
+    }
+
+    let path_slice = match rest.get(auth_end..) {
+        Some(s) => s,
+        None => &[],
+    };
+    let mut path_vec: Vec<u8> = Vec::new();
+    if path_slice.is_empty() {
+        path_vec.push(b'/');
+    } else if path_slice.get(0).copied().unwrap_or(0) == b'?' {
+        path_vec.push(b'/');
+        path_vec.extend_from_slice(path_slice);
+    } else {
+        path_vec.extend_from_slice(path_slice);
+    }
+
+    let mut clean_path_len = path_vec.len();
+    for k in 0..path_vec.len() {
+        let b = path_vec.get(k).copied().unwrap_or(0);
+        if b == b'#' {
+            clean_path_len = k;
+            break;
+        }
+        if b == b' ' || b == b'\t' {
+            return Err(Error::InvalidUrl);
+        }
+    }
+    path_vec.truncate(clean_path_len);
+
+    Ok(Url {
+        scheme,
+        host: bytes_to_string_lossy_ascii(host_bytes),
+        port,
+        path: bytes_to_string_lossy_ascii(path_vec.as_slice()),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Request builder & wire serializer
+// ---------------------------------------------------------------------------
+
+impl Request {
+    #[total]
+    pub fn new(method: Method, url: Url) -> Request {
+        Request {
+            method,
+            url,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[total]
+    pub fn with_header(mut self, name: String, value: String) -> Request {
+        self.headers.push(Header { name, value });
+        self
+    }
+
+    #[total]
+    pub fn with_bearer(mut self, token: &str) -> Request {
+        let mut val = String::from("Bearer ");
+        val.push_str(token);
+        self.headers.push(Header {
+            name: String::from("Authorization"),
+            value: val,
+        });
+        self
+    }
+
+    #[total]
+    pub fn with_body(mut self, content_type: &str, body: Vec<u8>) -> Request {
+        self.headers.push(Header {
+            name: String::from("Content-Type"),
+            value: String::from(content_type),
+        });
+        self.body = body;
+        self
+    }
+}
+
+/// Serialize an HTTP/1.1 request to wire bytes, rejecting CRLF header injection.
+#[total]
+pub fn format_request(req: &Request) -> Result<Vec<u8>, Error> {
+    if has_crlf_or_nul(req.url.host.as_str()) || has_crlf_or_nul(req.url.path.as_str()) {
+        return Err(Error::HeaderInjection);
+    }
+    let mut has_user_agent = false;
+    for i in 0..req.headers.len() {
+        if let Some(h) = req.headers.get(i) {
+            if !is_valid_header_name(h.name.as_str()) || has_crlf_or_nul(h.value.as_str()) {
+                return Err(Error::HeaderInjection);
+            }
+            if eq_ignore_ascii_case(h.name.as_str(), "User-Agent") {
+                has_user_agent = true;
+            }
+        }
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(req.method.as_str().as_bytes());
+    out.push(b' ');
+    if req.url.path.is_empty() {
+        out.push(b'/');
+    } else {
+        out.extend_from_slice(req.url.path.as_bytes());
+    }
+    out.extend_from_slice(b" HTTP/1.1\r\n");
+
+    out.extend_from_slice(b"Host: ");
+    out.extend_from_slice(req.url.host.as_bytes());
+    if req.url.port != req.url.scheme.default_port() {
+        out.push(b':');
+        push_usize_decimal(&mut out, req.url.port as usize);
+    }
+    out.extend_from_slice(b"\r\n");
+
+    if !has_user_agent {
+        out.extend_from_slice(b"User-Agent: maraca-http/0.1.0\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n");
+
+    if !req.body.is_empty() || req.method == Method::Post || req.method == Method::Put {
+        out.extend_from_slice(b"Content-Length: ");
+        push_usize_decimal(&mut out, req.body.len());
+        out.extend_from_slice(b"\r\n");
+    }
+
+    for j in 0..req.headers.len() {
+        if let Some(h) = req.headers.get(j) {
+            if !eq_ignore_ascii_case(h.name.as_str(), "Host")
+                && !eq_ignore_ascii_case(h.name.as_str(), "Content-Length")
+                && !eq_ignore_ascii_case(h.name.as_str(), "Connection")
+            {
+                out.extend_from_slice(h.name.as_bytes());
+                out.extend_from_slice(b": ");
+                out.extend_from_slice(h.value.as_bytes());
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(req.body.as_slice());
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Response parsing & RFC 9112 chunked transfer decoding
+// ---------------------------------------------------------------------------
+
+#[total]
+fn find_crlf(data: &[u8], from: usize) -> Option<usize> {
+    if from >= data.len() {
+        return None;
+    }
+    let rem = data.len() - from;
+    if rem < 2 {
+        return None;
+    }
+    for off in 0..(rem - 1) {
+        let i = from + off;
+        let b0 = data.get(i).copied().unwrap_or(0);
+        let b1 = data.get(i + 1).copied().unwrap_or(0);
+        if b0 == b'\r' && b1 == b'\n' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[total]
+fn find_header_end(data: &[u8]) -> Option<usize> {
+    if data.len() < 4 {
+        return None;
+    }
+    for i in 0..(data.len() - 3) {
+        let b0 = data.get(i).copied().unwrap_or(0);
+        let b1 = data.get(i + 1).copied().unwrap_or(0);
+        let b2 = data.get(i + 2).copied().unwrap_or(0);
+        let b3 = data.get(i + 3).copied().unwrap_or(0);
+        if b0 == b'\r' && b1 == b'\n' && b2 == b'\r' && b3 == b'\n' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Decode an RFC 9112 `Transfer-Encoding: chunked` body.
+#[total]
+pub fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut pos: usize = 0;
+    // Bounded by `data.len() + 1` iterations since each chunk advances `pos` by >= 1.
+    for _ in 0..(data.len().saturating_add(1)) {
+        let line_end = match find_crlf(data, pos) {
+            Some(e) => e,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        let line = match data.get(pos..line_end) {
+            Some(s) => s,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        let mut semi: usize = line.len();
+        for k in 0..line.len() {
+            if line.get(k).copied().unwrap_or(0) == b';' {
+                semi = k;
+                break;
+            }
+        }
+        let size_slice = trim_ascii_ows(match line.get(0..semi) {
+            Some(s) => s,
+            None => return Err(Error::InvalidChunkedEncoding),
+        });
+        let chunk_len = match parse_usize_hex(size_slice) {
+            Some(n) => n,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        pos = match line_end.checked_add(2) {
+            Some(p) => p,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        if chunk_len == 0 {
+            return Ok(out);
+        }
+        let chunk_end = match pos.checked_add(chunk_len) {
+            Some(e) => e,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        let after_crlf = match chunk_end.checked_add(2) {
+            Some(e) => e,
+            None => return Err(Error::InvalidChunkedEncoding),
+        };
+        if after_crlf > data.len() {
+            return Err(Error::InvalidChunkedEncoding);
+        }
+        if data.get(chunk_end).copied().unwrap_or(0) != b'\r'
+            || data.get(chunk_end + 1).copied().unwrap_or(0) != b'\n'
+        {
+            return Err(Error::InvalidChunkedEncoding);
+        }
+        if let Some(chunk) = data.get(pos..chunk_end) {
+            out.extend_from_slice(chunk);
+        } else {
+            return Err(Error::InvalidChunkedEncoding);
+        }
+        pos = after_crlf;
+    }
+    Err(Error::InvalidChunkedEncoding)
+}
+
+/// Validate that a status code falls in RFC 9110's `[100, 599]` range.
+#[total]
+pub fn validate_status(code: u16) -> Result<u16, Error>
+    ensures { (c : ℕ) → result ≡ Ok c → ValidStatus c }
+{
+    if code >= 100 && code <= 599 {
+        Ok(code)
+    } else {
+        Err(Error::InvalidStatus)
+    }
+}
+
+/// Check whether an HTTP status code is 2xx success (`200..=299`).
+#[total]
+pub fn is_success_status(status: u16) -> bool
+    ensures { result ≡ true → SuccessStatus status }
+{
+    status >= 200 && status < 300
+}
+
+/// Check whether an HTTP status code is a standard redirect (`301, 302, 303, 307, 308`).
+#[total]
+pub fn is_redirect_status(status: u16) -> bool
+    ensures { result ≡ true → RedirectStatus status }
+{
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+impl Response {
+    /// True iff status is in `200..=299`.
+    #[total]
+    pub fn is_success(&self) -> bool {
+        is_success_status(self.status)
+    }
+
+    /// True iff status is `301`, `302`, `303`, `307`, or `308`.
+    #[total]
+    pub fn is_redirect(&self) -> bool {
+        is_redirect_status(self.status)
+    }
+
+    /// Case-insensitive lookup for the first matching response header.
+    #[total]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        for i in 0..self.headers.len() {
+            if let Some(h) = self.headers.get(i) {
+                if eq_ignore_ascii_case(h.name.as_str(), name) {
+                    return Some(h.value.as_str());
+                }
+            }
+        }
+        None
+    }
+
+    /// Interpret response body as UTF-8 text.
+    #[total]
+    pub fn body_str(&self) -> Option<&str> {
+        match core::str::from_utf8(self.body.as_slice()) {
+            Ok(s) => Some(s),
+            Err(_) => None,
+        }
+    }
+}
+
+#[total]
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    if nb.len() > hb.len() {
+        return false;
+    }
+    let span = hb.len() - nb.len();
+    for i in 0..(span.saturating_add(1)) {
+        if i + nb.len() > hb.len() {
+            break;
+        }
+        let mut matched = true;
+        for j in 0..nb.len() {
+            let a = hb.get(i + j).copied().unwrap_or(0);
+            let b = nb.get(j).copied().unwrap_or(0);
+            if ascii_lower(a) != ascii_lower(b) {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse a raw HTTP/1.x response buffer (headers + body, decoding chunked or Content-Length).
+#[total]
+pub fn parse_response(raw: &[u8]) -> Result<Response, Error> {
+    let head_end = match find_header_end(raw) {
+        Some(idx) => idx,
+        None => return Err(Error::InvalidResponse),
+    };
+    let head_bytes = match raw.get(0..head_end) {
+        Some(s) => s,
+        None => return Err(Error::InvalidResponse),
+    };
+    let body_raw = match raw.get((head_end + 4)..) {
+        Some(s) => s,
+        None => &[],
+    };
+
+    let first_line_end = match find_crlf(head_bytes, 0) {
+        Some(e) => e,
+        None => head_bytes.len(),
+    };
+    let status_line = match head_bytes.get(0..first_line_end) {
+        Some(s) => s,
+        None => return Err(Error::InvalidResponse),
+    };
+    if status_line.len() < 12 || status_line.get(0..5) != Some(b"HTTP/".as_slice()) {
+        return Err(Error::InvalidResponse);
+    }
+
+    let mut sp1: usize = status_line.len();
+    for i in 0..status_line.len() {
+        if status_line.get(i).copied().unwrap_or(0) == b' ' {
+            sp1 = i;
+            break;
+        }
+    }
+    let code_start = match sp1.checked_add(1) {
+        Some(v) => v,
+        None => return Err(Error::InvalidStatus),
+    };
+    let code_end = match code_start.checked_add(3) {
+        Some(v) => v,
+        None => return Err(Error::InvalidStatus),
+    };
+    if code_end > status_line.len() {
+        return Err(Error::InvalidStatus);
+    }
+    let code_bytes = match status_line.get(code_start..code_end) {
+        Some(s) => s,
+        None => return Err(Error::InvalidStatus),
+    };
+    let raw_code = match parse_u16_decimal(code_bytes) {
+        Some(c) => c,
+        None => return Err(Error::InvalidStatus),
+    };
+    let status = validate_status(raw_code)?;
+
+    let reason_start = code_end.saturating_add(1);
+    let reason_bytes = if reason_start <= status_line.len() {
+        match status_line.get(reason_start..) {
+            Some(s) => s,
+            None => &[],
+        }
+    } else {
+        &[]
+    };
+    let reason = bytes_to_string_lossy_ascii(reason_bytes);
+
+    let mut headers: Vec<Header> = Vec::new();
+    let mut pos: usize = first_line_end.saturating_add(2);
+    for _ in 0..head_bytes.len() {
+        if pos >= head_bytes.len() {
+            break;
+        }
+        let line_end = match find_crlf(head_bytes, pos) {
+            Some(e) => e,
+            None => head_bytes.len(),
+        };
+        if let Some(line) = head_bytes.get(pos..line_end) {
+            if !line.is_empty() {
+                let mut colon: Option<usize> = None;
+                for k in 0..line.len() {
+                    if line.get(k).copied().unwrap_or(0) == b':' {
+                        colon = Some(k);
+                        break;
+                    }
+                }
+                if let Some(c) = colon {
+                    let name_b = trim_ascii_ows(match line.get(0..c) {
+                        Some(s) => s,
+                        None => &[],
+                    });
+                    let val_b = trim_ascii_ows(match line.get((c + 1)..) {
+                        Some(s) => s,
+                        None => &[],
+                    });
+                    headers.push(Header {
+                        name: bytes_to_string_lossy_ascii(name_b),
+                        value: bytes_to_string_lossy_ascii(val_b),
+                    });
+                }
+            }
+        }
+        pos = line_end.saturating_add(2);
+    }
+
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for h_idx in 0..headers.len() {
+        if let Some(h) = headers.get(h_idx) {
+            if eq_ignore_ascii_case(h.name.as_str(), "Transfer-Encoding")
+                && contains_ascii_ci(h.value.as_str(), "chunked")
+            {
+                is_chunked = true;
+            } else if eq_ignore_ascii_case(h.name.as_str(), "Content-Length") {
+                content_length = parse_usize_decimal(h.value.as_bytes());
+            }
+        }
+    }
+
+    let body = if is_chunked {
+        decode_chunked(body_raw)?
+    } else if let Some(cl) = content_length {
+        if cl <= body_raw.len() {
+            match body_raw.get(0..cl) {
+                Some(s) => s.to_vec(),
+                None => Vec::new(),
+            }
+        } else {
+            body_raw.to_vec()
+        }
+    } else {
+        body_raw.to_vec()
+    };
+
+    Ok(Response {
+        status,
+        reason,
+        headers,
+        body,
+    })
+}
+
+/// Resolve a `Location` redirect header against the current URL.
+#[total]
+pub fn resolve_redirect_url(current: &Url, location: &str) -> Result<Url, Error> {
+    if has_crlf_or_nul(location) || location.is_empty() {
+        return Err(Error::InvalidUrl);
+    }
+    let lb = location.as_bytes();
+    if (lb.len() >= 7 && lb.get(0..7) == Some(b"http://".as_slice()))
+        || (lb.len() >= 8 && lb.get(0..8) == Some(b"https://".as_slice()))
+    {
+        return parse_url(location);
+    }
+    let mut path = String::new();
+    if lb.get(0).copied().unwrap_or(0) != b'/' {
+        path.push('/');
+    }
+    path.push_str(location);
+    Ok(Url {
+        scheme: current.scheme,
+        host: current.host.clone(),
+        port: current.port,
+        path,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Live TCP transport layer (`std::net::TcpStream`)
+// ---------------------------------------------------------------------------
+
+/// Execute a single HTTP/1.1 or HTTPS (TLS 1.3) request without following redirects.
+#[partial]
+#[unconfined]
+pub fn send_once(req: &Request) -> Result<Response, Error> {
+    let wire = format_request(req)?;
+    if req.url.scheme == Scheme::Https {
+        let mut tls = match TlsStream::connect(req.url.host.as_str(), req.url.port) {
+            Ok(s) => s,
+            Err(_) => return Err(Error::TlsError),
+        };
+        if tls.write_all(wire.as_slice()).is_err() {
+            return Err(Error::TlsError);
+        }
+        let mut raw: Vec<u8> = Vec::new();
+        if tls.read_to_end(&mut raw).is_err() {
+            return Err(Error::TlsError);
+        }
+        return parse_response(raw.as_slice());
+    }
+    let mut stream = match TcpStream::connect((req.url.host.as_str(), req.url.port)) {
+        Ok(s) => s,
+        Err(_) => return Err(Error::IoError),
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    if stream.write_all(wire.as_slice()).is_err() {
+        return Err(Error::IoError);
+    }
+    let mut raw: Vec<u8> = Vec::new();
+    if stream.read_to_end(&mut raw).is_err() {
+        return Err(Error::IoError);
+    }
+    parse_response(raw.as_slice())
+}
+
+/// Execute an HTTP/1.1 or HTTPS request, following up to `max_redirects` HTTP redirects.
+/// Strips `Authorization` headers when redirecting to a different host/port.
+#[partial]
+#[unconfined]
+pub fn send(req: &Request, max_redirects: usize) -> Result<Response, Error> {
+    let mut current = req.clone();
+    for hop in 0..(max_redirects.saturating_add(1)) {
+        let resp = send_once(&current)?;
+        if !resp.is_redirect() {
+            return Ok(resp);
+        }
+        if hop >= max_redirects {
+            return Err(Error::TooManyRedirects);
+        }
+        let loc = match resp.header("Location") {
+            Some(l) => l,
+            None => return Err(Error::MissingLocation),
+        };
+        let next_url = resolve_redirect_url(&current.url, loc)?;
+        let same_origin = next_url.scheme == current.url.scheme
+            && eq_ignore_ascii_case(next_url.host.as_str(), current.url.host.as_str())
+            && next_url.port == current.url.port;
+        let mut next_headers: Vec<Header> = Vec::new();
+        for i in 0..current.headers.len() {
+            if let Some(h) = current.headers.get(i) {
+                if same_origin || !eq_ignore_ascii_case(h.name.as_str(), "Authorization") {
+                    next_headers.push(h.clone());
+                }
+            }
+        }
+        let (next_method, next_body) = if resp.status == 303
+            || ((resp.status == 301 || resp.status == 302) && current.method == Method::Post)
+        {
+            (Method::Get, Vec::new())
+        } else {
+            (current.method, current.body.clone())
+        };
+        current = Request {
+            method: next_method,
+            url: next_url,
+            headers: next_headers,
+            body: next_body,
+        };
+    }
+    Err(Error::TooManyRedirects)
+}
+
+/// Perform an HTTP/HTTPS GET request (following up to 5 redirects).
+#[partial]
+#[unconfined]
+pub fn get(url: &str) -> Result<Response, Error> {
+    let parsed = parse_url(url)?;
+    let req = Request::new(Method::Get, parsed);
+    send(&req, 5)
+}
+
+/// Perform an HTTP/HTTPS GET request with `Authorization: Bearer <token>`.
+#[partial]
+#[unconfined]
+pub fn get_with_bearer(url: &str, token: &str) -> Result<Response, Error> {
+    let parsed = parse_url(url)?;
+    let req = Request::new(Method::Get, parsed).with_bearer(token);
+    send(&req, 5)
+}
+
+/// Perform an HTTP/HTTPS POST request with a JSON body and optional Bearer token.
+#[partial]
+#[unconfined]
+pub fn post_json(url: &str, token: Option<&str>, json_body: &str) -> Result<Response, Error> {
+    let parsed = parse_url(url)?;
+    let mut req = Request::new(Method::Post, parsed)
+        .with_body("application/json", json_body.as_bytes().to_vec());
+    if let Some(t) = token {
+        req = req.with_bearer(t);
+    }
+    send(&req, 5)
+}
+
+/// Perform an HTTP/HTTPS PUT request with a JSON body and optional Bearer token.
+#[partial]
+#[unconfined]
+pub fn put_json(url: &str, token: Option<&str>, json_body: &str) -> Result<Response, Error> {
+    let parsed = parse_url(url)?;
+    let mut req = Request::new(Method::Put, parsed)
+        .with_body("application/json", json_body.as_bytes().to_vec());
+    if let Some(t) = token {
+        req = req.with_bearer(t);
+    }
+    send(&req, 5)
+}
+
+/// Perform an HTTP/HTTPS DELETE request with `Authorization: Bearer <token>`.
+#[partial]
+#[unconfined]
+pub fn delete_with_bearer(url: &str, token: &str) -> Result<Response, Error> {
+    let parsed = parse_url(url)?;
+    let req = Request::new(Method::Delete, parsed).with_bearer(token);
+    send(&req, 5)
+}
+
+// ---------------------------------------------------------------------------
+// Tests (pure protocol + live TCP loopback server)
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_parse_url_variants() {
+    let u1 = parse_url("http://127.0.0.1:8787/api/v1/health").unwrap();
+    assert_eq!(u1.scheme, Scheme::Http);
+    assert_eq!(u1.host.as_str(), "127.0.0.1");
+    assert_eq!(u1.port, 8787);
+    assert_eq!(u1.path.as_str(), "/api/v1/health");
+
+    let u2 = parse_url("https://maraca.dev").unwrap();
+    assert_eq!(u2.scheme, Scheme::Https);
+    assert_eq!(u2.host.as_str(), "maraca.dev");
+    assert_eq!(u2.port, 443);
+    assert_eq!(u2.path.as_str(), "/");
+
+    let u3 = parse_url("http://maraca.dev?q=zip#frag").unwrap();
+    assert_eq!(u3.port, 80);
+    assert_eq!(u3.path.as_str(), "/?q=zip");
+
+    assert_eq!(parse_url("ftp://example.com"), Err(Error::InvalidUrl));
+    assert_eq!(parse_url("http://example.com:0/"), Err(Error::InvalidPort));
+    assert_eq!(parse_url("http://example.com:99999/"), Err(Error::InvalidPort));
+    assert_eq!(parse_url("http://evil.com/\r\nX-Inject: 1"), Err(Error::InvalidUrl));
+}
+
+#[test]
+pub fn test_percent_encode() {
+    assert_eq!(percent_encode("fin_money-0.1.0~rc").as_str(), "fin_money-0.1.0~rc");
+    assert_eq!(percent_encode("hello world/a+b").as_str(), "hello%20world%2Fa%2Bb");
+}
+
+#[test]
+pub fn test_format_request_and_injection_guard() {
+    let url = parse_url("http://127.0.0.1:8787/api/v1/seeds").unwrap();
+    let req = Request::new(Method::Get, url).with_bearer("secret_tok");
+    let wire = format_request(&req).unwrap();
+    let text = core::str::from_utf8(wire.as_slice()).unwrap();
+    assert!(text.starts_with("GET /api/v1/seeds HTTP/1.1\r\nHost: 127.0.0.1:8787\r\n"));
+    assert!(text.contains("Authorization: Bearer secret_tok\r\n"));
+    assert!(text.contains("Connection: close\r\n"));
+
+    let bad_url = parse_url("http://127.0.0.1:8787/ok").unwrap();
+    let bad_req = Request::new(Method::Get, bad_url)
+        .with_header(String::from("X-Test"), String::from("ok\r\nEvil: injected"));
+    assert_eq!(format_request(&bad_req), Err(Error::HeaderInjection));
+}
+
+#[test]
+pub fn test_parse_response_content_length_and_chunked() {
+    let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}";
+    let resp = parse_response(raw).unwrap();
+    assert_eq!(resp.status, 200);
+    assert!(resp.is_success());
+    assert_eq!(resp.header("content-type"), Some("application/json"));
+    assert_eq!(resp.body_str(), Some("{\"status\":\"ok\"}"));
+
+    let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    let resp2 = parse_response(chunked).unwrap();
+    assert_eq!(resp2.status, 200);
+    assert_eq!(resp2.body_str(), Some("hello world"));
+
+    let bad_status = b"HTTP/1.1 999 Bogus\r\n\r\n";
+    assert_eq!(parse_response(bad_status), Err(Error::InvalidStatus));
+}
+
+#[test]
+#[unconfined]
+pub fn test_live_tcp_get_chunked_and_redirect() {
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut buf: [u8; 1024] = [0; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let req_slice = buf.get(0..n).unwrap_or(&[]);
+                let is_redir = req_slice.len() >= 10
+                    && req_slice.get(0..10) == Some(b"GET /redir".as_slice());
+                if is_redir {
+                    let _ = conn.write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = conn.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nmaraca\r\n4\r\n.dev\r\n0\r\n\r\n",
+                    );
+                }
+            }
+        }
+    });
+
+    let mut url = String::from("http://127.0.0.1:");
+    let mut port_bytes: Vec<u8> = Vec::new();
+    push_usize_decimal(&mut port_bytes, port as usize);
+    url.push_str(core::str::from_utf8(port_bytes.as_slice()).unwrap_or("80"));
+    url.push_str("/redir");
+
+    let resp = get(url.as_str()).unwrap();
+    assert_eq!(resp.status, 200);
+    assert!(resp.is_success());
+    assert_eq!(resp.body_str(), Some("maraca.dev"));
+    let _ = server.join();
+}

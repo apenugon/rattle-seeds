@@ -1,0 +1,10 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for RFC 8439 ChaCha20-Poly1305 AEAD.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Path use ◌≡◌
+
+-- ChaCha20-Poly1305 appends a 16-byte authentication tag.
+abbrev pub SealedLen : ℕ → ℕ → Type 0
+SealedLen pt_len ct_len = ct_len ≡ pt_len + 16

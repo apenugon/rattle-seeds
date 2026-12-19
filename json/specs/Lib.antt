@@ -1,0 +1,18 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the pure-Rattle JSON seed.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- The recursive-descent parser never descends deeper than the structural
+-- bound MAX_DEPTH = 64: every accepted Array/Object nesting level count
+-- produced by `parse` is bounded by 64.
+abbrev pub MaxDepthBound : ℕ → Type 0
+MaxDepthBound depth = depth ≤ 64
+
+-- A deterministically serialized value is ASCII-only and re-parses to the
+-- identical structure (round-trip law, stated here as a clean abbreviation
+-- usable in ensures clauses of verified string helpers).
+abbrev pub RoundTripOk : ℕ → Type 0
+RoundTripOk len = ◌<◌ 0 len

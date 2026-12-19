@@ -1,0 +1,10 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for RFC 7748 X25519 Curve25519 scalar multiplication.
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+
+-- X25519 keys and shared secrets are always 32 bytes.
+abbrev pub KeyBytes : ℕ → Type 0
+KeyBytes n = n ≡ 32

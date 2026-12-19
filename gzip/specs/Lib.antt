@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for RFC 1952 gzip framing over verified DEFLATE + CRC-32.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+
+-- Minimum valid RFC 1952 gzip stream size: 10-byte header + 8-byte trailer = 18 bytes.
+abbrev pub MinGzipBytes : ℕ → Type 0
+MinGzipBytes n = 18 ≤ n
+
+-- Upper bound on RFC 1952 gzip output length for `n` input bytes:
+-- 10-byte header + stored DEFLATE bound + 8-byte CRC-32/ISIZE trailer.
+abbrev pub GzipBound : ℕ → ℕ
+GzipBound n = 18 + n + 5 * (n / 65535 + 1)

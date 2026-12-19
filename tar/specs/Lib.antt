@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for POSIX USTAR tar archives.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Every USTAR archive length is an exact multiple of 512 bytes.
+abbrev pub BlockAligned : ℕ → Type 0
+BlockAligned n = n % 512 ≡ 0
+
+-- Valid USTAR entry path length: 1..=100 bytes.
+abbrev pub ValidPathLen : ℕ → Type 0
+ValidPathLen len = (0 < len) × (len ≤ 100)

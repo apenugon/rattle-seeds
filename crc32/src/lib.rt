@@ -1,0 +1,110 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified IEEE 802.3 CRC-32 checksum (RFC 1952 gzip polynomial `0xEDB88320`).
+//!
+//! Every function in this crate is `#[total]` — guaranteed to terminate and never panic.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost { from Rattle.crc32.specs use ValidCrc32 };
+
+const POLY: u32 = 0xEDB8_8320;
+
+/// Incremental IEEE 802.3 CRC-32 hasher.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Crc32 {
+    state: u32,
+}
+
+#[total]
+fn step_byte(mut crc: u32, byte: u8) -> u32 {
+    crc ^= byte as u32;
+    for _ in 0..8 {
+        if (crc & 1) != 0 {
+            crc = (crc >> 1) ^ POLY;
+        } else {
+            crc = crc >> 1;
+        }
+    }
+    crc
+}
+
+impl Crc32 {
+    /// Start a new CRC-32 computation.
+    #[total]
+    pub fn new() -> Crc32 {
+        Crc32 { state: 0xFFFF_FFFF }
+    }
+
+    /// Feed a slice of bytes into the running CRC-32 state.
+    #[total]
+    pub fn update(&mut self, data: &[u8]) {
+        let mut s = self.state;
+        for &b in data {
+            s = step_byte(s, b);
+        }
+        self.state = s;
+    }
+
+    /// Return the finalized IEEE 802.3 CRC-32 checksum.
+    #[total]
+    pub fn finalize(&self) -> u32
+        ensures { ValidCrc32 result }
+    {
+        self.state ^ 0xFFFF_FFFF
+    }
+}
+
+/// Update an already-finalized CRC-32 checksum with additional `data`.
+#[total]
+pub fn crc32_update(running: u32, data: &[u8]) -> u32
+    ensures { ValidCrc32 result }
+{
+    let mut s = running ^ 0xFFFF_FFFF;
+    for &b in data {
+        s = step_byte(s, b);
+    }
+    s ^ 0xFFFF_FFFF
+}
+
+/// Compute the IEEE 802.3 CRC-32 checksum of `data`.
+#[total]
+pub fn crc32(data: &[u8]) -> u32
+    ensures { ValidCrc32 result }
+{
+    crc32_update(0, data)
+}
+
+/// Compute the CRC-32 checksum encoded as 4 little-endian bytes (RFC 1952 trailer order).
+#[total]
+pub fn crc32_bytes_le(data: &[u8]) -> [u8; 4] {
+    let c = crc32(data);
+    [
+        (c & 0xff) as u8,
+        ((c >> 8) & 0xff) as u8,
+        ((c >> 16) & 0xff) as u8,
+        ((c >> 24) & 0xff) as u8,
+    ]
+}
+
+#[test]
+pub fn test_crc32_vectors() {
+    assert_eq!(crc32(b""), 0x0000_0000);
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    assert_eq!(crc32(b"hello world"), 0x0D4A_1185);
+    assert_eq!(crc32_bytes_le(b"123456789"), [0x26, 0x39, 0xF4, 0xCB]);
+}
+
+#[test]
+pub fn test_crc32_incremental() {
+    let mut h = Crc32::new();
+    h.update(b"1234");
+    h.update(b"56789");
+    assert_eq!(h.finalize(), 0xCBF4_3926);
+
+    let step1 = crc32_update(0, b"hello ");
+    let step2 = crc32_update(step1, b"world");
+    assert_eq!(step2, crc32(b"hello world"));
+}

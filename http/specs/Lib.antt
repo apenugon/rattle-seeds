@@ -1,0 +1,18 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the pure-Rattle HTTP/1.1 client seed.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- A valid HTTP status code lies in the RFC 9110 range [100, 599].
+abbrev pub ValidStatus : ℕ → Type 0
+ValidStatus code = (100 ≤ code) × (code ≤ 599)
+
+-- A 2xx success status code lies in [200, 299].
+abbrev pub SuccessStatus : ℕ → Type 0
+SuccessStatus code = (200 ≤ code) × (code < 300)
+
+-- A redirect status code is one of 301, 302, 303, 307, 308.
+abbrev pub RedirectStatus : ℕ → Type 0
+RedirectStatus code = (301 ≤ code) × (code ≤ 308)

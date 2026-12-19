@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for RFC 2104 HMAC-SHA256 and RFC 5869 HKDF-SHA256.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Path use ◌≡◌
+
+-- SHA-256 / HMAC-SHA256 / HKDF-Extract output length is always 32 bytes.
+abbrev pub HashLen : ℕ → Type 0
+HashLen n = n ≡ 32
+
+-- HKDF-Expand max output length per RFC 5869 is 255 * 32 = 8160 bytes.
+abbrev pub ValidHkdfLen : ℕ → Type 0
+ValidHkdfLen n = n ≤ 8160

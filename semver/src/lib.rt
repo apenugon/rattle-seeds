@@ -1,0 +1,562 @@
+#![targets("x86_64-linux")]
+#![total(derives)]
+use std::string::String;
+
+ghost { from Rattle.core.specs.Traits.Cmp use Equal };
+ghost { from Rattle.semver.specs use VersionsEqual };
+
+//! semver — SemVer 2.0 parser, comparator, and Cargo-style requirement
+//! matcher, formally verified.
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/// A parsed semantic version (major, minor, patch).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+/// Errors produced by the parser and matcher.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    /// Empty input string.
+    Empty,
+    /// Input does not conform to `MAJOR.MINOR.PATCH` format.
+    InvalidFormat,
+    /// A numeric component overflowed `u64`.
+    Overflow,
+    /// A requirement string is malformed.
+    InvalidRequirement,
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+/// Parse an unsigned decimal integer from `s`, accumulating with checked
+/// arithmetic. Returns `None` on overflow or empty digit run.
+#[total]
+fn parse_u64(s: &[u8]) -> Option<u64> {
+    if s.len() == 0 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for i in 0..s.len() {
+        let b = s.get(i).copied().unwrap_or(0);
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        let d = (b.wrapping_sub(b'0')) as u64;
+        acc = acc.checked_mul(10)?.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+/// Check that `s` is a valid numeric component: one or more ASCII digits
+/// with no leading zeros unless the component is exactly `"0"`.
+#[total]
+fn is_valid_numeric(s: &[u8]) -> bool {
+    if s.len() == 0 {
+        return false;
+    }
+    for i in 0..s.len() {
+        let b = s.get(i).copied().unwrap_or(0);
+        if b < b'0' || b > b'9' {
+            return false;
+        }
+    }
+    // No leading zeros unless single "0".
+    if s.len() > 1 && s.get(0).copied().unwrap_or(b'1') == b'0' {
+        return false;
+    }
+    true
+}
+
+/// Parse a `MAJOR.MINOR.PATCH` version from a byte slice.
+///
+/// Accepts optional leading `=` or `^` (stripped by the caller for
+/// requirements; `parse_version` itself accepts an optional leading `v`).
+#[total]
+fn parse_version_inner(s: &[u8]) -> Result<Version, Error> {
+    if s.len() == 0 {
+        return Err(Error::Empty);
+    }
+    // Skip optional leading 'v'.
+    let start = if s.get(0).copied().unwrap_or(0) == b'v' { 1 } else { 0 };
+    let body = match s.get(start..) {
+        Some(b) => b,
+        None => return Err(Error::Empty),
+    };
+
+    // Find the two dot separators.
+    let mut dot1: Option<usize> = None;
+    let mut dot2: Option<usize> = None;
+    for i in 0..body.len() {
+        if body.get(i).copied().unwrap_or(0) == b'.' {
+            if dot1.is_none() {
+                dot1 = Some(i);
+            } else if dot2.is_none() {
+                dot2 = Some(i);
+            } else {
+                return Err(Error::InvalidFormat);
+            }
+        }
+    }
+
+    let (d1, d2) = match (dot1, dot2) {
+        (Some(a), Some(b)) if a < b => (a, b),
+        _ => return Err(Error::InvalidFormat),
+    };
+
+    let major_s = match body.get(0..d1) {
+        Some(sl) => sl,
+        None => return Err(Error::InvalidFormat),
+    };
+    let d1_next = match d1.checked_add(1) {
+        Some(v) => v,
+        None => return Err(Error::InvalidFormat),
+    };
+    let minor_s = match body.get(d1_next..d2) {
+        Some(sl) => sl,
+        None => return Err(Error::InvalidFormat),
+    };
+    let d2_next = match d2.checked_add(1) {
+        Some(v) => v,
+        None => return Err(Error::InvalidFormat),
+    };
+    let patch_s = match body.get(d2_next..) {
+        Some(sl) => sl,
+        None => return Err(Error::InvalidFormat),
+    };
+
+    if !is_valid_numeric(major_s) || !is_valid_numeric(minor_s) || !is_valid_numeric(patch_s) {
+        return Err(Error::InvalidFormat);
+    }
+
+    let major = match parse_u64(major_s) {
+        Some(v) => v,
+        None => return Err(Error::Overflow),
+    };
+    let minor = match parse_u64(minor_s) {
+        Some(v) => v,
+        None => return Err(Error::Overflow),
+    };
+    let patch = match parse_u64(patch_s) {
+        Some(v) => v,
+        None => return Err(Error::Overflow),
+    };
+
+    Ok(Version { major, minor, patch })
+}
+
+/// Append a decimal integer to a string.
+#[total]
+fn push_u64(out: &mut String, mut v: u64) {
+    if v == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf: [u8; 20] = [0u8; 20];
+    let mut i: usize = 0;
+    for _ in 0..20 {
+        if v == 0 {
+            break;
+        }
+        let d = (v % 10) as u8;
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0'.wrapping_add(d);
+        }
+        v /= 10;
+        i = i.wrapping_add(1);
+    }
+    // Push digits in reverse order.
+    for j in 0..i {
+        let idx = i.wrapping_sub(1).wrapping_sub(j);
+        let b = buf.get(idx).copied().unwrap_or(b'0');
+        out.push(b as char);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/// Parse a SemVer 2.0 version string (`MAJOR.MINOR.PATCH`, optionally with a
+/// leading `v`).
+#[total]
+pub fn parse_version(s: &str) -> Result<Version, Error> {
+    parse_version_inner(s.as_bytes())
+}
+
+/// Format a `Version` as `"MAJOR.MINOR.PATCH"`.
+#[total]
+pub fn format_version(v: Version) -> String {
+    let mut out = String::new();
+    push_u64(&mut out, v.major);
+    out.push('.');
+    push_u64(&mut out, v.minor);
+    out.push('.');
+    push_u64(&mut out, v.patch);
+    out
+}
+
+/// Lexicographic comparison of two versions: major, then minor, then patch.
+///
+/// Returns `core::cmp::Ordering::Less`, `Equal`, or `Greater`.
+#[total]
+pub fn compare(a: Version, b: Version) -> core::cmp::Ordering
+    ensures eq_sound { result ≡ Equal → VersionsEqual a.major a.minor a.patch b.major b.minor b.patch }
+    ensures eq_complete { VersionsEqual a.major a.minor a.patch b.major b.minor b.patch → result ≡ Equal }
+{
+    if a.major != b.major {
+        if a.major < b.major {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        }
+    } else if a.minor != b.minor {
+        if a.minor < b.minor {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        }
+    } else if a.patch != b.patch {
+        if a.patch < b.patch {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        }
+    } else {
+        core::cmp::Ordering::Equal
+    }
+}
+
+/// Check whether `v` satisfies a single comparison operator applied to a
+/// version bound. `op` is one of `b'='`, `b'>'`, `b'<'`, `b'^'`, `b'*'`,
+/// `0x02` (`>=`), `0x03` (`<=`).
+#[total]
+fn match_clause(op: u8, bound: Version, v: Version) -> Result<bool, Error> {
+    match op {
+        b'*' => Ok(true),
+        b'=' => Ok(v.major == bound.major && v.minor == bound.minor && v.patch == bound.patch),
+        b'>' => Ok(compare(v, bound) == core::cmp::Ordering::Greater),
+        b'<' => Ok(compare(v, bound) == core::cmp::Ordering::Less),
+        0x02 => Ok(compare(v, bound) != core::cmp::Ordering::Less),
+        0x03 => Ok(compare(v, bound) != core::cmp::Ordering::Greater),
+        b'^' => {
+            // Caret requirement:
+            //   ^M.m.p  with M > 0  =>  >=M.m.p, <(M+1).0.0
+            //   ^0.m.p  with m > 0  =>  >=0.m.p, <0.(m+1).0
+            //   ^0.0.p           =>  ==0.0.p
+            if bound.major > 0 {
+                let upper = Version {
+                    major: bound.major.wrapping_add(1),
+                    minor: 0,
+                    patch: 0,
+                };
+                Ok(compare(v, bound) != core::cmp::Ordering::Less
+                    && compare(v, upper) == core::cmp::Ordering::Less)
+            } else if bound.minor > 0 {
+                let upper = Version {
+                    major: 0,
+                    minor: bound.minor.wrapping_add(1),
+                    patch: 0,
+                };
+                Ok(compare(v, bound) != core::cmp::Ordering::Less
+                    && compare(v, upper) == core::cmp::Ordering::Less)
+            } else {
+                Ok(v.major == bound.major && v.minor == bound.minor && v.patch == bound.patch)
+            }
+        }
+        _ => Err(Error::InvalidRequirement),
+    }
+}
+
+/// Skip ASCII whitespace bytes in `s` starting at index `i`.
+/// Returns the new index (bounded by `s.len()`).
+#[total]
+fn skip_ws(s: &[u8], mut i: usize) -> usize {
+    for _ in 0..(s.len().saturating_add(1)) {
+        if i >= s.len() {
+            break;
+        }
+        let b = s.get(i).copied().unwrap_or(b' ');
+        if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+            i = i.wrapping_add(1);
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Read a comma-separated clause operator (`>=`, `<=`, `>`, `<`, `=`, `^`,
+/// or `*`) starting at index `i`. Returns `(op_byte, new_index)` or
+/// `(0, i)` for `*` with no operator prefix.
+#[total]
+fn read_operator(s: &[u8], i: usize) -> Result<(u8, usize), Error> {
+    let n = s.len();
+    let mut j = skip_ws(s, i);
+    if j >= n {
+        return Err(Error::InvalidRequirement);
+    }
+    let b = s.get(j).copied().unwrap_or(0);
+    if b == b'*' {
+        return Ok((b'*', j.wrapping_add(1)));
+    }
+    if b == b'>' || b == b'<' || b == b'=' || b == b'^' {
+        let op = b;
+        j = j.wrapping_add(1);
+        // Check for two-character operators >= and <=.
+        if (op == b'>' || op == b'<') && j < n {
+            let b2 = s.get(j).copied().unwrap_or(0);
+            if b2 == b'=' {
+                j = j.wrapping_add(1);
+                return Ok((if op == b'>' { 0x02 } else { 0x03 }, j)); // sentinel codes
+            }
+        }
+        return Ok((op, j));
+    }
+    // No operator: implicit equality.
+    Ok((b'=', j))
+}
+
+/// Match `v` against a Cargo-style requirement string.
+///
+/// Supported syntax: `*`, exact (`0.1.0`), `=x.y.z`, `^x.y.z`, `>=x.y.z`,
+/// `<=x.y.z`, `>x.y.z`, `<x.y.z`, and comma-separated clauses (AND).
+#[total]
+pub fn matches(req: &str, v: Version) -> Result<bool, Error> {
+    let s = req.as_bytes();
+    let n = s.len();
+
+    // Skip leading whitespace.
+    let mut i = skip_ws(s, 0);
+    if i >= n {
+        return Err(Error::Empty);
+    }
+
+    let mut all_match = true;
+    let mut clauses_seen: usize = 0;
+
+    for _ in 0..(n.saturating_add(1)) {
+        if i >= n {
+            break;
+        }
+        i = skip_ws(s, i);
+        if i >= n {
+            break;
+        }
+
+        // Read the operator.
+        let (op, next_i) = read_operator(s, i)?;
+        i = skip_ws(s, next_i);
+
+        // Wildcard: `*` matches any version.
+        if op == b'*' {
+            clauses_seen = clauses_seen.wrapping_add(1);
+            i = skip_comma(s, i);
+            continue;
+        }
+
+        if i >= n {
+            return Err(Error::InvalidRequirement);
+        }
+
+        // Read the version bound up to the next comma or end.
+        let mut end = i;
+        for _ in 0..(n.saturating_add(1)) {
+            if end >= n {
+                break;
+            }
+            let b = s.get(end).copied().unwrap_or(b',');
+            if b == b',' {
+                break;
+            }
+            end = end.wrapping_add(1);
+        }
+        // Trim trailing whitespace from the bound.
+        let mut bound_end = end;
+        for _ in 0..(n.saturating_add(1)) {
+            if bound_end <= i {
+                break;
+            }
+            let b = s.get(bound_end.wrapping_sub(1)).copied().unwrap_or(b' ');
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+                bound_end = bound_end.wrapping_sub(1);
+            } else {
+                break;
+            }
+        }
+
+        if bound_end <= i {
+            return Err(Error::InvalidRequirement);
+        }
+
+        let bound_bytes = match s.get(i..bound_end) {
+            Some(sl) => sl,
+            None => return Err(Error::InvalidRequirement),
+        };
+        let bound = parse_version_inner(bound_bytes)?;
+        let ok = match_clause(op, bound, v)?;
+        if !ok {
+            all_match = false;
+        }
+        clauses_seen = clauses_seen.wrapping_add(1);
+
+        i = end;
+        i = skip_comma(s, i);
+    }
+
+    if clauses_seen == 0 {
+        return Err(Error::InvalidRequirement);
+    }
+
+    Ok(all_match)
+}
+
+/// If `s[i] == ','`, advance past it; otherwise return `i` unchanged.
+#[total]
+fn skip_comma(s: &[u8], i: usize) -> usize {
+    if i < s.len() && s.get(i).copied().unwrap_or(b',') == b',' {
+        i.wrapping_add(1)
+    } else {
+        i
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_parse_version_basic() {
+    assert_eq!(parse_version("0.0.0"), Ok(Version { major: 0, minor: 0, patch: 0 }));
+    assert_eq!(parse_version("1.2.3"), Ok(Version { major: 1, minor: 2, patch: 3 }));
+    assert_eq!(parse_version("v1.2.3"), Ok(Version { major: 1, minor: 2, patch: 3 }));
+    assert_eq!(parse_version("10.20.30"), Ok(Version { major: 10, minor: 20, patch: 30 }));
+}
+
+#[test]
+pub fn test_parse_version_errors() {
+    assert_eq!(parse_version(""), Err(Error::Empty));
+    assert_eq!(parse_version("1"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("1.2"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("1.2.3.4"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("a.b.c"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("01.2.3"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("1.02.3"), Err(Error::InvalidFormat));
+    assert_eq!(parse_version("-1.2.3"), Err(Error::InvalidFormat));
+}
+
+#[test]
+pub fn test_format_version() {
+    assert_eq!(format_version(Version { major: 0, minor: 0, patch: 0 }), "0.0.0");
+    assert_eq!(format_version(Version { major: 1, minor: 2, patch: 3 }), "1.2.3");
+    assert_eq!(format_version(Version { major: 18446744073709551615, minor: 0, patch: 0 }), "18446744073709551615.0.0");
+}
+
+#[test]
+pub fn test_format_parse_roundtrip() {
+    let versions = [
+        Version { major: 0, minor: 0, patch: 0 },
+        Version { major: 1, minor: 0, patch: 0 },
+        Version { major: 0, minor: 1, patch: 0 },
+        Version { major: 0, minor: 0, patch: 1 },
+        Version { major: 42, minor: 7, patch: 999 },
+    ];
+    for v in versions {
+        let s = format_version(v);
+        assert_eq!(parse_version(&s), Ok(v));
+    }
+}
+
+#[test]
+pub fn test_compare() {
+    let a = Version { major: 1, minor: 0, patch: 0 };
+    let b = Version { major: 1, minor: 0, patch: 0 };
+    let c = Version { major: 2, minor: 0, patch: 0 };
+    let d = Version { major: 1, minor: 1, patch: 0 };
+    let e = Version { major: 1, minor: 0, patch: 1 };
+
+    assert_eq!(compare(a, b), core::cmp::Ordering::Equal);
+    assert_eq!(compare(a, c), core::cmp::Ordering::Less);
+    assert_eq!(compare(c, a), core::cmp::Ordering::Greater);
+    assert_eq!(compare(a, d), core::cmp::Ordering::Less);
+    assert_eq!(compare(a, e), core::cmp::Ordering::Less);
+    assert_eq!(compare(d, e), core::cmp::Ordering::Greater);
+}
+
+#[test]
+pub fn test_matches_wildcard() {
+    let v = Version { major: 1, minor: 2, patch: 3 };
+    assert_eq!(matches("*", v), Ok(true));
+    assert_eq!(matches("  *  ", v), Ok(true));
+}
+
+#[test]
+pub fn test_matches_exact() {
+    let v = Version { major: 1, minor: 2, patch: 3 };
+    assert_eq!(matches("1.2.3", v), Ok(true));
+    assert_eq!(matches("=1.2.3", v), Ok(true));
+    assert_eq!(matches("1.2.4", v), Ok(false));
+    assert_eq!(matches("=1.2.4", v), Ok(false));
+}
+
+#[test]
+pub fn test_matches_caret() {
+    // ^1.2.3 => >=1.2.3, <2.0.0
+    assert_eq!(matches("^1.2.3", Version { major: 1, minor: 2, patch: 3 }), Ok(true));
+    assert_eq!(matches("^1.2.3", Version { major: 1, minor: 2, patch: 4 }), Ok(true));
+    assert_eq!(matches("^1.2.3", Version { major: 1, minor: 9, patch: 9 }), Ok(true));
+    assert_eq!(matches("^1.2.3", Version { major: 2, minor: 0, patch: 0 }), Ok(false));
+    assert_eq!(matches("^1.2.3", Version { major: 1, minor: 2, patch: 2 }), Ok(false));
+
+    // ^0.1.0 => >=0.1.0, <0.2.0
+    assert_eq!(matches("^0.1.0", Version { major: 0, minor: 1, patch: 0 }), Ok(true));
+    assert_eq!(matches("^0.1.0", Version { major: 0, minor: 1, patch: 9 }), Ok(true));
+    assert_eq!(matches("^0.1.0", Version { major: 0, minor: 2, patch: 0 }), Ok(false));
+    assert_eq!(matches("^0.1.0", Version { major: 0, minor: 0, patch: 9 }), Ok(false));
+
+    // ^0.0.3 => ==0.0.3
+    let v3 = Version { major: 0, minor: 0, patch: 3 };
+    assert_eq!(matches("^0.0.3", v3), Ok(true));
+    assert_eq!(matches("^0.0.3", Version { major: 0, minor: 0, patch: 4 }), Ok(false));
+}
+
+#[test]
+pub fn test_matches_comparisons() {
+    let v = Version { major: 1, minor: 5, patch: 0 };
+    assert_eq!(matches(">=1.0.0", v), Ok(true));
+    assert_eq!(matches(">=1.5.0", v), Ok(true));
+    assert_eq!(matches(">=1.5.1", v), Ok(false));
+    assert_eq!(matches("<=1.5.0", v), Ok(true));
+    assert_eq!(matches("<=1.4.9", v), Ok(false));
+    assert_eq!(matches(">1.4.9", v), Ok(true));
+    assert_eq!(matches(">1.5.0", v), Ok(false));
+    assert_eq!(matches("<2.0.0", v), Ok(true));
+    assert_eq!(matches("<1.5.0", v), Ok(false));
+}
+
+#[test]
+pub fn test_matches_comma_clauses() {
+    let v = Version { major: 1, minor: 5, patch: 0 };
+    // AND semantics: all clauses must hold.
+    assert_eq!(matches(">=1.0.0, <2.0.0", v), Ok(true));
+    assert_eq!(matches(">=1.0.0, <1.5.0", v), Ok(false));
+    assert_eq!(matches(">=1.0.0, <=1.5.0", v), Ok(true));
+    assert_eq!(matches("^1.2.3, <2.0.0", v), Ok(true));
+}
+
+#[test]
+pub fn test_matches_errors() {
+    let v = Version { major: 1, minor: 0, patch: 0 };
+    assert_eq!(matches("", v), Err(Error::Empty));
+    assert_eq!(matches("   ", v), Err(Error::Empty));
+    assert_eq!(matches(">=not.a.version", v), Err(Error::InvalidFormat));
+    assert_eq!(matches(">=", v), Err(Error::InvalidRequirement));
+}

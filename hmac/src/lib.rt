@@ -1,0 +1,255 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, and
+//! RFC 8446 Section 7.1 TLS 1.3 `HKDF-Expand-Label` / `Derive-Secret`.
+//!
+//! Composes the verified `sha256` seed directly from `maraca.dev`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use sha256::{digest, Sha256};
+use std::vec::Vec;
+
+ghost { from Rattle.hmac.specs use HashLen, ValidHkdfLen };
+
+/// Constant-time 32-byte equality comparison (no early exit).
+#[total]
+pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff: u8 = 0;
+    for i in 0..32usize {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= ba ^ bb;
+    }
+    diff == 0
+}
+
+/// RFC 2104 HMAC-SHA256.
+#[total]
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut k_block: [u8; 64] = [0; 64];
+    if key.len() > 64 {
+        let kh = digest(key);
+        for i in 0..32usize {
+            if let Some(slot) = k_block.get_mut(i) {
+                *slot = kh.get(i).copied().unwrap_or(0);
+            }
+        }
+    } else {
+        for i in 0..key.len() {
+            if let Some(slot) = k_block.get_mut(i) {
+                *slot = key.get(i).copied().unwrap_or(0);
+            }
+        }
+    }
+
+    let mut ipad: [u8; 64] = [0; 64];
+    let mut opad: [u8; 64] = [0; 64];
+    for i in 0..64usize {
+        let kb = k_block.get(i).copied().unwrap_or(0);
+        if let Some(s) = ipad.get_mut(i) {
+            *s = kb ^ 0x36;
+        }
+        if let Some(s) = opad.get_mut(i) {
+            *s = kb ^ 0x5c;
+        }
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad.as_slice());
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad.as_slice());
+    outer.update(inner_hash.as_slice());
+    outer.finalize()
+}
+
+/// RFC 5869 `HKDF-Extract(salt, IKM) -> PRK`.
+/// If `salt` is empty, uses 32 zero bytes per RFC 5869 Section 2.2.
+#[total]
+pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
+    if salt.is_empty() {
+        let zeros: [u8; 32] = [0; 32];
+        hmac_sha256(zeros.as_slice(), ikm)
+    } else {
+        hmac_sha256(salt, ikm)
+    }
+}
+
+/// RFC 5869 `HKDF-Expand(PRK, info, L) -> OKM` (`len <= 8160`).
+#[total]
+pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], len: usize) -> Option<Vec<u8>>
+    ensures { (v : List ℕ) → result ≡ Some v → ValidHkdfLen (length v) }
+{
+    if len > 8160 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if len == 0 {
+        return Some(out);
+    }
+    let blocks = (len + 31) / 32;
+    let mut prev: [u8; 32] = [0; 32];
+    let mut has_prev = false;
+
+    for ctr_idx in 0..blocks {
+        let ctr: u8 = (ctr_idx + 1) as u8;
+        let mut msg: Vec<u8> = Vec::new();
+        if has_prev {
+            msg.extend_from_slice(prev.as_slice());
+        }
+        msg.extend_from_slice(info);
+        msg.push(ctr);
+        prev = hmac_sha256(prk.as_slice(), msg.as_slice());
+        has_prev = true;
+        out.extend_from_slice(prev.as_slice());
+    }
+    out.truncate(len);
+    Some(out)
+}
+
+/// RFC 8446 Section 7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
+/// Prepends `"tls13 "` to `label` automatically.
+#[total]
+pub fn hkdf_expand_label(
+    secret: &[u8; 32],
+    label: &[u8],
+    context: &[u8],
+    len: usize,
+) -> Option<Vec<u8>> {
+    if len > 8160 || label.len() > 249 || context.len() > 255 {
+        return None;
+    }
+    let mut hkdf_label: Vec<u8> = Vec::new();
+    let len16 = (len & 0xFFFF) as u16;
+    hkdf_label.push(((len16 >> 8) & 0xff) as u8);
+    hkdf_label.push((len16 & 0xff) as u8);
+
+    let full_label_len = (6 + label.len()) as u8;
+    hkdf_label.push(full_label_len);
+    hkdf_label.extend_from_slice(b"tls13 ");
+    hkdf_label.extend_from_slice(label);
+
+    hkdf_label.push(context.len() as u8);
+    hkdf_label.extend_from_slice(context);
+
+    hkdf_expand(secret, hkdf_label.as_slice(), len)
+}
+
+/// RFC 8446 Section 7.1 `Derive-Secret(Secret, Label, Transcript-Hash) -> [u8; 32]`.
+#[total]
+pub fn derive_secret(secret: &[u8; 32], label: &[u8], transcript_hash: &[u8; 32]) -> [u8; 32] {
+    let mut out: [u8; 32] = [0; 32];
+    if let Some(bytes) = hkdf_expand_label(secret, label, transcript_hash.as_slice(), 32) {
+        for i in 0..32usize {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = bytes.get(i).copied().unwrap_or(0);
+            }
+        }
+    }
+    out
+}
+
+/// Convenience: `hkdf_expand_label` returning a fixed 32-byte array.
+#[total]
+pub fn hkdf_expand_label_32(secret: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; 32] {
+    let mut out: [u8; 32] = [0; 32];
+    if let Some(bytes) = hkdf_expand_label(secret, label, context, 32) {
+        for i in 0..32usize {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = bytes.get(i).copied().unwrap_or(0);
+            }
+        }
+    }
+    out
+}
+
+/// Convenience: `hkdf_expand_label` returning a fixed 12-byte IV/nonce.
+#[total]
+pub fn hkdf_expand_label_12(secret: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; 12] {
+    let mut out: [u8; 12] = [0; 12];
+    if let Some(bytes) = hkdf_expand_label(secret, label, context, 12) {
+        for i in 0..12usize {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = bytes.get(i).copied().unwrap_or(0);
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Tests (RFC 4231 + RFC 5869 + RFC 8448 vectors)
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_rfc4231_hmac_sha256_vectors() {
+    // RFC 4231 Test Case 1: key = 0x0b * 20, data = "Hi There"
+    let key1: [u8; 20] = [0x0b; 20];
+    let mac1 = hmac_sha256(key1.as_slice(), b"Hi There");
+    assert_eq!(
+        sha256::to_hex(mac1.as_slice()).as_str(),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+
+    // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+    let mac2 = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(
+        sha256::to_hex(mac2.as_slice()).as_str(),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+
+    // RFC 4231 Test Case 6: key > 64 bytes (131 bytes of 0xaa)
+    let key6: [u8; 131] = [0xaa; 131];
+    let mac6 = hmac_sha256(
+        key6.as_slice(),
+        b"Test Using Larger Than Block-Size Key - Hash Key First",
+    );
+    assert_eq!(
+        sha256::to_hex(mac6.as_slice()).as_str(),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    );
+    assert!(ct_eq_32(&mac1, &mac1));
+    assert!(!ct_eq_32(&mac1, &mac2));
+}
+
+#[test]
+pub fn test_rfc5869_hkdf_sha256_test_case_1() {
+    let ikm: [u8; 22] = [0x0b; 22];
+    let salt: [u8; 13] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+    ];
+    let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+    let prk = hkdf_extract(salt.as_slice(), ikm.as_slice());
+    assert_eq!(
+        sha256::to_hex(prk.as_slice()).as_str(),
+        "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+    );
+    let okm = hkdf_expand(&prk, info.as_slice(), 42).unwrap();
+    assert_eq!(
+        sha256::to_hex(okm.as_slice()).as_str(),
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    );
+}
+
+#[test]
+pub fn test_rfc8448_tls13_early_secret_derive() {
+    // RFC 8448 Section 3: Early Secret = HKDF-Extract(0, 0)
+    let zeros: [u8; 32] = [0; 32];
+    let early = hkdf_extract(&[], zeros.as_slice());
+    assert_eq!(
+        sha256::to_hex(early.as_slice()).as_str(),
+        "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"
+    );
+    // Derive-Secret(early, "derived", SHA256(""))
+    let empty_hash = digest(b"");
+    let derived = derive_secret(&early, b"derived", &empty_hash);
+    assert_eq!(
+        sha256::to_hex(derived.as_slice()).as_str(),
+        "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba"
+    );
+}

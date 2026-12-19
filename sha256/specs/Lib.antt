@@ -1,0 +1,23 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the FIPS 180-4 SHA-256 seed.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- A canonical lowercase hex digest string.
+abbrev pub ValidHexLen : ℕ → Type 0
+ValidHexLen len = (len ≡ 64)
+
+-- A canonical lowercase hex-encoded byte vector length.
+abbrev pub ValidHexBytesLen : ℕ → Type 0
+ValidHexBytesLen len = (len ≡ 32)
+
+-- The SHA-256 digest length from FIPS 180-4 section 5.
+abbrev pub Sha256DigestLen : ℕ → Type 0
+Sha256DigestLen len = (len ≡ 32)
+
+-- The SHA-256 block size from FIPS 180-4 section 5.
+abbrev pub Sha256BlockLen : ℕ → Type 0
+Sha256BlockLen len = (len ≡ 64)

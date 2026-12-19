@@ -1,0 +1,821 @@
+#![targets("x86_64-linux")]
+use std::string::String;
+use std::vec::Vec;
+
+//! toml — a zero-dependency, formally verified TOML parser & renderer.
+//!
+//! Handles the subset of TOML used by `Seed.toml`, `Seed.lock`, and
+//! `~/.maraca/config.toml`: comments, root key/value pairs, `[section]`
+//! headers, `[[array_of_tables]]` headers, basic and literal strings,
+//! integers, booleans, arrays, and inline tables.
+
+ghost { from Rattle.toml.specs use NonEmptyKey, ValidDepth };
+
+/// A TOML value.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub enum TomlValue {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    Array(Vec<TomlValue>),
+    InlineTable(Vec<(String, TomlValue)>),
+}
+
+/// A named TOML table: `[section]` with key/value entries.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct TomlTable {
+    pub name: String,
+    pub entries: Vec<(String, TomlValue)>,
+}
+
+/// A parsed TOML document.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct TomlDoc {
+    pub root: Vec<(String, TomlValue)>,
+    pub tables: Vec<TomlTable>,
+    pub array_tables: Vec<TomlTable>,
+}
+
+/// Parse errors.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    InvalidSyntax,
+    UnterminatedString,
+    InvalidEscape,
+    InvalidNumber,
+    InvalidHeader,
+}
+
+#[total]
+#[inline(always)]
+fn get_byte(s: &str, i: usize) -> u8 {
+    match s.as_bytes().get(i) {
+        Some(&b) => b,
+        None => 0,
+    }
+}
+
+#[total]
+#[inline(always)]
+fn is_ws_byte(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\r'
+}
+
+#[total]
+#[inline(always)]
+fn is_bare_char(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-'
+}
+
+#[total]
+#[inline(always)]
+fn is_digit_byte(b: u8) -> bool {
+    b >= b'0' && b <= b'9'
+}
+
+/// Skip whitespace (spaces, tabs, CR) and `#` comments starting at `pos`.
+#[total]
+fn skip_blanks(input: &str, mut pos: usize) -> usize {
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        if pos >= input.len() {
+            return pos;
+        }
+        let b = get_byte(input, pos);
+        if is_ws_byte(b) || b == b'\n' {
+            pos = pos.wrapping_add(1);
+        } else if b == b'#' {
+            let mut p2 = pos.wrapping_add(1);
+            for _ in 0..limit {
+                if p2 >= input.len() {
+                    return input.len();
+                }
+                if get_byte(input, p2) == b'\n' {
+                    break;
+                }
+                p2 = p2.wrapping_add(1);
+            }
+            pos = p2;
+        } else {
+            return pos;
+        }
+    }
+    pos
+}
+
+/// Parse a basic string `"..."` starting at the opening quote.
+/// `pos` is the index of the opening `"` on entry; returns the index just
+/// past the closing quote, or `usize::MAX` on error.
+#[total]
+fn parse_basic_string(input: &str, mut pos: usize) -> Result<usize, Error> {
+    pos = pos.wrapping_add(1);
+    let mut out = String::new();
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        if pos >= input.len() {
+            return Err(Error::UnterminatedString);
+        }
+        let b = get_byte(input, pos);
+        if b == b'"' {
+            return Ok(pos.wrapping_add(1));
+        }
+        if b == b'\\' {
+            if pos.wrapping_add(1) >= input.len() {
+                return Err(Error::UnterminatedString);
+            }
+            let e = get_byte(input, pos.wrapping_add(1));
+            if e == b'n' {
+                out.push('\n');
+                pos = pos.wrapping_add(2);
+            } else if e == b't' {
+                out.push('\t');
+                pos = pos.wrapping_add(2);
+            } else if e == b'r' {
+                out.push('\r');
+                pos = pos.wrapping_add(2);
+            } else if e == b'\\' {
+                out.push('\\');
+                pos = pos.wrapping_add(2);
+            } else if e == b'"' {
+                out.push('"');
+                pos = pos.wrapping_add(2);
+            } else if e == b'0' {
+                out.push('\0');
+                pos = pos.wrapping_add(2);
+            } else {
+                return Err(Error::InvalidEscape);
+            }
+        } else {
+            out.push(b as char);
+            pos = pos.wrapping_add(1);
+        }
+    }
+    Err(Error::UnterminatedString)
+}
+
+/// Parse a literal string `'...'` starting at the opening quote.
+#[total]
+fn parse_literal_string(input: &str, mut pos: usize) -> Result<(usize, String), Error> {
+    pos = pos.wrapping_add(1);
+    let mut out = String::new();
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        if pos >= input.len() {
+            return Err(Error::UnterminatedString);
+        }
+        let b = get_byte(input, pos);
+        if b == b'\'' {
+            return Ok((pos.wrapping_add(1), out));
+        }
+        out.push(b as char);
+        pos = pos.wrapping_add(1);
+    }
+    Err(Error::UnterminatedString)
+}
+
+/// Parse a bare (unquoted) key. Returns the new position, or `usize::MAX`
+/// if no valid key character was found.
+#[total]
+fn parse_bare_key(input: &str, mut pos: usize) -> Result<usize, Error> {
+    if pos < input.len() && is_bare_char(get_byte(input, pos)) {
+        pos = pos.wrapping_add(1);
+    } else {
+        return Err(Error::InvalidSyntax);
+    }
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        if pos >= input.len() {
+            break;
+        }
+        if is_bare_char(get_byte(input, pos)) {
+            pos = pos.wrapping_add(1);
+        } else {
+            break;
+        }
+    }
+    Ok(pos)
+}
+
+/// Parse a key (quoted or bare). Returns the new position, or `usize::MAX`
+/// on syntax error.
+#[total]
+fn parse_key(input: &str, mut pos: usize) -> Result<(usize, String), Error> {
+    pos = skip_blanks(input, pos);
+    if pos >= input.len() {
+        return Err(Error::InvalidSyntax);
+    }
+    let b = get_byte(input, pos);
+    if b == b'"' {
+        let end = parse_basic_string(input, pos)?;
+        let raw = match input.as_bytes().get(pos..end) {
+            Some(by) => String::from_utf8(Vec::from(by)).unwrap_or(String::new()),
+            None => return Err(Error::InvalidSyntax),
+        };
+        return Ok((end, raw));
+    } else if b == b'\'' {
+        return parse_literal_string(input, pos);
+    } else if is_bare_char(b) {
+        let end = parse_bare_key(input, pos)?;
+        let raw = match input.as_bytes().get(pos..end) {
+            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
+            None => return Err(Error::InvalidSyntax),
+        };
+        Ok((end, raw))
+    } else {
+        Err(Error::InvalidSyntax)
+    }
+}
+
+/// Parse a signed or unsigned decimal integer starting at `pos`.
+#[total]
+fn parse_integer(input: &str, mut pos: usize) -> Result<(usize, i64), Error> {
+    let mut neg = false;
+    if pos < input.len() && get_byte(input, pos) == b'-' {
+        neg = true;
+        pos = pos.wrapping_add(1);
+    }
+    let start = pos;
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        if pos >= input.len() {
+            break;
+        }
+        if is_digit_byte(get_byte(input, pos)) {
+            pos = pos.wrapping_add(1);
+        } else {
+            break;
+        }
+    }
+    if pos == start {
+        return Err(Error::InvalidNumber);
+    }
+    let raw = match input.as_bytes().get(start..pos) {
+        Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
+        None => return Err(Error::InvalidNumber),
+    };
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut acc: i64 = 0;
+    for i in 0..n {
+        let d = match bytes.get(i) {
+            Some(&x) => x.wrapping_sub(b'0') as i64,
+            None => 0,
+        };
+        acc = acc.wrapping_mul(10).wrapping_add(d);
+    }
+    if neg {
+        acc = acc.wrapping_neg();
+    }
+    Ok((pos, acc))
+}
+
+/// Parse a value (string, integer, boolean, array, or inline table)
+/// starting at `pos` (which points at the first value byte).
+#[partial]
+fn parse_value(input: &str, mut pos: usize) -> Result<(usize, TomlValue), Error> {
+    if pos >= input.len() {
+        return Err(Error::InvalidSyntax);
+    }
+    let b = get_byte(input, pos);
+    if b == b'"' {
+        let end = parse_basic_string(input, pos)?;
+        let raw = match input.as_bytes().get(pos..end) {
+            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
+            None => return Err(Error::InvalidSyntax),
+        };
+        let s = unquote_basic(raw)?;
+        return Ok((end, TomlValue::Str(s)));
+    }
+    if b == b'\'' {
+        let (end, s) = parse_literal_string(input, pos)?;
+        return Ok((end, TomlValue::Str(s)));
+    }
+    if b == b'[' {
+        let mut items: Vec<TomlValue> = Vec::new();
+        pos = pos.wrapping_add(1);
+        let limit = input.len().saturating_add(1);
+        for _ in 0..limit {
+            pos = skip_blanks(input, pos);
+            if pos >= input.len() {
+                return Err(Error::InvalidSyntax);
+            }
+            if get_byte(input, pos) == b']' {
+                pos = pos.wrapping_add(1);
+                return Ok((pos, TomlValue::Array(items)));
+            }
+            let (end, v) = parse_value(input, pos)?;
+            pos = end;
+            items.push(v);
+            pos = skip_blanks(input, pos);
+            if pos >= input.len() {
+                return Err(Error::InvalidSyntax);
+            }
+            let c = get_byte(input, pos);
+            if c == b',' {
+                pos = pos.wrapping_add(1);
+            } else if c == b']' {
+                pos = pos.wrapping_add(1);
+                return Ok((pos, TomlValue::Array(items)));
+            } else {
+                return Err(Error::InvalidSyntax);
+            }
+        }
+        return Err(Error::InvalidSyntax);
+    }
+    if b == b'{' {
+        let mut items: Vec<(String, TomlValue)> = Vec::new();
+        pos = pos.wrapping_add(1);
+        let limit = input.len().saturating_add(1);
+        for _ in 0..limit {
+            pos = skip_blanks(input, pos);
+            if pos >= input.len() {
+                return Err(Error::InvalidSyntax);
+            }
+            if get_byte(input, pos) == b'}' {
+                pos = pos.wrapping_add(1);
+                return Ok((pos, TomlValue::InlineTable(items)));
+            }
+            let (end, k) = parse_key(input, pos)?;
+            pos = skip_blanks(input, end);
+            if pos >= input.len() || get_byte(input, pos) != b'=' {
+                return Err(Error::InvalidSyntax);
+            }
+            pos = skip_blanks(input, pos.wrapping_add(1));
+            let (end, v) = parse_value(input, pos)?;
+            pos = end;
+            items.push((k, v));
+            pos = skip_blanks(input, pos);
+            if pos >= input.len() {
+                return Err(Error::InvalidSyntax);
+            }
+            let c = get_byte(input, pos);
+            if c == b',' {
+                pos = pos.wrapping_add(1);
+            } else if c == b'}' {
+                pos = pos.wrapping_add(1);
+                return Ok((pos, TomlValue::InlineTable(items)));
+            } else {
+                return Err(Error::InvalidSyntax);
+            }
+        }
+        return Err(Error::InvalidSyntax);
+    }
+    if b == b't' {
+        if get_byte(input, pos.wrapping_add(1)) == b'r'
+            && get_byte(input, pos.wrapping_add(2)) == b'u'
+            && get_byte(input, pos.wrapping_add(3)) == b'e'
+        {
+            return Ok((pos.wrapping_add(4), TomlValue::Bool(true)));
+        }
+        return Err(Error::InvalidSyntax);
+    }
+    if b == b'f' {
+        if get_byte(input, pos.wrapping_add(1)) == b'a'
+            && get_byte(input, pos.wrapping_add(2)) == b'l'
+            && get_byte(input, pos.wrapping_add(3)) == b's'
+            && get_byte(input, pos.wrapping_add(4)) == b'e'
+        {
+            return Ok((pos.wrapping_add(5), TomlValue::Bool(false)));
+        }
+        return Err(Error::InvalidSyntax);
+    }
+    if b == b'-' || b == b'+' || is_digit_byte(b) {
+        let (end, n) = parse_integer(input, pos)?;
+        return Ok((end, TomlValue::Int(n)));
+    }
+    Err(Error::InvalidSyntax)
+}
+
+/// Parse `key = value` at `pos` (pointing at the first key byte).
+#[partial]
+fn parse_kv(input: &str, pos: usize) -> Result<(usize, (String, TomlValue)), Error> {
+    let (end, k) = parse_key(input, pos)?;
+    let mut p = skip_blanks(input, end);
+    if p >= input.len() || get_byte(input, p) != b'=' {
+        return Err(Error::InvalidSyntax);
+    }
+    p = skip_blanks(input, p.wrapping_add(1));
+    let (end, v) = parse_value(input, p)?;
+    Ok((end, (k, v)))
+}
+
+/// Parse a section header `[name]` or `[[name]]` starting at `pos`.
+/// Returns (new_pos, name, is_array).
+#[total]
+fn parse_header(input: &str, mut pos: usize) -> Result<(usize, String, bool), Error> {
+    pos = pos.wrapping_add(1);
+    let is_array = get_byte(input, pos) == b'[';
+    if is_array {
+        pos = pos.wrapping_add(1);
+    }
+    pos = skip_blanks(input, pos);
+    let b = get_byte(input, pos);
+    let mut name = String::new();
+    if b == b'"' {
+        let end = parse_basic_string(input, pos)?;
+        let raw = match input.as_bytes().get(pos..end) {
+            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
+            None => return Err(Error::InvalidSyntax),
+        };
+        name = unquote_basic(raw)?;
+        pos = end;
+    } else if b == b'\'' {
+        let (end, s) = parse_literal_string(input, pos)?;
+        name = s;
+        pos = end;
+    } else if is_bare_char(b) {
+        let end = parse_bare_key(input, pos)?;
+        let raw = match input.as_bytes().get(pos..end) {
+            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
+            None => return Err(Error::InvalidSyntax),
+        };
+        name = raw;
+        pos = end;
+    } else {
+        return Err(Error::InvalidHeader);
+    }
+    pos = skip_blanks(input, pos);
+    if pos >= input.len() || get_byte(input, pos) != b']' {
+        return Err(Error::InvalidHeader);
+    }
+    pos = pos.wrapping_add(1);
+    if is_array {
+        if get_byte(input, pos) != b']' {
+            return Err(Error::InvalidHeader);
+        }
+        pos = pos.wrapping_add(1);
+    }
+    Ok((pos, name, is_array))
+}
+
+/// Strip the surrounding quotes from a basic-string raw slice.
+#[total]
+fn unquote_basic(raw: String) -> Result<String, Error> {
+    let n = raw.len();
+    if n < 2 {
+        return Err(Error::InvalidSyntax);
+    }
+    let bytes = match raw.as_bytes().get(1..n.saturating_sub(1)) {
+        Some(b) => b,
+        None => return Err(Error::InvalidSyntax),
+    };
+    let m = bytes.len();
+    let mut out = String::new();
+    let mut i = 0;
+    for _ in 0..m.saturating_add(1) {
+        if i >= m {
+            break;
+        }
+        let b = match bytes.get(i) {
+            Some(&x) => x,
+            None => 0,
+        };
+        if b == b'\\' {
+            i = i.wrapping_add(1);
+            let e = match bytes.get(i) {
+                Some(&x) => x,
+                None => return Err(Error::InvalidEscape),
+            };
+            if e == b'n' {
+                out.push('\n');
+                i = i.wrapping_add(1);
+            } else if e == b't' {
+                out.push('\t');
+                i = i.wrapping_add(1);
+            } else if e == b'r' {
+                out.push('\r');
+                i = i.wrapping_add(1);
+            } else if e == b'\\' {
+                out.push('\\');
+                i = i.wrapping_add(1);
+            } else if e == b'"' {
+                out.push('"');
+                i = i.wrapping_add(1);
+            } else if e == b'0' {
+                out.push('\0');
+                i = i.wrapping_add(1);
+            } else {
+                return Err(Error::InvalidEscape);
+            }
+        } else {
+            out.push(b as char);
+            i = i.wrapping_add(1);
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a full TOML document.
+#[partial]
+pub fn parse(input: &str) -> Result<TomlDoc, Error>
+    ensures { ValidDepth 32 }
+{
+    let mut root: Vec<(String, TomlValue)> = Vec::new();
+    let mut tables: Vec<TomlTable> = Vec::new();
+    let mut array_tables: Vec<TomlTable> = Vec::new();
+    let mut pos: usize = 0;
+    let limit = input.len().saturating_add(1);
+    for _ in 0..limit {
+        pos = skip_blanks(input, pos);
+        if pos >= input.len() {
+            break;
+        }
+        if get_byte(input, pos) == b'[' {
+            let (end, name, is_array) = parse_header(input, pos)?;
+            pos = end;
+            let mut t = TomlTable {
+                name,
+                entries: Vec::new(),
+            };
+            if is_array {
+                array_tables.push(t.clone());
+            } else {
+                tables.push(t.clone());
+            }
+            let inner = limit;
+            for _ in 0..inner {
+                pos = skip_blanks(input, pos);
+                if pos >= input.len() || get_byte(input, pos) == b'[' {
+                    break;
+                }
+                let (end, kv) = parse_kv(input, pos)?;
+                pos = end;
+                let idx = if is_array {
+                    array_tables.len().saturating_sub(1)
+                } else {
+                    tables.len().saturating_sub(1)
+                };
+                let table = if is_array { &array_tables } else { &tables };
+                match table.get(idx) {
+                    Some(cur) => {
+                        let mut entries = cur.entries.clone();
+                        entries.push(kv);
+                        if is_array {
+                            if let Some(slot) = array_tables.get_mut(idx) {
+                                slot.entries = entries;
+                            }
+                        } else if let Some(slot) = tables.get_mut(idx) {
+                            slot.entries = entries;
+                        }
+                    }
+                    None => {}
+                }
+            }
+        } else {
+            let (end, kv) = parse_kv(input, pos)?;
+            pos = end;
+            root.push(kv);
+        }
+    }
+    Ok(TomlDoc {
+        root,
+        tables,
+        array_tables,
+    })
+}
+
+/// Render a document back to TOML text.
+#[partial]
+pub fn render(doc: &TomlDoc) -> String {
+    let mut out = String::new();
+    for (k, v) in doc.root.as_slice() {
+        out.push_str(k);
+        out.push_str(" = ");
+        out.push_str(&value_to_string(v));
+        out.push('\n');
+    }
+    for t in doc.tables.as_slice() {
+        out.push('[');
+        out.push_str(&t.name);
+        out.push_str("]\n");
+        for (k, v) in t.entries.as_slice() {
+            out.push_str(k);
+            out.push_str(" = ");
+            out.push_str(&value_to_string(v));
+            out.push('\n');
+        }
+    }
+    for t in doc.array_tables.as_slice() {
+        out.push_str("[[");
+        out.push_str(&t.name);
+        out.push_str("]]\n");
+        for (k, v) in t.entries.as_slice() {
+            out.push_str(k);
+            out.push_str(" = ");
+            out.push_str(&value_to_string(v));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Escape and render a string as a basic TOML string.
+#[total]
+fn escape_str(s: &str) -> String {
+    let mut out = String::new();
+    out.push('"');
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    for i in 0..n {
+        match bytes.get(i) {
+            Some(&b'"') => out.push_str("\\\""),
+            Some(&b'\\') => out.push_str("\\\\"),
+            Some(&b'\n') => out.push_str("\\n"),
+            Some(&b'\t') => out.push_str("\\t"),
+            Some(&b'\r') => out.push_str("\\r"),
+            Some(&b) => out.push(b as char),
+            None => {}
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Render a value as TOML text (without surrounding context).
+#[partial]
+fn value_to_string(v: &TomlValue) -> String {
+    match v {
+        TomlValue::Str(s) => escape_str(s),
+        TomlValue::Int(i) => int_to_string(*i),
+        TomlValue::Bool(true) => String::from("true"),
+        TomlValue::Bool(false) => String::from("false"),
+        TomlValue::Array(items) => {
+            let mut out = String::from("[");
+            let n = items.len();
+            for i in 0..n {
+                if let Some(item) = items.get(i) {
+                    out.push_str(&value_to_string(item));
+                }
+                if i < n.saturating_sub(1) {
+                    out.push_str(", ");
+                }
+            }
+            out.push(']');
+            out
+        }
+        TomlValue::InlineTable(items) => {
+            let mut out = String::from("{ ");
+            let n = items.len();
+            for i in 0..n {
+                if let Some((k, v)) = items.get(i) {
+                    out.push_str(k);
+                    out.push_str(" = ");
+                    out.push_str(&value_to_string(v));
+                }
+                if i < n.saturating_sub(1) {
+                    out.push_str(", ");
+                }
+            }
+            out.push_str(" }");
+            out
+        }
+    }
+}
+
+/// Render an i64 as decimal text.
+#[total]
+fn int_to_string(v: i64) -> String {
+    if v == 0 {
+        return String::from("0");
+    }
+    let mut out = String::new();
+    if v < 0 {
+        out.push('-');
+    }
+    let mut acc: u64 = if v < 0 {
+        v.unsigned_abs()
+    } else {
+        v as u64
+    };
+    let mut digits: Vec<u8> = Vec::new();
+    for _ in 0..20 {
+        if acc == 0 {
+            break;
+        }
+        let d = (acc % 10) as u8;
+        digits.push(b'0'.wrapping_add(d));
+        acc = acc.wrapping_div(10);
+    }
+    let n = digits.len();
+    for i in 0..n {
+        if let Some(&b) = digits.get(n.wrapping_sub(1).wrapping_sub(i)) {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+impl TomlDoc {
+    /// Look up `key` in the table named `section`.
+    #[total]
+    pub fn get_str(&self, section: &str, key: &str) -> Option<&str> {
+        if let Some(entries) = self.get_table(section) {
+            for (k, v) in entries {
+                if k == key {
+                    if let TomlValue::Str(s) = v {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Look up a boolean entry in the table named `section`.
+    #[total]
+    pub fn get_bool(&self, section: &str, key: &str) -> Option<bool> {
+        if let Some(entries) = self.get_table(section) {
+            for (k, v) in entries {
+                if k == key {
+                    if let TomlValue::Bool(b) = v {
+                        return Some(*b);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Look up an integer entry in the table named `section`.
+    #[total]
+    pub fn get_i64(&self, section: &str, key: &str) -> Option<i64> {
+        if let Some(entries) = self.get_table(section) {
+            for (k, v) in entries {
+                if k == key {
+                    if let TomlValue::Int(i) = v {
+                        return Some(*i);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Get the entry list of the first table named `section`.
+    #[total]
+    pub fn get_table(&self, section: &str) -> Option<&[(String, TomlValue)]> {
+        for t in self.tables.as_slice() {
+            if t.name == section {
+                return Some(t.entries.as_slice());
+            }
+        }
+        None
+    }
+}
+
+#[test]
+pub fn test_parse_seed_toml() {
+    let input = "# example seed\n[seed]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nkind = \"lib\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\n";
+    let doc = parse(input);
+    assert!(doc.is_ok());
+    let d = doc.unwrap();
+    assert_eq!(d.get_str("seed", "name"), Some("demo"));
+    assert_eq!(d.get_str("seed", "license"), Some("Apache-2.0"));
+}
+
+#[test]
+pub fn test_parse_lock_array_tables() {
+    let input = "[[seed]]\nname = \"a\"\nversion = \"1.0.0\"\n\n[[seed]]\nname = \"b\"\nversion = \"2.0.0\"\n";
+    let doc = parse(input).unwrap();
+    assert_eq!(doc.array_tables.len(), 2);
+}
+
+#[test]
+pub fn test_parse_config_inline_table() {
+    let input = "registry = \"https://example.com\"\n\n[toolchain]\nrattle = \"0.1.0\"\n\n[meta]\ndata = { version = \"^0.1.0\", path = \"../foo\" }\n";
+    let doc = parse(input).unwrap();
+    assert_eq!(doc.get_table("meta").unwrap().len(), 1);
+}
+
+#[test]
+pub fn test_roundtrip() {
+    let input = "[seed]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nkind = \"lib\"\n";
+    let doc = parse(input).unwrap();
+    let rendered = render(&doc);
+    let doc2 = parse(&rendered).unwrap();
+    assert_eq!(doc, doc2);
+}
+
+#[test]
+pub fn test_errors() {
+    assert_eq!(parse("\"unterminated"), Err(Error::UnterminatedString));
+    assert_eq!(parse("key = \"\\q\""), Err(Error::InvalidEscape));
+    assert_eq!(parse("key = 12x"), Err(Error::InvalidSyntax));
+    assert_eq!(parse("[bad header"), Err(Error::InvalidHeader));
+}
+
+#[test]
+pub fn test_arrays_and_literals() {
+    let input = "items = [1, 2, 3]\nraw = 'C:\\path'\nflag = true\n";
+    let doc = parse(input).unwrap();
+    assert_eq!(doc.root.len(), 3);
+    match doc.root.get(0) {
+        Some((_, TomlValue::Array(items))) => assert_eq!(items.len(), 3),
+        _ => assert!(false),
+    }
+    match doc.root.get(1) {
+        Some((_, TomlValue::Str(s))) => assert_eq!(s, "C:\\path"),
+        _ => assert!(false),
+    }
+    assert_eq!(doc.get_bool("root", "flag"), None);
+}

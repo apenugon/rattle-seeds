@@ -1,0 +1,234 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified RFC 1952 `gzip` compressor and decompressor.
+//!
+//! Composes the verified `crc32` seed and Anthropic's verified `codec` (RFC 1951
+//! DEFLATE `deflate` / `inflate`) seed directly from `maraca.dev`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use codec::{deflate, inflate, Error as CodecError};
+use crc32::{crc32, crc32_bytes_le};
+use std::vec::Vec;
+
+ghost { from Rattle.gzip.specs use MinGzipBytes, GzipBound };
+
+/// Errors produced by RFC 1952 gzip compression or decompression.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    InvalidHeader,
+    UnsupportedMethod,
+    InvalidStream,
+    OutputTooLarge,
+    ChecksumMismatch,
+    LengthMismatch,
+    InputTooLarge,
+}
+
+/// Upper bound on the compressed RFC 1952 gzip output length for `len` input bytes.
+#[total]
+pub fn compress_bound(len: usize) -> usize
+    requires { 2 * len < 2 ^ usize_bits }
+    ensures { result ≡ GzipBound len }
+{
+    18 + len + 5 * (len / 65535 + 1)
+}
+
+#[total]
+fn read_u16_le(bs: &[u8], off: usize) -> Option<u16> {
+    let b0 = bs.get(off).copied()? as u16;
+    let b1 = bs.get(off.checked_add(1)?).copied()? as u16;
+    Some(b0 | (b1 << 8))
+}
+
+#[total]
+fn read_u32_le(bs: &[u8], off: usize) -> Option<u32> {
+    let b0 = bs.get(off).copied()? as u32;
+    let b1 = bs.get(off.checked_add(1)?).copied()? as u32;
+    let b2 = bs.get(off.checked_add(2)?).copied()? as u32;
+    let b3 = bs.get(off.checked_add(3)?).copied()? as u32;
+    Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Compress `data` into a standard RFC 1952 `.gz` byte stream (compression `level` 0..=10).
+#[total]
+pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error> {
+    let n = data.len();
+    if n >= (1usize << 60) {
+        return Err(Error::InputTooLarge);
+    }
+    let body_bound = n + 5 * (n / 65535 + 1);
+    let mut body = Vec::zeroed(body_bound);
+    let deflated_len = deflate(data, level, body.as_mut_slice());
+    let deflated = match body.get(0..deflated_len) {
+        Some(s) => s,
+        None => return Err(Error::InvalidStream),
+    };
+
+    let mut out: Vec<u8> = Vec::new();
+    // RFC 1952 10-byte header: ID1=0x1f, ID2=0x8b, CM=8 (DEFLATE), FLG=0, MTIME=0, XFL=0, OS=255
+    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+    out.extend_from_slice(deflated);
+
+    // 4-byte little-endian CRC-32 trailer
+    let crc = crc32_bytes_le(data);
+    out.extend_from_slice(&crc);
+
+    // 4-byte little-endian ISIZE trailer (input length mod 2^32)
+    let isize_val = (n & 0xFFFF_FFFF) as u32;
+    out.push((isize_val & 0xff) as u8);
+    out.push(((isize_val >> 8) & 0xff) as u8);
+    out.push(((isize_val >> 16) & 0xff) as u8);
+    out.push(((isize_val >> 24) & 0xff) as u8);
+
+    Ok(out)
+}
+
+#[total]
+fn skip_nul_terminated(bs: &[u8], mut pos: usize) -> Option<usize> {
+    let limit = bs.len().saturating_sub(pos);
+    for _ in 0..limit {
+        let b = bs.get(pos).copied()?;
+        pos = pos.checked_add(1)?;
+        if b == 0 {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+/// Decompress a standard RFC 1952 `.gz` byte stream up to `max_out` uncompressed bytes,
+/// verifying header magic, optional fields, CRC-32 checksum, and ISIZE trailer.
+#[total]
+pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error> {
+    if gz.len() < 18 {
+        return Err(Error::InvalidHeader);
+    }
+    if gz.get(0).copied().unwrap_or(0) != 0x1f || gz.get(1).copied().unwrap_or(0) != 0x8b {
+        return Err(Error::InvalidHeader);
+    }
+    if gz.get(2).copied().unwrap_or(0) != 0x08 {
+        return Err(Error::UnsupportedMethod);
+    }
+    let flg = gz.get(3).copied().unwrap_or(0);
+    if (flg & 0xe0) != 0 {
+        return Err(Error::InvalidHeader);
+    }
+
+    let mut pos: usize = 10;
+    // FEXTRA (bit 2)
+    if (flg & 0x04) != 0 {
+        let xlen = match read_u16_le(gz, pos) {
+            Some(v) => v as usize,
+            None => return Err(Error::InvalidHeader),
+        };
+        pos = match pos.checked_add(2).and_then(|p| p.checked_add(xlen)) {
+            Some(p) if p <= gz.len() => p,
+            _ => return Err(Error::InvalidHeader),
+        };
+    }
+    // FNAME (bit 3)
+    if (flg & 0x08) != 0 {
+        pos = match skip_nul_terminated(gz, pos) {
+            Some(p) => p,
+            None => return Err(Error::InvalidHeader),
+        };
+    }
+    // FCOMMENT (bit 4)
+    if (flg & 0x10) != 0 {
+        pos = match skip_nul_terminated(gz, pos) {
+            Some(p) => p,
+            None => return Err(Error::InvalidHeader),
+        };
+    }
+    // FHCRC (bit 1)
+    if (flg & 0x02) != 0 {
+        pos = match pos.checked_add(2) {
+            Some(p) if p <= gz.len() => p,
+            _ => return Err(Error::InvalidHeader),
+        };
+    }
+
+    if gz.len().saturating_sub(pos) < 8 {
+        return Err(Error::InvalidHeader);
+    }
+
+    let body_and_trailer = match gz.get(pos..) {
+        Some(s) => s,
+        None => return Err(Error::InvalidHeader),
+    };
+
+    let mut out = Vec::zeroed(max_out);
+    let (out_len, used) = match inflate(body_and_trailer, out.as_mut_slice()) {
+        Ok(pair) => pair,
+        Err(CodecError::TooSmall) => return Err(Error::OutputTooLarge),
+        Err(CodecError::Invalid) => return Err(Error::InvalidStream),
+    };
+
+    let trailer_pos = match pos.checked_add(used) {
+        Some(p) => p,
+        None => return Err(Error::InvalidStream),
+    };
+    if gz.len().saturating_sub(trailer_pos) != 8 {
+        return Err(Error::InvalidStream);
+    }
+
+    let expected_crc = match read_u32_le(gz, trailer_pos) {
+        Some(c) => c,
+        None => return Err(Error::InvalidStream),
+    };
+    let expected_isize = match read_u32_le(gz, trailer_pos.saturating_add(4)) {
+        Some(n) => n,
+        None => return Err(Error::InvalidStream),
+    };
+
+    out.truncate(out_len);
+    let actual_crc = crc32(out.as_slice());
+    if actual_crc != expected_crc {
+        return Err(Error::ChecksumMismatch);
+    }
+    let actual_isize = (out_len & 0xFFFF_FFFF) as u32;
+    if actual_isize != expected_isize {
+        return Err(Error::LengthMismatch);
+    }
+
+    Ok(out)
+}
+
+#[test]
+pub fn test_gzip_roundtrip_and_rfc1952_compat() {
+    let msg = b"hello verified gzip from maraca.dev! hello verified gzip from maraca.dev!";
+    let compressed = compress(msg, 6).unwrap();
+    assert_eq!(compressed.get(0).copied(), Some(0x1f));
+    assert_eq!(compressed.get(1).copied(), Some(0x8b));
+    assert!(compressed.len() < msg.len());
+
+    let back = decompress(compressed.as_slice(), 1024).unwrap();
+    assert_eq!(back.as_slice(), msg);
+
+    // Empty payload round-trip
+    let empty_gz = compress(b"", 6).unwrap();
+    let empty_back = decompress(empty_gz.as_slice(), 64).unwrap();
+    assert_eq!(empty_back.as_slice(), b"");
+}
+
+#[test]
+pub fn test_gzip_rejects_corruption_and_small_buffer() {
+    let msg = b"integrity checked by verified crc32 + deflate";
+    let mut gz = compress(msg, 6).unwrap();
+
+    // Buffer too small -> OutputTooLarge
+    assert_eq!(decompress(gz.as_slice(), 4), Err(Error::OutputTooLarge));
+
+    // Corrupt CRC-32 trailer -> ChecksumMismatch
+    let last = gz.len().saturating_sub(8);
+    if let Some(slot) = gz.get_mut(last) {
+        *slot ^= 0xff;
+    }
+    assert_eq!(decompress(gz.as_slice(), 1024), Err(Error::ChecksumMismatch));
+
+    // Bad magic -> InvalidHeader
+    assert_eq!(decompress(b"not a gzip stream at all", 64), Err(Error::InvalidHeader));
+}

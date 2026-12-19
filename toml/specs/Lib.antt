@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the pure-Rattle TOML parser & renderer seed.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- Non-empty bare TOML key length invariant.
+abbrev pub NonEmptyKey : ℕ → Type 0
+NonEmptyKey len = 0 < len
+
+-- Bounded nesting depth for TOML arrays & inline tables.
+abbrev pub ValidDepth : ℕ → Type 0
+ValidDepth d = d ≤ 32

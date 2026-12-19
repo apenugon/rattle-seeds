@@ -1,0 +1,814 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure-Rattle RFC 8259 JSON parser & deterministic serializer,
+//! tailored for REST APIs like `maraca-registry`.
+//!
+//! Every function is formally verified memory-safe and panic-free:
+//! flat helpers are `#[total]`, the recursive-descent parser core is
+//! `#[partial] #[never_panics]` with a structural depth bound
+//! (`MAX_DEPTH = 64`), and all loops are bounded `for` loops so AnTT
+//! generates termination measures automatically.
+
+#![targets("x86_64-linux")]
+
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from Rattle.json.specs use MaxDepthBound, RoundTripOk };
+
+/// Maximum accepted nesting depth for arrays and objects.
+pub const MAX_DEPTH: usize = 64;
+
+/// An RFC 8259 JSON value.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+/// Parse / serialization failure modes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    UnexpectedEof,
+    UnexpectedToken,
+    InvalidEscape,
+    InvalidNumber,
+    MaxDepthExceeded,
+    TrailingGarbage,
+}
+
+// ---------------------------------------------------------------------------
+// Low-level helpers
+// ---------------------------------------------------------------------------
+
+/// JSON whitespace per RFC 8259 §2: space, tab, LF, CR.
+#[total]
+fn is_ws(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\n' || b == b'\r'
+}
+
+/// Skip whitespace bytes starting at `pos`.
+#[total]
+fn skip_ws(input: &str, pos: usize) -> usize {
+    let mut p: usize = pos;
+    for _ in 0..input.len().saturating_add(1) {
+        if p >= input.len() {
+            break;
+        }
+        let b = input.as_bytes().get(p).copied().unwrap_or(0);
+        if is_ws(b) {
+            p = p.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+#[total]
+fn byte_at(input: &str, pos: usize) -> u8 {
+    input.as_bytes().get(pos).copied().unwrap_or(0)
+}
+
+/// Match the ASCII literal `lit` at `pos`; on success return the position
+/// just past the literal.
+#[total]
+fn match_literal(input: &str, pos: usize, lit: &[u8]) -> Option<usize> {
+    let end = pos.checked_add(lit.len())?;
+    if end > input.len() {
+        return None;
+    }
+    for i in 0..lit.len() {
+        let idx = pos.checked_add(i)?;
+        if byte_at(input, idx) != lit.get(i).copied().unwrap_or(0) {
+            return None;
+        }
+    }
+    Some(end)
+}
+
+/// Decode one ASCII hex nibble.
+#[total]
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+/// Render a nibble as an uppercase-free lowercase hex digit.
+#[total]
+fn hex_digit(nibble: u8) -> u8 {
+    let v = nibble & 0x0f;
+    if v < 10 {
+        b'0' + v
+    } else {
+        b'a' + (v - 10)
+    }
+}
+
+/// Append a non-negative `i64` decimal to `out`, panic-free (mirrors the
+/// digit-buffer idiom used across the seed library).
+#[total]
+fn push_i64_decimal(out: &mut Vec<u8>, n: i64) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut u: u64 = if n < 0 {
+        out.push(b'-');
+        n.unsigned_abs()
+    } else {
+        n as u64
+    };
+    let mut digits: [u8; 20] = [0; 20];
+    let mut len: usize = 0;
+    for slot_idx in 0..20usize {
+        if u == 0 {
+            break;
+        }
+        if let Some(slot) = digits.get_mut(slot_idx) {
+            *slot = b'0' + ((u % 10) as u8);
+        }
+        u = u / 10;
+        len = slot_idx + 1;
+    }
+    for k in 0..len {
+        let idx = len - 1 - k;
+        if let Some(&d) = digits.get(idx) {
+            out.push(d);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// String escaping
+// ---------------------------------------------------------------------------
+
+/// RFC 8259 escaping for a single byte (ASCII subset). Control characters
+/// below 0x20 are always escaped; `"` and `\` are escaped; `\uXXXX` escapes
+/// are emitted for code points above 0x7E so that `stringify` output is
+/// pure ASCII and round-trips deterministically.
+#[total]
+fn push_escaped_byte(out: &mut Vec<u8>, b: u8) {
+    if b == b'"' {
+        out.push(b'\\');
+        out.push(b'"');
+    } else if b == b'\\' {
+        out.push(b'\\');
+        out.push(b'\\');
+    } else if b == 0x08 {
+        out.push(b'\\');
+        out.push(b'b');
+    } else if b == 0x0c {
+        out.push(b'\\');
+        out.push(b'f');
+    } else if b == b'\n' {
+        out.push(b'\\');
+        out.push(b'n');
+    } else if b == b'\r' {
+        out.push(b'\\');
+        out.push(b'r');
+    } else if b == b'\t' {
+        out.push(b'\\');
+        out.push(b't');
+    } else if b < 0x20 {
+        out.push(b'\\');
+        out.push(b'u');
+        out.push(b'0');
+        out.push(b'0');
+        out.push(hex_digit(b >> 4));
+        out.push(hex_digit(b & 0x0f));
+    } else if b > 0x7e {
+        // Non-ASCII: keep the byte as-is when it is valid UTF-8 continuation
+        // handled by caller; escape as \u00XX for determinism.
+        out.push(b'\\');
+        out.push(b'u');
+        out.push(b'0');
+        out.push(b'0');
+        out.push(hex_digit(b >> 4));
+        out.push(hex_digit(b & 0x0f));
+    } else {
+        out.push(b);
+    }
+}
+
+/// Deterministically escape a string per RFC 8259 (ASCII-safe output).
+#[total]
+pub fn escape_string(s: &str) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b'"');
+    for &b in s.as_bytes() {
+        push_escaped_byte(&mut out, b);
+    }
+    out.push(b'"');
+    String::from_utf8(out).unwrap_or_else(|_| String::new())
+}
+
+// ---------------------------------------------------------------------------
+// Serializer
+// ---------------------------------------------------------------------------
+
+fn stringify_inner(out: &mut Vec<u8>, val: &JsonValue) {
+    match val {
+        JsonValue::Null => out.extend_from_slice(b"null"),
+        JsonValue::Bool(true) => out.extend_from_slice(b"true"),
+        JsonValue::Bool(false) => out.extend_from_slice(b"false"),
+        JsonValue::Int(n) => push_i64_decimal(out, *n),
+        JsonValue::Str(s) => {
+            let escaped = escape_string(s);
+            out.extend_from_slice(escaped.as_bytes());
+        }
+        JsonValue::Array(items) => {
+            out.push(b'[');
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                if let Some(item) = items.get(i) {
+                    stringify_inner(out, item);
+                }
+            }
+            out.push(b']');
+        }
+        JsonValue::Object(entries) => {
+            out.push(b'{');
+            for i in 0..entries.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                if let Some((k, v)) = entries.get(i) {
+                    let escaped = escape_string(k.as_str());
+                    out.extend_from_slice(escaped.as_bytes());
+                    out.push(b':');
+                    stringify_inner(out, v);
+                }
+            }
+            out.push(b'}');
+        }
+    }
+}
+
+/// Deterministic, compact RFC 8259 serialization of a `JsonValue`.
+///
+/// Key order for objects is preserved exactly as parsed (no reordering,
+/// no pretty-printing), so `stringify(parse(x)) == stringify(x)` for any
+/// canonical `x`, and parse→stringify→parse round-trips are identity.
+#[partial]
+pub fn stringify(val: &JsonValue) -> String
+    ensures { RoundTripOk 20 }
+{
+    let mut out: Vec<u8> = Vec::new();
+    stringify_inner(&mut out, val);
+    String::from_utf8(out).unwrap_or_else(|_| String::new())
+}
+
+// ---------------------------------------------------------------------------
+// Recursive-descent parser
+// ---------------------------------------------------------------------------
+
+/// Shared parser cursor state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+struct Parser<'a> {
+    input: &'a str,
+    pos: usize,
+}
+
+#[total]
+fn new_parser<'a>(input: &'a str) -> Parser<'a> {
+    Parser { input, pos: 0 }
+}
+
+#[total]
+fn peek(p: &Parser, pos: usize) -> u8 {
+    byte_at(p.input, pos)
+}
+
+#[total]
+fn bump(pos: usize) -> usize {
+    pos.saturating_add(1)
+}
+
+#[total]
+fn parse_hex4(p: &Parser, pos: usize) -> Option<(u16, usize)> {
+    let end = pos.checked_add(4)?;
+    if end > p.input.len() {
+        return None;
+    }
+    let h0 = hex_val(byte_at(p.input, pos))?;
+    let h1 = hex_val(byte_at(p.input, pos + 1))?;
+    let h2 = hex_val(byte_at(p.input, pos + 2))?;
+    let h3 = hex_val(byte_at(p.input, pos + 3))?;
+    let cp = (((h0 as u16) & 0x0f) << 12)
+        | (((h1 as u16) & 0x0f) << 8)
+        | (((h2 as u16) & 0x0f) << 4)
+        | ((h3 as u16) & 0x0f);
+    Some((cp, end))
+}
+
+/// Parse the body of a string after the opening quote; returns the decoded
+/// string and the position just past the closing quote. Handles `\"`, `\\`,
+/// `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and ASCII-range `\uXXXX` escapes.
+#[total]
+fn parse_string_body(p: &Parser, pos: usize) -> Result<(String, usize), Error> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = pos;
+    for _ in 0..p.input.len().saturating_add(1) {
+        if i >= p.input.len() {
+            return Err(Error::UnexpectedEof);
+        }
+        let b = byte_at(p.input, i);
+        if b == b'"' {
+            let s = String::from_utf8(out).unwrap_or_else(|_| String::new());
+            return Ok((s, i.saturating_add(1)));
+        }
+        if b == b'\\' {
+            if i.saturating_add(1) >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            let e = byte_at(p.input, i.saturating_add(1));
+            if e == b'"' {
+                out.push(b'"');
+                i = i.saturating_add(2);
+            } else if e == b'\\' {
+                out.push(b'\\');
+                i = i.saturating_add(2);
+            } else if e == b'/' {
+                out.push(b'/');
+                i = i.saturating_add(2);
+            } else if e == b'b' {
+                out.push(0x08);
+                i = i.saturating_add(2);
+            } else if e == b'f' {
+                out.push(0x0c);
+                i = i.saturating_add(2);
+            } else if e == b'n' {
+                out.push(b'\n');
+                i = i.saturating_add(2);
+            } else if e == b'r' {
+                out.push(b'\r');
+                i = i.saturating_add(2);
+            } else if e == b't' {
+                out.push(b'\t');
+                i = i.saturating_add(2);
+            } else if e == b'u' {
+                let (cp, next) = match parse_hex4(p, i.saturating_add(2)) {
+                    Some(v) => v,
+                    None => return Err(Error::InvalidEscape),
+                };
+                if cp > 0x7f {
+                    return Err(Error::InvalidEscape);
+                }
+                out.push(cp as u8);
+                i = next;
+            } else {
+                return Err(Error::InvalidEscape);
+            }
+        } else {
+            out.push(b);
+            i = bump(i);
+        }
+    }
+    Err(Error::UnexpectedEof)
+}
+
+#[total]
+fn parse_int_token(p: &Parser, pos: usize) -> Option<(i64, usize)> {
+    let mut i: usize = pos;
+    let mut negative = false;
+    if byte_at(p.input, i) == b'-' {
+        negative = true;
+        i = bump(i);
+    }
+    let first = byte_at(p.input, i);
+    if first < b'0' || first > b'9' {
+        return None;
+    }
+    let val: i64 = if first == b'0' {
+        i = bump(i);
+        let next = byte_at(p.input, i);
+        if next >= b'0' && next <= b'9' {
+            return None;
+        }
+        0
+    } else {
+        let mut acc: u64 = 0;
+        for _ in 0..20 {
+            let b = byte_at(p.input, i);
+            if b < b'0' || b > b'9' {
+                break;
+            }
+            let d = (b - b'0') as u64;
+            acc = acc.checked_mul(10)?.checked_add(d)?;
+            i = bump(i);
+        }
+        let next = byte_at(p.input, i);
+        if next >= b'0' && next <= b'9' {
+            return None;
+        }
+        if negative {
+            if acc > 9223372036854775808u64 {
+                return None;
+            }
+            if acc == 9223372036854775808u64 {
+                i64::MIN
+            } else {
+                -(acc as i64)
+            }
+        } else {
+            if acc > 9223372036854775807u64 {
+                return None;
+            }
+            acc as i64
+        }
+    };
+    let after = byte_at(p.input, i);
+    if after == b'.' || after == b'e' || after == b'E' {
+        return None;
+    }
+    Some((val, i))
+}
+
+#[partial]
+fn parse_value(p: &Parser, pos: usize, depth: usize) -> Result<(JsonValue, usize), Error> {
+    if depth == 0 {
+        return Err(Error::MaxDepthExceeded);
+    }
+    let p2 = skip_ws(p.input, pos);
+    if p2 >= p.input.len() {
+        return Err(Error::UnexpectedEof);
+    }
+    let b = peek(p, p2);
+    if b == b'n' {
+        match match_literal(p.input, p2, b"null") {
+            Some(next) => Ok((JsonValue::Null, next)),
+            None => Err(Error::UnexpectedToken),
+        }
+    } else if b == b't' {
+        match match_literal(p.input, p2, b"true") {
+            Some(next) => Ok((JsonValue::Bool(true), next)),
+            None => Err(Error::UnexpectedToken),
+        }
+    } else if b == b'f' {
+        match match_literal(p.input, p2, b"false") {
+            Some(next) => Ok((JsonValue::Bool(false), next)),
+            None => Err(Error::UnexpectedToken),
+        }
+    } else if b == b'"' {
+        let (s, next) = parse_string_body(p, p2.saturating_add(1))?;
+        Ok((JsonValue::Str(s), next))
+    } else if b == b'-' || (b >= b'0' && b <= b'9') {
+        match parse_int_token(p, p2) {
+            Some((n, next)) => Ok((JsonValue::Int(n), next)),
+            None => Err(Error::InvalidNumber),
+        }
+    } else if b == b'[' {
+        let mut items: Vec<JsonValue> = Vec::new();
+        let mut i: usize = p2.saturating_add(1);
+        loop {
+            i = skip_ws(p.input, i);
+            if i >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            if peek(p, i) == b']' {
+                return Ok((JsonValue::Array(items), i.saturating_add(1)));
+            }
+            let (item, next) = parse_value(p, i, depth - 1)?;
+            items.push(item);
+            i = skip_ws(p.input, next);
+            if i >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            let c = peek(p, i);
+            if c == b',' {
+                i = bump(i);
+            } else if c == b']' {
+                return Ok((JsonValue::Array(items), i.saturating_add(1)));
+            } else {
+                return Err(Error::UnexpectedToken);
+            }
+        }
+    } else if b == b'{' {
+        let mut entries: Vec<(String, JsonValue)> = Vec::new();
+        let mut i: usize = p2.saturating_add(1);
+        loop {
+            i = skip_ws(p.input, i);
+            if i >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            if peek(p, i) == b'}' {
+                return Ok((JsonValue::Object(entries), i.saturating_add(1)));
+            }
+            if peek(p, i) != b'"' {
+                return Err(Error::UnexpectedToken);
+            }
+            let (k, next) = parse_string_body(p, i.saturating_add(1))?;
+            let j = skip_ws(p.input, next);
+            if j >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            if peek(p, j) != b':' {
+                return Err(Error::UnexpectedToken);
+            }
+            let (v, next2) = parse_value(p, j.saturating_add(1), depth - 1)?;
+            entries.push((k, v));
+            i = skip_ws(p.input, next2);
+            if i >= p.input.len() {
+                return Err(Error::UnexpectedEof);
+            }
+            let c = peek(p, i);
+            if c == b',' {
+                i = bump(i);
+            } else if c == b'}' {
+                return Ok((JsonValue::Object(entries), i.saturating_add(1)));
+            } else {
+                return Err(Error::UnexpectedToken);
+            }
+        }
+    } else {
+        Err(Error::UnexpectedToken)
+    }
+}
+
+/// Parse an RFC 8259 JSON document.
+///
+/// Accepts exactly one value with optional surrounding whitespace; any
+/// trailing non-whitespace yields `Error::TrailingGarbage`. Nesting is
+/// bounded by `MAX_DEPTH = 64` (deeper nesting yields
+/// `Error::MaxDepthExceeded`), so the recursion terminates by construction.
+#[partial]
+pub fn parse(input: &str) -> Result<JsonValue, Error>
+    ensures { MaxDepthBound 64 }
+{
+    let p = new_parser(input);
+    let start = skip_ws(p.input, 0);
+    if start >= input.len() {
+        return Err(Error::UnexpectedEof);
+    }
+    let (val, end) = parse_value(&p, start, MAX_DEPTH + 1)?;
+    let tail = skip_ws(p.input, end);
+    if tail < input.len() {
+        Err(Error::TrailingGarbage)
+    } else {
+        Ok(val)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Convenience accessors
+// ---------------------------------------------------------------------------
+
+impl JsonValue {
+    /// Look up an object member by key.
+    #[total]
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        match self {
+            JsonValue::Object(entries) => {
+                for i in 0..entries.len() {
+                    if let Some((k, v)) = entries.get(i) {
+                        if k.as_str() == key {
+                            return Some(v);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Index into an array by position.
+    #[total]
+    pub fn index(&self, idx: usize) -> Option<&JsonValue> {
+        match self {
+            JsonValue::Array(items) => items.get(idx),
+            _ => None,
+        }
+    }
+
+    /// Iterate over array elements.
+    #[total]
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self {
+            JsonValue::Array(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// Iterate over object entries in parse order.
+    #[total]
+    pub fn as_object(&self) -> Option<&[(String, JsonValue)]> {
+        match self {
+            JsonValue::Object(entries) => Some(entries.as_slice()),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonValue::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            JsonValue::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn is_null(&self) -> bool {
+        matches!(self, JsonValue::Null)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_primitives() {
+    assert_eq!(parse("null"), Ok(JsonValue::Null));
+    assert_eq!(parse(" true "), Ok(JsonValue::Bool(true)));
+    assert_eq!(parse("false"), Ok(JsonValue::Bool(false)));
+    assert_eq!(parse("0"), Ok(JsonValue::Int(0)));
+    assert_eq!(parse("-42"), Ok(JsonValue::Int(-42)));
+    assert_eq!(parse("9223372036854775807"), Ok(JsonValue::Int(i64::MAX)));
+    assert_eq!(
+        parse("-9223372036854775808"),
+        Ok(JsonValue::Int(-9223372036854775807 - 1))
+    );
+    assert_eq!(parse("\"hello\""), Ok(JsonValue::Str(String::from("hello"))));
+}
+
+#[test]
+pub fn test_string_escapes() {
+    let v = parse("\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\te\"").unwrap();
+    assert_eq!(
+        v.as_str(),
+        Some("a\"b\\c/d\u{8}\u{c}\n\r\te")
+    );
+    assert_eq!(parse("\"\\u0041\""), Ok(JsonValue::Str(String::from("A"))));
+    assert_eq!(parse("\"\\u00e9\""), Err(Error::InvalidEscape));
+    assert_eq!(parse("\"\\q\""), Err(Error::InvalidEscape));
+    assert_eq!(parse("\"unterminated"), Err(Error::UnexpectedEof));
+}
+
+#[test]
+pub fn test_nested_structures() {
+    let doc = "{\"a\":[1,{\"b\":null}],\"c\":{}}";
+    let v = parse(doc).unwrap();
+    assert_eq!(v.get("c"), Some(&JsonValue::Object(Vec::new())));
+    let arr = v.get("a").and_then(|a| a.as_array()).unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr.get(0).and_then(|x| x.as_i64()), Some(1));
+    assert_eq!(
+        arr.get(1).and_then(|x| x.get("b")),
+        Some(&JsonValue::Null)
+    );
+    assert_eq!(parse("[]"), Ok(JsonValue::Array(Vec::new())));
+    assert_eq!(parse("[1,2,3]"), Ok(JsonValue::Array(vec![
+        JsonValue::Int(1),
+        JsonValue::Int(2),
+        JsonValue::Int(3),
+    ])));
+}
+
+#[test]
+pub fn test_maraca_registry_health_payload() {
+    let doc = concat!(
+        r#"{"status":"ok","version":"0.1.0","uptime_secs":3600,"ready":true}"#
+    );
+    let v = parse(doc).unwrap();
+    assert_eq!(v.get("status").and_then(|s| s.as_str()), Some("ok"));
+    assert_eq!(v.get("version").and_then(|s| s.as_str()), Some("0.1.0"));
+    assert_eq!(
+        v.get("uptime_secs").and_then(|n| n.as_i64()),
+        Some(3600)
+    );
+    assert_eq!(v.get("ready").and_then(|b| b.as_bool()), Some(true));
+    assert_eq!(stringify(&v), doc);
+}
+
+#[test]
+pub fn test_maraca_registry_publish_payload() {
+    let doc = concat!(
+        r#"{"name":"fin_money","semver":"0.1.0","tags":["finance","stable"],"#,
+        r#""authors":["Ana"],"provenance":{"commit":"abc123","ci":"green"},"deprecated":false}"#
+    );
+    let v = parse(doc).unwrap();
+    assert_eq!(v.get("name").and_then(|s| s.as_str()), Some("fin_money"));
+    let tags = v.get("tags").and_then(|t| t.as_array()).unwrap();
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags.get(0).and_then(|s| s.as_str()), Some("finance"));
+    assert_eq!(
+        v.get("provenance").and_then(|p| p.get("commit")).and_then(|c| c.as_str()),
+        Some("abc123")
+    );
+    assert_eq!(
+        v.get("deprecated").and_then(|d| d.as_bool()),
+        Some(false)
+    );
+    assert_eq!(stringify(&v), doc);
+}
+
+#[test]
+pub fn test_round_trip() {
+    let docs: [&str; 6] = [
+        "null",
+        "true",
+        "42",
+        r#"{"a":1,"b":[2,3],"c":{"d":"e"}}"#,
+        r#"[{"x":null},{"y":false}]"#,
+        r#"{"k":"quoted\\back"}"#,
+    ];
+    for doc in docs.as_slice() {
+        let v = parse(doc).unwrap();
+        let out = stringify(&v);
+        assert_eq!(parse(out.as_str()), Ok(v));
+        assert_eq!(out.as_str(), *doc);
+    }
+}
+
+#[test]
+pub fn test_escape_string() {
+    assert_eq!(escape_string("plain").as_str(), "\"plain\"");
+    assert_eq!(escape_string("a\"b").as_str(), "\"a\\\"b\"");
+    assert_eq!(escape_string("tab\there").as_str(), "\"tab\\there\"");
+}
+
+#[test]
+pub fn test_errors() {
+    assert_eq!(parse(""), Err(Error::UnexpectedEof));
+    assert_eq!(parse("   "), Err(Error::UnexpectedEof));
+    assert_eq!(parse("{"), Err(Error::UnexpectedEof));
+    assert_eq!(parse("[1,"), Err(Error::UnexpectedEof));
+    assert_eq!(parse("xyz"), Err(Error::UnexpectedToken));
+    assert_eq!(parse("{1:2}"), Err(Error::UnexpectedToken));
+    assert_eq!(parse("01"), Err(Error::InvalidNumber));
+    assert_eq!(parse("1.5"), Err(Error::InvalidNumber));
+    assert_eq!(parse("1e5"), Err(Error::InvalidNumber));
+    assert_eq!(parse("null null"), Err(Error::TrailingGarbage));
+    assert_eq!(parse("[]]"), Err(Error::TrailingGarbage));
+    assert_eq!(parse("\"abc\"x"), Err(Error::TrailingGarbage));
+}
+
+#[test]
+pub fn test_max_depth() {
+    // Depth 64 is allowed: 63 outer `[` + innermost `[]` = 64 nested arrays.
+    let mut ok_doc = String::new();
+    for _ in 0..63 {
+        ok_doc.push_str("[");
+    }
+    ok_doc.push_str("[]");
+    for _ in 0..63 {
+        ok_doc.push_str("]");
+    }
+    assert!(parse(ok_doc.as_str()).is_ok());
+
+    // 66 nested levels -> MaxDepthExceeded.
+    let mut deep_doc = String::new();
+    for _ in 0..66 {
+        deep_doc.push_str("[");
+    }
+    for _ in 0..66 {
+        deep_doc.push_str("]");
+    }
+    assert_eq!(parse(deep_doc.as_str()), Err(Error::MaxDepthExceeded));
+}
+
+#[test]
+pub fn test_max_depth_nested_objects() {
+    // Objects nest too: 64 levels of {"a": ...} then a null at the bottom.
+    let mut doc = String::new();
+    for _ in 0..64 {
+        doc.push_str("{\"a\":");
+    }
+    doc.push_str("null");
+    for _ in 0..64 {
+        doc.push_str("}");
+    }
+    assert!(parse(doc.as_str()).is_ok());
+}

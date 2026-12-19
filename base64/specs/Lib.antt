@@ -1,0 +1,14 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for RFC 4648 standard Base64 encoding.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌
+from std.Path use ◌≡◌
+
+-- RFC 4648 padded Base64 output length: 4 * ceil(n / 3) = ((n + 2) / 3) * 4.
+abbrev pub EncodedLen : ℕ → ℕ
+EncodedLen n = ((n + 2) / 3) * 4
+
+-- A valid Base64 encoded byte length is always a multiple of 4.
+abbrev pub ValidBase64Len : ℕ → Type 0
+ValidBase64Len k = k % 4 ≡ 0
