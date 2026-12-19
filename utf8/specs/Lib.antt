@@ -1,0 +1,12 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- A valid UTF-8 byte sequence length is always >= its Unicode scalar value count.
+abbrev pub CharCountBound : ℕ → ℕ → Type 0
+CharCountBound chars bytes = chars ≤ bytes
+
+-- Valid UTF-8 prefix length is always bounded by total input length.
+abbrev pub ValidPrefixBound : ℕ → ℕ → Type 0
+ValidPrefixBound prefix_len total_len = prefix_len ≤ total_len

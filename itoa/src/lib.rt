@@ -1,0 +1,380 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified high-speed decimal integer formatting (`itoa`).
+//!
+//! Implements the 4-digit-per-division `DEC_DIGITS_LUT` algorithm (inspired by `dtolnay/itoa`)
+//! writing directly into stack-allocated buffers with zero heap allocations and zero
+//! runtime bounds checks.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.itoa.specs use I128DecLen, I32DecLen, I64DecLen, U128DecLen, U32DecLen, U64DecLen };
+ghost { from RattleIntegers.Integer use pos };
+
+const DEC_DIGITS_LUT: [u8; 200] = *b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+/// Format a `u64` into the tail of `buf` (returns `start_index` such that
+/// `buf[start..20]` holds the exact ASCII decimal digits and `1 <= 20 - start <= 20`).
+/// Splits by `10^8` so inner digit extraction runs in parallel 32-bit arithmetic.
+#[total]
+#[inline(always)]
+pub fn format_u64_buf(mut n: u64, buf: &mut [u8; 20]) -> usize
+    ensures { result < 20 }
+{
+    let mut curr: usize = 20;
+
+    // Fast path for >= 10^8: split off 8 digits at once and decode in parallel u32 arithmetic
+    if n >= 100_000_000 {
+        let lo = (n % 100_000_000) as u32;
+        n /= 100_000_000;
+        let lo_hi = (lo / 10000) as usize;
+        let lo_lo = (lo % 10000) as usize;
+        let d0 = (lo_hi / 100) * 2;
+        let d1 = (lo_hi % 100) * 2;
+        let d2 = (lo_lo / 100) * 2;
+        let d3 = (lo_lo % 100) * 2;
+        curr = 12;
+        buf[12] = DEC_DIGITS_LUT[d0];
+        buf[13] = DEC_DIGITS_LUT[d0 + 1];
+        buf[14] = DEC_DIGITS_LUT[d1];
+        buf[15] = DEC_DIGITS_LUT[d1 + 1];
+        buf[16] = DEC_DIGITS_LUT[d2];
+        buf[17] = DEC_DIGITS_LUT[d2 + 1];
+        buf[18] = DEC_DIGITS_LUT[d3];
+        buf[19] = DEC_DIGITS_LUT[d3 + 1];
+
+        if n >= 100_000_000 {
+            let mid = (n % 100_000_000) as u32;
+            n /= 100_000_000;
+            let m_hi = (mid / 10000) as usize;
+            let m_lo = (mid % 10000) as usize;
+            let e0 = (m_hi / 100) * 2;
+            let e1 = (m_hi % 100) * 2;
+            let e2 = (m_lo / 100) * 2;
+            let e3 = (m_lo % 100) * 2;
+            curr = 4;
+            buf[4] = DEC_DIGITS_LUT[e0];
+            buf[5] = DEC_DIGITS_LUT[e0 + 1];
+            buf[6] = DEC_DIGITS_LUT[e1];
+            buf[7] = DEC_DIGITS_LUT[e1 + 1];
+            buf[8] = DEC_DIGITS_LUT[e2];
+            buf[9] = DEC_DIGITS_LUT[e2 + 1];
+            buf[10] = DEC_DIGITS_LUT[e3];
+            buf[11] = DEC_DIGITS_LUT[e3 + 1];
+        }
+    }
+
+    // Now n < 100_000_000 (fits in u32!)
+    let mut n32 = (n % 100_000_000) as u32;
+    if n32 >= 10000 {
+        let rem = (n32 % 10000) as usize;
+        n32 /= 10000;
+        let d1 = (rem / 100) * 2;
+        let d2 = (rem % 100) * 2;
+        if curr >= 4 {
+            curr -= 4;
+            buf[curr] = DEC_DIGITS_LUT[d1];
+            buf[curr + 1] = DEC_DIGITS_LUT[d1 + 1];
+            buf[curr + 2] = DEC_DIGITS_LUT[d2];
+            buf[curr + 3] = DEC_DIGITS_LUT[d2 + 1];
+        }
+    }
+
+    let mut n2 = (n32 % 10000) as usize;
+    if n2 >= 100 {
+        let d = (n2 % 100) * 2;
+        n2 /= 100;
+        if curr >= 2 {
+            curr -= 2;
+            buf[curr] = DEC_DIGITS_LUT[d];
+            buf[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if n2 < 10 {
+        if curr >= 1 {
+            curr -= 1;
+            buf[curr] = b'0' + (n2 as u8);
+        }
+    } else {
+        let d = (n2 % 100) * 2;
+        if curr >= 2 {
+            curr -= 2;
+            buf[curr] = DEC_DIGITS_LUT[d];
+            buf[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if curr < 20 { curr } else { 19 }
+}
+
+/// Format a `u64` into `dst` (at least 20 bytes), returning the number of bytes written (`1..=20`).
+#[total]
+#[inline]
+pub fn write_u64(n: u64, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ U64DecLen k × (k ≤ length dst.old) ] }
+{
+    let mut tmp: [u8; 20] = [0; 20];
+    let start = format_u64_buf(n, &mut tmp);
+    let len = 20 - start;
+    if dst.len() < len {
+        return None;
+    }
+    dst.split_at_mut(len).0.copy_from_slice(tmp.as_slice().split_at(start).1);
+    Some(len)
+}
+
+/// Format an `i64` into `dst`, returning the number of bytes written (`1..=20`).
+#[total]
+#[inline]
+pub fn write_i64(n: i64, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ I64DecLen k × (k ≤ length dst.old) ] }
+{
+    let mut tmp: [u8; 20] = [0; 20];
+    let mag = n.unsigned_abs();
+    let start = format_u64_buf(mag, &mut tmp);
+    if n < 0 {
+        if start == 0 {
+            return None;
+        }
+        let s = start - 1;
+        tmp[s] = b'-';
+        let len = 20 - s;
+        if dst.len() < len {
+            return None;
+        }
+        dst.split_at_mut(len).0.copy_from_slice(tmp.as_slice().split_at(s).1);
+        Some(len)
+    } else {
+        let len = 20 - start;
+        if dst.len() < len {
+            return None;
+        }
+        dst.split_at_mut(len).0.copy_from_slice(tmp.as_slice().split_at(start).1);
+        Some(len)
+    }
+}
+
+/// Format a `u32` into `dst`, returning the number of bytes written (`1..=10`).
+#[total]
+#[inline]
+pub fn write_u32(n: u32, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ U32DecLen k × (k ≤ length dst.old) ] }
+{
+    let mut tmp: [u8; 10] = [0; 10];
+    let mut v = n;
+    let mut curr: usize = 10;
+
+    if v >= 10000 {
+        let rem = (v % 10000) as usize;
+        v /= 10000;
+        let d1 = (rem / 100) * 2;
+        let d2 = (rem % 100) * 2;
+        curr -= 4;
+        tmp[curr] = DEC_DIGITS_LUT[d1];
+        tmp[curr + 1] = DEC_DIGITS_LUT[d1 + 1];
+        tmp[curr + 2] = DEC_DIGITS_LUT[d2];
+        tmp[curr + 3] = DEC_DIGITS_LUT[d2 + 1];
+    }
+    if v >= 10000 {
+        let rem = (v % 10000) as usize;
+        v /= 10000;
+        let d1 = (rem / 100) * 2;
+        let d2 = (rem % 100) * 2;
+        curr -= 4;
+        tmp[curr] = DEC_DIGITS_LUT[d1];
+        tmp[curr + 1] = DEC_DIGITS_LUT[d1 + 1];
+        tmp[curr + 2] = DEC_DIGITS_LUT[d2];
+        tmp[curr + 3] = DEC_DIGITS_LUT[d2 + 1];
+    }
+    let mut n2 = (v % 10000) as usize;
+    if n2 >= 100 {
+        let d = (n2 % 100) * 2;
+        n2 /= 100;
+        if curr >= 2 {
+            curr -= 2;
+            tmp[curr] = DEC_DIGITS_LUT[d];
+            tmp[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if n2 < 10 {
+        if curr >= 1 {
+            curr -= 1;
+            tmp[curr] = b'0' + (n2 as u8);
+        }
+    } else {
+        let d = (n2 % 100) * 2;
+        if curr >= 2 {
+            curr -= 2;
+            tmp[curr] = DEC_DIGITS_LUT[d];
+            tmp[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if curr >= 10 {
+        return None;
+    }
+    let len = 10 - curr;
+    if dst.len() < len {
+        return None;
+    }
+    dst.split_at_mut(len).0.copy_from_slice(tmp.as_slice().split_at(curr).1);
+    Some(len)
+}
+
+/// Format an `i32` into `dst`, returning the number of bytes written (`1..=11`).
+#[total]
+#[inline]
+pub fn write_i32(n: i32, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ I32DecLen k × (k ≤ length dst.old) ] }
+{
+    if n < 0 {
+        if dst.len() < 2 {
+            return None;
+        }
+        dst[0] = b'-';
+        let k = write_u32(n.unsigned_abs(), dst.split_at_mut(1).1)?;
+        Some(k + 1)
+    } else {
+        write_u32(n.unsigned_abs(), dst)
+    }
+}
+
+/// Format a `u128` into `dst`, returning the number of bytes written (`1..=39`).
+#[total]
+#[inline]
+pub fn write_u128(mut n: u128, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ U128DecLen k × (k ≤ length dst.old) ] }
+{
+    let mut tmp: [u8; 39] = [0; 39];
+    let mut curr: usize = 39;
+
+    for _ in 0..9usize {
+        if n < 10000 {
+            break;
+        }
+        let rem = (n % 10000) as usize;
+        n /= 10000;
+        let d1 = (rem / 100) * 2;
+        let d2 = (rem % 100) * 2;
+        if curr >= 4 && curr <= 39 {
+            curr -= 4;
+            tmp[curr] = DEC_DIGITS_LUT[d1];
+            tmp[curr + 1] = DEC_DIGITS_LUT[d1 + 1];
+            tmp[curr + 2] = DEC_DIGITS_LUT[d2];
+            tmp[curr + 3] = DEC_DIGITS_LUT[d2 + 1];
+        }
+    }
+    let mut n2 = (n % 10000) as usize;
+    if n2 >= 100 {
+        let d = (n2 % 100) * 2;
+        n2 /= 100;
+        if curr >= 2 && curr <= 39 {
+            curr -= 2;
+            tmp[curr] = DEC_DIGITS_LUT[d];
+            tmp[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if n2 < 10 {
+        if curr >= 1 && curr <= 39 {
+            curr -= 1;
+            tmp[curr] = b'0' + (n2 as u8);
+        }
+    } else {
+        let d = (n2 % 100) * 2;
+        if curr >= 2 && curr <= 39 {
+            curr -= 2;
+            tmp[curr] = DEC_DIGITS_LUT[d];
+            tmp[curr + 1] = DEC_DIGITS_LUT[d + 1];
+        }
+    }
+    if curr >= 39 {
+        return None;
+    }
+    let len = 39 - curr;
+    if dst.len() < len {
+        return None;
+    }
+    dst.split_at_mut(len).0.copy_from_slice(tmp.as_slice().split_at(curr).1);
+    Some(len)
+}
+
+/// Format an `i128` into `dst`, returning the number of bytes written (`1..=40`).
+#[total]
+#[inline]
+pub fn write_i128(n: i128, dst: &mut [u8]) -> Option<usize>
+    ensures { length dst.new ≡ length dst.old }
+    ensures { elim result [ | None ↦ ⊤ | Some k ↦ I128DecLen k × (k ≤ length dst.old) ] }
+{
+    if n < 0 {
+        if dst.len() < 2 {
+            return None;
+        }
+        dst[0] = b'-';
+        let k = write_u128(n.unsigned_abs(), dst.split_at_mut(1).1)?;
+        Some(k + 1)
+    } else {
+        write_u128(n.unsigned_abs(), dst)
+    }
+}
+
+/// Format a `u64` into a newly allocated ASCII `Vec<u8>`.
+#[total]
+#[inline]
+pub fn format_u64(n: u64) -> Vec<u8>
+    ensures { U64DecLen (length result) }
+{
+    let mut tmp: [u8; 20] = [0; 20];
+    let start = format_u64_buf(n, &mut tmp);
+    tmp.as_slice().split_at(start).1.to_vec()
+}
+
+/// Format an `i64` into a newly allocated ASCII `Vec<u8>`.
+#[total]
+#[inline]
+pub fn format_i64(n: i64) -> Vec<u8>
+    ensures { I64DecLen (length result) }
+{
+    let mut buf: [u8; 20] = [0; 20];
+    match write_i64(n, buf.as_mut_slice()) {
+        Some(k) => buf.as_slice().split_at(k).0.to_vec(),
+        None => b"0".to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_itoa_boundaries() {
+    assert_eq!(format_u64(0), b"0");
+    assert_eq!(format_u64(9), b"9");
+    assert_eq!(format_u64(10), b"10");
+    assert_eq!(format_u64(9999), b"9999");
+    assert_eq!(format_u64(10000), b"10000");
+    assert_eq!(format_u64(u64::MAX), b"18446744073709551615");
+
+    assert_eq!(format_i64(0), b"0");
+    assert_eq!(format_i64(-1), b"-1");
+    assert_eq!(format_i64(i64::MAX), b"9223372036854775807");
+    assert_eq!(format_i64(i64::MIN), b"-9223372036854775808");
+
+    let mut b32: [u8; 16] = [0; 16];
+    let k = write_i32(i32::MIN, b32.as_mut_slice()).unwrap();
+    assert_eq!(b32.as_slice().split_at(k).0, b"-2147483648");
+
+    let mut b128: [u8; 40] = [0; 40];
+    let k1 = write_u128(u128::MAX, b128.as_mut_slice()).unwrap();
+    assert_eq!(b128.as_slice().split_at(k1).0, b"340282366920938463463374607431768211455");
+    let k2 = write_i128(i128::MIN, b128.as_mut_slice()).unwrap();
+    assert_eq!(b128.as_slice().split_at(k2).0, b"-170141183460469231731687303715884105728");
+}

@@ -1,0 +1,12 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌≤◌
+
+-- Number of 64-bit words required to hold `n` bits: ceil(n / 64).
+abbrev pub WordsForBits : ℕ → ℕ
+WordsForBits n = (n + 63) / 64
+
+-- Maximum number of bits representable in `w` 64-bit words.
+abbrev pub BitCapacity : ℕ → ℕ
+BitCapacity w = w * 64

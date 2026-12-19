@@ -1,0 +1,8 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌≤◌
+
+-- Standard LZ4 worst-case compressed block size bound: `n + n / 255 + 16`.
+abbrev pub Lz4MaxCompressed : ℕ → ℕ
+Lz4MaxCompressed n = n + n / 255 + 16

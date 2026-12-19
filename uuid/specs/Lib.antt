@@ -1,0 +1,13 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌
+from std.Path use ◌≡◌
+
+-- RFC 9562 UUID version nibble (top 4 bits of byte 6, in 0..16).
+abbrev pub VersionOf : ℕ → ℕ
+VersionOf b6 = b6 / 16
+
+-- RFC 9562 variant bitmask check: top 2 bits of byte 8 are `10` (0x80..=0xBF).
+abbrev pub IsRfc9562Variant : ℕ → Type 0
+IsRfc9562Variant b8 = b8 / 64 ≡ 2

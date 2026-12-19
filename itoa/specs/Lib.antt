@@ -1,0 +1,23 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+
+-- Decimal digit length bounds for fixed-width integers.
+abbrev pub U32DecLen : ℕ → Type 0
+U32DecLen n = (1 ≤ n) × (n ≤ 10)
+
+abbrev pub I32DecLen : ℕ → Type 0
+I32DecLen n = (1 ≤ n) × (n ≤ 11)
+
+abbrev pub U64DecLen : ℕ → Type 0
+U64DecLen n = (1 ≤ n) × (n ≤ 20)
+
+abbrev pub I64DecLen : ℕ → Type 0
+I64DecLen n = (1 ≤ n) × (n ≤ 20)
+
+abbrev pub U128DecLen : ℕ → Type 0
+U128DecLen n = (1 ≤ n) × (n ≤ 39)
+
+abbrev pub I128DecLen : ℕ → Type 0
+I128DecLen n = (1 ≤ n) × (n ≤ 40)

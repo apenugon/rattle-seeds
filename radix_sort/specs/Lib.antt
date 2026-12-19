@@ -1,0 +1,18 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.List use List
+from native.List use get_elem?, length
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- Adjacent non-decreasing predicate over a prefix of length `k` of a `u64`/`u32` list.
+abbrev pub SortedPrefix : List ℕ → ℕ → Type 0
+SortedPrefix xs k =
+  (i : ℕ) → (i + 1 < k) → (a b : ℕ) →
+    get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → a ≤ b
+
+-- Full list sortedness predicate for unsigned integer slices.
+abbrev pub IsSortedNat : List ℕ → Type 0
+IsSortedNat xs = SortedPrefix xs (length xs)

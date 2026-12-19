@@ -1,0 +1,16 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.radix_sort.crate.given {𝓁} use binary_search_u64-given
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from native.List use length
+
+abbrev pub binary_search_u64 : binary_search_u64-given
+binary_search_u64 = record {
+  loop-lo = λ now. (now.lo ≤ now.hi) × (now.hi ≤ length now.data.now);
+  loop-lo-measure = λ now. now.hi - now.lo;
+}

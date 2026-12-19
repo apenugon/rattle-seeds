@@ -1,0 +1,239 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified power-of-two bitmask FIFO circular byte ring buffer
+//! with zero-branch index masking and bulk `push_slice` / `pop_slice` transfers.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.ringbuf.specs use ValidOccupancy };
+
+/// Fixed-capacity power-of-two circular byte FIFO buffer.
+#[derive(Drop)]
+pub struct RingBuf {
+    pub buf: Vec<u8>,
+    pub head: usize,
+    pub len: usize,
+    pub mask: usize,
+}
+
+impl RingBuf {
+    /// Allocate a `RingBuf` with capacity `2^shift` (`shift <= 26`, up to 64 MiB).
+    #[total]
+    #[inline]
+    pub fn with_power_of_two(shift: u32) -> RingBuf
+        requires { shift ≤ 26 }
+        ensures { result.len ≡ 0 }
+        ensures { result.head ≡ 0 }
+        ensures { ValidOccupancy result.len (length result.buf) }
+    {
+        let cap: usize = 1usize << shift;
+        RingBuf {
+            buf: vec![0u8; cap],
+            head: 0,
+            len: 0,
+            mask: cap.wrapping_sub(1),
+        }
+    }
+
+    /// Total byte capacity of the ring buffer.
+    #[total]
+    #[inline(always)]
+    pub fn capacity(&self) -> usize
+        ensures { result ≡ length self.now.buf }
+    {
+        self.buf.len()
+    }
+
+    /// Number of readable bytes currently buffered.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.len }
+    {
+        self.len
+    }
+
+    /// Returns `true` iff no bytes are currently buffered.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true → self.now.len ≡ 0 }
+    {
+        self.len == 0
+    }
+
+    /// Returns `true` iff no additional bytes can be pushed.
+    #[total]
+    #[inline(always)]
+    pub fn is_full(&self) -> bool
+        ensures { result ≡ true → length self.now.buf ≤ self.now.len }
+    {
+        self.len >= self.buf.len()
+    }
+
+    /// Number of free bytes available for writing.
+    #[total]
+    #[inline(always)]
+    pub fn free_space(&self) -> usize
+        ensures { result ≤ length self.now.buf }
+    {
+        let cap = self.buf.len();
+        if self.len >= cap { 0 } else { cap - self.len }
+    }
+
+    /// Discard all buffered bytes in `O(1)`.
+    #[total]
+    #[inline(always)]
+    pub fn clear(&mut self)
+        ensures { self.new.len ≡ 0 }
+        ensures { self.new.head ≡ 0 }
+        ensures { length self.new.buf ≡ length self.old.buf }
+    {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Push a single byte onto the back of the FIFO. Returns `false` if full.
+    #[total]
+    #[inline(always)]
+    pub fn push(&mut self, byte: u8) -> bool
+        ensures { length self.new.buf ≡ length self.old.buf }
+        ensures { result ≡ true → self.new.len ≡ self.old.len + 1 }
+    {
+        let cap = self.buf.len();
+        if cap == 0 || self.len >= cap {
+            return false;
+        }
+        let idx = (self.head.wrapping_add(self.len)) % cap;
+        self.buf[idx] = byte;
+        self.len += 1;
+        true
+    }
+
+    /// Pop the oldest byte from the front of the FIFO (`None` if empty).
+    #[total]
+    #[inline(always)]
+    pub fn pop(&mut self) -> Option<u8>
+        ensures { length self.new.buf ≡ length self.old.buf }
+        ensures { self.old.len ≡ 0 → result ≡ None }
+    {
+        let cap = self.buf.len();
+        if cap == 0 || self.len == 0 {
+            return None;
+        }
+        let h = self.head % cap;
+        let b = self.buf[h];
+        self.head = (h.wrapping_add(1)) % cap;
+        self.len -= 1;
+        Some(b)
+    }
+
+    /// Peek at the oldest byte without removing it (`None` if empty).
+    #[total]
+    #[inline(always)]
+    pub fn peek(&self) -> Option<u8>
+        ensures { self.now.len ≡ 0 → result ≡ None }
+    {
+        let cap = self.buf.len();
+        if cap == 0 || self.len == 0 {
+            return None;
+        }
+        Some(self.buf[self.head % cap])
+    }
+
+    /// Bulk-push up to `src.len()` bytes using contiguous slice copies, returning bytes written.
+    #[total]
+    #[inline]
+    pub fn push_slice(&mut self, src: &[u8]) -> usize
+        ensures { result ≤ length src.now }
+        ensures { length self.new.buf ≡ length self.old.buf }
+    {
+        let dst = self.buf.as_mut_slice();
+        let cap = dst.len();
+        if cap == 0 || self.len >= cap {
+            return 0;
+        }
+        let avail = cap - self.len;
+        let to_write = if src.len() < avail { src.len() } else { avail };
+        if to_write == 0 {
+            return 0;
+        }
+        let tail = (self.head.wrapping_add(self.len)) % cap;
+        let first = if cap - tail < to_write { cap - tail } else { to_write };
+        for i in 0..first {
+            dst[tail + i] = src[i];
+        }
+        let second = to_write - first;
+        for i in 0..second {
+            dst[i] = src[first + i];
+        }
+        self.len += to_write;
+        to_write
+    }
+
+    /// Bulk-pop up to `dst.len()` bytes using contiguous slice copies, returning bytes read.
+    #[total]
+    #[inline]
+    pub fn pop_slice(&mut self, dst: &mut [u8]) -> usize
+        ensures { result ≤ length dst.old }
+        ensures { result ≤ self.old.len }
+        ensures { length self.new.buf ≡ length self.old.buf }
+        ensures { length dst.new ≡ length dst.old }
+    {
+        let buf = self.buf.as_slice();
+        let cap = buf.len();
+        if cap == 0 || self.len == 0 {
+            return 0;
+        }
+        let avail = if self.len < cap { self.len } else { cap };
+        let to_read = if dst.len() < avail { dst.len() } else { avail };
+        if to_read == 0 {
+            return 0;
+        }
+        let h = self.head % cap;
+        let first = if cap - h < to_read { cap - h } else { to_read };
+        for i in 0..first {
+            dst[i] = buf[h + i];
+        }
+        let second = to_read - first;
+        for i in 0..second {
+            dst[first + i] = buf[i];
+        }
+        self.head = (h.wrapping_add(to_read)) % cap;
+        self.len -= to_read;
+        to_read
+    }
+}
+
+#[test]
+pub fn test_ringbuf_fifo_and_wraparound() {
+    let mut rb = RingBuf::with_power_of_two(3); // capacity 8
+    assert_eq!(rb.capacity(), 8);
+    assert!(rb.is_empty());
+    assert_eq!(rb.free_space(), 8);
+    assert_eq!(rb.pop(), None);
+    assert_eq!(rb.peek(), None);
+
+    assert_eq!(rb.push_slice(b"hello"), 5);
+    assert_eq!(rb.len(), 5);
+    assert_eq!(rb.peek(), Some(b'h'));
+    assert_eq!(rb.pop(), Some(b'h'));
+    assert_eq!(rb.pop(), Some(b'e'));
+    assert_eq!(rb.len(), 3);
+
+    // Wrap around past index 7 -> 0
+    assert_eq!(rb.push_slice(b"123456"), 5); // only 5 free slots
+    assert!(rb.is_full());
+    assert!(!rb.push(b'X'));
+
+    let mut out: [u8; 8] = [0; 8];
+    let n = rb.pop_slice(out.as_mut_slice());
+    assert_eq!(n, 8);
+    assert_eq!(out.as_slice(), b"llo12345");
+    assert!(rb.is_empty());
+
+    assert!(rb.push(b'Z'));
+    rb.clear();
+    assert!(rb.is_empty());
+}

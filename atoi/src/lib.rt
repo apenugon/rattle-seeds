@@ -1,0 +1,226 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified SWAR 8-digit-at-a-time decimal & hex integer parser (`atoi`).
+//!
+//! Validates and folds 8 ASCII decimal digits simultaneously using 64-bit SWAR bit-parallel
+//! arithmetic (3 multiplications for 8 digits instead of 8 serial `mul 10` iterations).
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.atoi.specs use EightDigitBound };
+
+/// Validate and parse exactly 8 ASCII decimal digits (`'0'..='9'`) in parallel using 64-bit SWAR.
+///
+/// Returns `Some(v)` with `v < 100_000_000` iff all 8 bytes are ASCII decimal digits.
+#[total]
+#[inline(always)]
+pub fn parse_8_digits_swar(chunk: &[u8]) -> Option<u64>
+    ensures { length chunk.now < 8 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some v ↦ EightDigitBound v ] }
+{
+    if chunk.len() < 8 {
+        return None;
+    }
+    let b0 = chunk[0] as u64;
+    let b1 = chunk[1] as u64;
+    let b2 = chunk[2] as u64;
+    let b3 = chunk[3] as u64;
+    let b4 = chunk[4] as u64;
+    let b5 = chunk[5] as u64;
+    let b6 = chunk[6] as u64;
+    let b7 = chunk[7] as u64;
+
+    let val: u64 = b0
+        | (b1 << 8)
+        | (b2 << 16)
+        | (b3 << 24)
+        | (b4 << 32)
+        | (b5 << 40)
+        | (b6 << 48)
+        | (b7 << 56);
+
+    // SWAR check: every byte is in 0x30..=0x39 ('0'..='9')
+    // A byte b satisfies 0x30 <= b <= 0x39 iff (b & 0xF0) == 0x30 and ((b + 6) & 0xF0) == 0x30.
+    let mask_hi: u64 = 0xF0F0_F0F0_F0F0_F0F0;
+    let ascii0: u64 = 0x3030_3030_3030_3030;
+    let add6: u64 = 0x0606_0606_0606_0606;
+    if (val & mask_hi) != ascii0 || (val.wrapping_add(add6) & mask_hi) != ascii0 {
+        return None;
+    }
+
+    // Parallel 8-digit decimal fold (3 multiplications total!)
+    let d = val & 0x0F0F_0F0F_0F0F_0F0F;
+    let p2 = (d & 0x00FF_00FF_00FF_00FF).wrapping_mul(10)
+        .wrapping_add((d >> 8) & 0x00FF_00FF_00FF_00FF);
+    let p4 = (p2 & 0x0000_FFFF_0000_FFFF).wrapping_mul(100)
+        .wrapping_add((p2 >> 16) & 0x0000_FFFF_0000_FFFF);
+    let p8 = (p4 & 0x0000_0000_FFFF_FFFF).wrapping_mul(10000)
+        .wrapping_add(p4 >> 32);
+
+    if p8 < 100_000_000 {
+        Some(p8)
+    } else {
+        None
+    }
+}
+
+/// Parse an unsigned 64-bit decimal integer from ASCII bytes using 8-digit SWAR acceleration.
+/// Rejects empty slices, non-digits, and overflow past `u64::MAX`.
+#[total]
+#[inline]
+pub fn parse_u64(src: &[u8]) -> Option<u64>
+    ensures { length src.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 0 < length src.now ] }
+{
+    let n = src.len();
+    if n == 0 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut pos: usize = 0;
+
+    // Fast path: consume 8 digits at a time via SWAR (safe without overflow for first 16 digits)
+    if n >= 8 && n <= 20 {
+        let v0 = parse_8_digits_swar(src)?;
+        acc = v0;
+        pos = 8;
+        if n >= 16 {
+            let v1 = parse_8_digits_swar(src.split_at(8).1)?;
+            acc = acc.checked_mul(100_000_000)?.checked_add(v1)?;
+            pos = 16;
+        }
+    }
+
+    // Remaining digits (or strings > 20 bytes with leading zeros)
+    for i in pos..n {
+        let b = src[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        let d = (b - b'0') as u64;
+        acc = acc.checked_mul(10)?.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+/// Parse a signed 64-bit decimal integer (`-9223372036854775808..=9223372036854775807`).
+#[total]
+#[inline]
+pub fn parse_i64(src: &[u8]) -> Option<i64>
+    ensures { length src.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 0 < length src.now ] }
+{
+    if src.is_empty() {
+        return None;
+    }
+    if src[0] == b'-' {
+        let rest = src.split_at(1).1;
+        let mag = parse_u64(rest)?;
+        if mag == 9223372036854775808u64 {
+            Some(i64::MIN)
+        } else if mag < 9223372036854775808u64 {
+            Some(-(mag as i64))
+        } else {
+            None
+        }
+    } else if src[0] == b'+' {
+        let mag = parse_u64(src.split_at(1).1)?;
+        if mag <= 9223372036854775807u64 {
+            Some(mag as i64)
+        } else {
+            None
+        }
+    } else {
+        let mag = parse_u64(src)?;
+        if mag <= 9223372036854775807u64 {
+            Some(mag as i64)
+        } else {
+            None
+        }
+    }
+}
+
+/// Parse an unsigned 32-bit decimal integer (`0..=4294967295`).
+#[total]
+#[inline]
+pub fn parse_u32(src: &[u8]) -> Option<u32>
+    ensures { length src.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 0 < length src.now ] }
+{
+    let v = parse_u64(src)?;
+    if v <= 4294967295u64 {
+        Some(v as u32)
+    } else {
+        None
+    }
+}
+
+/// Parse a signed 32-bit decimal integer (`-2147483648..=2147483647`).
+#[total]
+#[inline]
+pub fn parse_i32(src: &[u8]) -> Option<i32>
+    ensures { length src.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 0 < length src.now ] }
+{
+    let v = parse_i64(src)?;
+    if v >= -2147483648i64 && v <= 2147483647i64 {
+        Some(v as i32)
+    } else {
+        None
+    }
+}
+
+/// Parse an unsigned 64-bit hexadecimal integer (no `0x` prefix, `1..=16` hex digits or leading zeros).
+#[total]
+#[inline]
+pub fn parse_hex_u64(src: &[u8]) -> Option<u64>
+    ensures { length src.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 0 < length src.now ] }
+{
+    if src.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for i in 0..src.len() {
+        let b = src[i];
+        let d: u64 = if b >= b'0' && b <= b'9' {
+            (b - b'0') as u64
+        } else if b >= b'a' && b <= b'f' {
+            (b - b'a' + 10) as u64
+        } else if b >= b'A' && b <= b'F' {
+            (b - b'A' + 10) as u64
+        } else {
+            return None;
+        };
+        acc = acc.checked_mul(16)?.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_atoi_swar_and_edges() {
+    assert_eq!(parse_8_digits_swar(b"12345678"), Some(12345678));
+    assert_eq!(parse_8_digits_swar(b"00000000"), Some(0));
+    assert_eq!(parse_8_digits_swar(b"99999999"), Some(99999999));
+    assert_eq!(parse_8_digits_swar(b"1234a678"), None);
+    assert_eq!(parse_8_digits_swar(b"1234567"), None);
+
+    assert_eq!(parse_u64(b""), None);
+    assert_eq!(parse_u64(b"0"), Some(0));
+    assert_eq!(parse_u64(b"18446744073709551615"), Some(u64::MAX));
+    assert_eq!(parse_u64(b"18446744073709551616"), None);
+    assert_eq!(parse_u64(b"000000000000000000000042"), Some(42));
+
+    assert_eq!(parse_i64(b"-9223372036854775808"), Some(i64::MIN));
+    assert_eq!(parse_i64(b"-9223372036854775809"), None);
+    assert_eq!(parse_i64(b"9223372036854775807"), Some(i64::MAX));
+    assert_eq!(parse_i64(b"+42"), Some(42));
+    assert_eq!(parse_i32(b"-2147483648"), Some(i32::MIN));
+    assert_eq!(parse_u32(b"4294967295"), Some(u32::MAX));
+    assert_eq!(parse_hex_u64(b"DeadBeef01234567"), Some(0xdeadbeef01234567));
+}

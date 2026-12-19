@@ -1,0 +1,15 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.bitset.crate.given {𝓁} use impl-BitSet-count_ones-given
+from Prim.Native.Nat use ◌*◌, ◌≤◌
+
+abbrev pub impl-BitSet-count_ones : impl-BitSet-count_ones-given
+impl-BitSet-count_ones = record {
+  loop-c = λ now. now.total ≤ now.c * 256;
+  loop-i = λ now. now.total ≤ now.i * 64;
+}

@@ -1,0 +1,8 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌, ◌-◌
+
+-- Ring buffer occupancy invariant: `len <= capacity`.
+abbrev pub ValidOccupancy : ℕ → ℕ → Type 0
+ValidOccupancy len cap = len ≤ cap

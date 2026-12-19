@@ -1,0 +1,16 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌*◌
+from std.Path use ◌≡◌
+
+-- RFC 3986 Section 2.3 unreserved character predicate:
+-- ALPHA (A-Z, a-z) | DIGIT (0-9) | '-' (45) | '.' (46) | '_' (95) | '~' (126).
+abbrev pub IsUnreserved : ℕ → Type 0
+IsUnreserved b =
+  (¬ (65 ≤ b)) → (¬ (97 ≤ b)) → (¬ (48 ≤ b)) →
+  (¬ (b ≡ 45)) → (¬ (b ≡ 46)) → (¬ (b ≡ 95)) → (b ≡ 126)
+
+-- Exact upper bound on percent-encoded output length (at most 3 bytes per input byte).
+abbrev pub MaxEncodedLen : ℕ → ℕ
+MaxEncodedLen n = 3 * n

@@ -1,0 +1,16 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.utf8.crate.given {𝓁} use count_chars-given
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+
+abbrev pub count_chars : count_chars-given
+count_chars = record {
+  loop-c = λ now. now.acc ≤ now.c * 128;
+  loop-c-2 = λ now. now.acc ≤ now.base + now.c * 32;
+  loop-p = λ now. now.acc ≤ now.p;
+}

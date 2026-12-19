@@ -1,0 +1,13 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+
+-- Byte `b` is one of two target bytes (`b == n1` or `b == n2`).
+abbrev pub IsOneOf2 : ℕ → ℕ → ℕ → Type 0
+IsOneOf2 b n1 n2 = (¬ (b ≡ n1)) → b ≡ n2
+
+-- Byte `b` is one of three target bytes (`b == n1`, `n2`, or `n3`).
+abbrev pub IsOneOf3 : ℕ → ℕ → ℕ → ℕ → Type 0
+IsOneOf3 b n1 n2 n3 = (¬ (b ≡ n1)) → (¬ (b ≡ n2)) → b ≡ n3

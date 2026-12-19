@@ -1,0 +1,21 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Exact lowercase RFC 4648 hex ASCII byte for a 4-bit nibble `n < 16`.
+abbrev pub HexLower : ℕ → ℕ → Type 0
+HexLower n c = (n < 10 → c ≡ 48 + n) × (10 ≤ n → n < 16 → c ≡ 87 + n)
+
+-- Exact uppercase RFC 4648 hex ASCII byte for a 4-bit nibble `n < 16`.
+abbrev pub HexUpper : ℕ → ℕ → Type 0
+HexUpper n c = (n < 10 → c ≡ 48 + n) × (10 ≤ n → n < 16 → c ≡ 55 + n)
+
+-- Exact decoded 4-bit nibble value for a valid ASCII hex character.
+abbrev pub HexNibbleValue : ℕ → ℕ → Type 0
+HexNibbleValue b v =
+  (v < 16)
+  × (48 ≤ b → b ≤ 57 → v ≡ b - 48)
+  × (97 ≤ b → b ≤ 102 → v ≡ b - 87)
+  × (65 ≤ b → b ≤ 70 → v ≡ b - 55)

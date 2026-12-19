@@ -1,0 +1,393 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified AVX2 `u64x4` SIMD dense bitset (`fixedbitset` equivalent).
+//!
+//! Performs 256-bit SIMD bitwise set algebra (`union_with`, `intersect_with`,
+//! `difference_with`) and 4-way unrolled hardware `POPCNT` (`count_ones`).
+
+#![targets("x86_64-linux")]
+
+use core::simd::prelude::*;
+use core::slice::chunk_at_mut;
+
+ghost { from Rattle.bitset.specs use WordsForBits, BitCapacity };
+
+/// Dense fixed-capacity bitset backed by 64-bit words with AVX2 `u64x4` bulk operations.
+#[derive(Drop)]
+pub struct BitSet {
+    pub bits: Vec<u64>,
+    pub num_bits: usize,
+}
+
+impl BitSet {
+    /// Allocate a zero-initialized `BitSet` holding `num_bits` bits.
+    #[total]
+    #[inline]
+    pub fn new(num_bits: usize) -> BitSet
+        requires { num_bits ≤ 1000000000 }
+        ensures { result.num_bits ≡ num_bits }
+        ensures { length result.bits ≡ WordsForBits num_bits }
+    {
+        let words = (num_bits + 63) / 64;
+        BitSet {
+            bits: vec![0u64; words],
+            num_bits,
+        }
+    }
+
+    /// Number of addressable bits in the bitset.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.num_bits }
+    {
+        self.num_bits
+    }
+
+    /// Number of backing 64-bit words.
+    #[total]
+    #[inline(always)]
+    pub fn word_len(&self) -> usize
+        ensures { result ≡ length self.now.bits }
+    {
+        self.bits.len()
+    }
+
+    /// Returns `true` iff `self.len() == 0`.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true → self.now.num_bits ≡ 0 }
+    {
+        self.num_bits == 0
+    }
+
+    /// Set bit `bit` to `1` (no-op if `bit >= num_bits` or backing words too short).
+    #[total]
+    #[inline(always)]
+    pub fn set(&mut self, bit: usize)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        if bit < self.num_bits {
+            let w = bit / 64;
+            if w < self.bits.len() {
+                let mask: u64 = 1u64 << ((bit % 64) as u32);
+                self.bits[w] |= mask;
+            }
+        }
+    }
+
+    /// Clear bit `bit` to `0`.
+    #[total]
+    #[inline(always)]
+    pub fn clear(&mut self, bit: usize)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        if bit < self.num_bits {
+            let w = bit / 64;
+            if w < self.bits.len() {
+                let mask: u64 = 1u64 << ((bit % 64) as u32);
+                self.bits[w] &= !mask;
+            }
+        }
+    }
+
+    /// Toggle (flip) bit `bit`.
+    #[total]
+    #[inline(always)]
+    pub fn toggle(&mut self, bit: usize)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        if bit < self.num_bits {
+            let w = bit / 64;
+            if w < self.bits.len() {
+                let mask: u64 = 1u64 << ((bit % 64) as u32);
+                self.bits[w] ^= mask;
+            }
+        }
+    }
+
+    /// Return `true` iff bit `bit` is set (`false` for out-of-range indices).
+    #[total]
+    #[inline(always)]
+    pub fn test(&self, bit: usize) -> bool
+        ensures { self.now.num_bits ≤ bit → result ≡ false }
+    {
+        if bit >= self.num_bits {
+            return false;
+        }
+        let w = bit / 64;
+        if w >= self.bits.len() {
+            return false;
+        }
+        ((self.bits[w] >> ((bit % 64) as u32)) & 1) != 0
+    }
+
+    /// Reset all bits to zero in-place.
+    #[total]
+    #[inline]
+    pub fn clear_all(&mut self)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        let dst = self.bits.as_mut_slice();
+        let n = dst.len();
+        for i in 0..n {
+            dst[i] = 0;
+        }
+    }
+
+    /// Copy raw words from `other` into `self` (up to `min(self.word_len(), other.word_len())`).
+    #[total]
+    #[inline]
+    pub fn copy_from(&mut self, other: &BitSet)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        let dst = self.bits.as_mut_slice();
+        let src = other.bits.as_slice();
+        let n = if dst.len() < src.len() { dst.len() } else { src.len() };
+        dst.split_at_mut(n).0.copy_from_slice(src.split_at(n).0);
+    }
+
+    /// Count the total number of set (`1`) bits using 4-way unrolled hardware `POPCNT`.
+    #[total]
+    #[inline]
+    pub fn count_ones(&self) -> usize
+        requires { length self.now.bits ≤ 100000000 }
+        ensures { result ≤ BitCapacity (length self.now.bits) }
+    {
+        let n = self.bits.len();
+        let chunks = n / 4;
+        let mut total: usize = 0;
+        for c in 0..chunks {
+            let off = c * 4;
+            let p0 = self.bits[off].count_ones() as usize;
+            let p1 = self.bits[off + 1].count_ones() as usize;
+            let p2 = self.bits[off + 2].count_ones() as usize;
+            let p3 = self.bits[off + 3].count_ones() as usize;
+            total += p0 + p1 + p2 + p3;
+        }
+        let tail = chunks * 4;
+        for i in tail..n {
+            total += self.bits[i].count_ones() as usize;
+        }
+        total
+    }
+
+    /// In-place bitwise union (`self |= other`) accelerated with 2x-unrolled AVX2 `u64x4` SIMD.
+    #[total]
+    #[inline]
+    pub fn union_with(&mut self, other: &BitSet)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        let dst = self.bits.as_mut_slice();
+        let src = other.bits.as_slice();
+        let n = if dst.len() < src.len() { dst.len() } else { src.len() };
+        let chunks8 = n / 8;
+        for c in 0..chunks8 {
+            let off = c * 8;
+            let sb = src.split_at(off).1;
+            let (s0, s1) = sb.split_at(4);
+            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
+            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
+            let vb0 = u64x4::from_slice(s0);
+            let vb1 = u64x4::from_slice(s1);
+            *chunk_at_mut(dst, off) = (va0 | vb0).to_array();
+            *chunk_at_mut(dst, off + 4) = (va1 | vb1).to_array();
+        }
+        let tail = chunks8 * 8;
+        for i in tail..n {
+            dst[i] |= src[i];
+        }
+    }
+
+    /// In-place bitwise intersection (`self &= other`) accelerated with 2x-unrolled AVX2 `u64x4` SIMD.
+    #[total]
+    #[inline]
+    pub fn intersect_with(&mut self, other: &BitSet)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        let dst = self.bits.as_mut_slice();
+        let src = other.bits.as_slice();
+        let dst_len = dst.len();
+        let n = if dst_len < src.len() { dst_len } else { src.len() };
+        let chunks8 = n / 8;
+        for c in 0..chunks8 {
+            let off = c * 8;
+            let sb = src.split_at(off).1;
+            let (s0, s1) = sb.split_at(4);
+            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
+            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
+            let vb0 = u64x4::from_slice(s0);
+            let vb1 = u64x4::from_slice(s1);
+            *chunk_at_mut(dst, off) = (va0 & vb0).to_array();
+            *chunk_at_mut(dst, off + 4) = (va1 & vb1).to_array();
+        }
+        let tail = chunks8 * 8;
+        for i in tail..n {
+            dst[i] &= src[i];
+        }
+        for i in n..dst_len {
+            dst[i] = 0;
+        }
+    }
+
+    /// In-place bitwise set difference (`self &= !other`) accelerated with 2x-unrolled AVX2 `u64x4` SIMD.
+    #[total]
+    #[inline]
+    pub fn difference_with(&mut self, other: &BitSet)
+        ensures { length self.new.bits ≡ length self.old.bits }
+        ensures { self.new.num_bits ≡ self.old.num_bits }
+    {
+        let dst = self.bits.as_mut_slice();
+        let src = other.bits.as_slice();
+        let n = if dst.len() < src.len() { dst.len() } else { src.len() };
+        let chunks8 = n / 8;
+        for c in 0..chunks8 {
+            let off = c * 8;
+            let sb = src.split_at(off).1;
+            let (s0, s1) = sb.split_at(4);
+            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
+            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
+            let vb0 = u64x4::from_slice(s0);
+            let vb1 = u64x4::from_slice(s1);
+            *chunk_at_mut(dst, off) = (va0 & !vb0).to_array();
+            *chunk_at_mut(dst, off + 4) = (va1 & !vb1).to_array();
+        }
+        let tail = chunks8 * 8;
+        for i in tail..n {
+            dst[i] &= !src[i];
+        }
+    }
+
+    /// Find the lowest-index set bit using hardware `TZCNT` (`trailing_zeros`).
+    #[total]
+    #[inline]
+    pub fn first_set(&self) -> Option<usize>
+        requires { length self.now.bits ≤ 100000000 }
+        ensures {
+            elim result [
+                | None ↦ ⊤
+                | Some idx ↦ idx < BitCapacity (length self.now.bits)
+            ]
+        }
+    {
+        let n = self.bits.len();
+        for w in 0..n {
+            let word = self.bits[w];
+            if word != 0 {
+                let tz = word.trailing_zeros() as usize;
+                if tz < 64 {
+                    return Some(w * 64 + tz);
+                }
+            }
+        }
+        None
+    }
+
+    /// Find the lowest-index set bit `>= from` using hardware `TZCNT`.
+    #[total]
+    #[inline]
+    pub fn next_set(&self, from: usize) -> Option<usize>
+        requires { length self.now.bits ≤ 100000000 }
+        ensures {
+            elim result [
+                | None ↦ ⊤
+                | Some idx ↦ from ≤ idx
+            ]
+        }
+        ensures {
+            elim result [
+                | None ↦ ⊤
+                | Some idx ↦ idx < BitCapacity (length self.now.bits)
+            ]
+        }
+    {
+        let n = self.bits.len();
+        let start_w = from / 64;
+        if start_w >= n {
+            return None;
+        }
+        let shift = (from % 64) as u32;
+        let first_word = self.bits[start_w] & (u64::MAX << shift);
+        if first_word != 0 {
+            let tz = first_word.trailing_zeros() as usize;
+            if tz < 64 && tz >= (from % 64) {
+                return Some(start_w * 64 + tz);
+            }
+        }
+        for w in (start_w + 1)..n {
+            let word = self.bits[w];
+            if word != 0 {
+                let tz = word.trailing_zeros() as usize;
+                if tz < 64 {
+                    return Some(w * 64 + tz);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[test]
+pub fn test_bitset_simd_operations() {
+    let mut a = BitSet::new(512);
+    let mut b = BitSet::new(512);
+    assert_eq!(a.len(), 512);
+    assert_eq!(a.word_len(), 8);
+    assert_eq!(a.count_ones(), 0);
+    assert_eq!(a.first_set(), None);
+
+    a.set(0);
+    a.set(63);
+    a.set(64);
+    a.set(300);
+    a.set(511);
+    assert!(a.test(0));
+    assert!(a.test(300));
+    assert!(!a.test(301));
+    assert!(!a.test(999));
+    assert_eq!(a.count_ones(), 5);
+    assert_eq!(a.first_set(), Some(0));
+    assert_eq!(a.next_set(1), Some(63));
+    assert_eq!(a.next_set(64), Some(64));
+    assert_eq!(a.next_set(301), Some(511));
+
+    b.set(64);
+    b.set(200);
+    b.set(511);
+
+    let mut u = BitSet::new(512);
+    u.copy_from(&a);
+    u.union_with(&b);
+    assert_eq!(u.count_ones(), 6);
+    assert!(u.test(200));
+
+    let mut inter = BitSet::new(512);
+    inter.copy_from(&a);
+    inter.intersect_with(&b);
+    assert_eq!(inter.count_ones(), 2);
+    assert!(inter.test(64));
+    assert!(inter.test(511));
+
+    let mut diff = BitSet::new(512);
+    diff.copy_from(&a);
+    diff.difference_with(&b);
+    assert_eq!(diff.count_ones(), 3);
+    assert!(diff.test(0));
+    assert!(!diff.test(64));
+
+    diff.toggle(0);
+    assert!(!diff.test(0));
+    diff.clear(300);
+    assert_eq!(diff.count_ones(), 1);
+    diff.clear_all();
+    assert_eq!(diff.count_ones(), 0);
+}

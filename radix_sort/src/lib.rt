@@ -1,0 +1,380 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified `O(n)` 11-bit fused-histogram LSD Radix Sort for `u32`, `u64`, and `i64`,
+//! plus verified sortedness predicates and binary search.
+//!
+//! - **`sort_u32`**: 3 passes of 11-bit buckets (`2048` entries, fits in 16 KiB L1d cache)
+//!   with a single fused histogram pass and automatic constant-digit pass skipping.
+//! - **`sort_u64`**: 6 passes of 11-bit buckets with a single fused 6-histogram pass.
+//! - **`sort_i64`**: Order-preserving sign-bit XOR transform (`x ^ (1 << 63)`) + 6-pass LSD radix sort.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+ghost { from std.Option use some };
+
+/// Returns `true` iff `data` is sorted in non-decreasing order (`data[i] <= data[i+1]`).
+#[total]
+#[inline]
+pub fn is_sorted_u32(data: &[u32]) -> bool
+    ensures { length data.now ≤ 1 → result ≡ true }
+{
+    let n = data.len();
+    if n <= 1 {
+        return true;
+    }
+    for i in 0..(n - 1) {
+        if data[i] > data[i + 1] {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` iff `data` is sorted in non-decreasing order (`data[i] <= data[i+1]`).
+#[total]
+#[inline]
+pub fn is_sorted_u64(data: &[u64]) -> bool
+    ensures { length data.now ≤ 1 → result ≡ true }
+{
+    let n = data.len();
+    if n <= 1 {
+        return true;
+    }
+    for i in 0..(n - 1) {
+        if data[i] > data[i + 1] {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` iff `data` is sorted in non-decreasing order (`data[i] <= data[i+1]`).
+#[total]
+#[inline]
+pub fn is_sorted_i64(data: &[i64]) -> bool
+    ensures { length data.now ≤ 1 → result ≡ true }
+{
+    let n = data.len();
+    if n <= 1 {
+        return true;
+    }
+    for i in 0..(n - 1) {
+        if data[i] > data[i + 1] {
+            return false;
+        }
+    }
+    true
+}
+
+/// Binary search for `target` in a sorted `u64` slice.
+/// Guarantees that whenever `Some(idx)` is returned, `idx < data.len()` and `data[idx] == target`.
+#[total]
+#[inline]
+pub fn binary_search_u64(data: &[u64], target: u64) -> Option<usize>
+    ensures {
+        elim result [
+            | None ↦ ⊤
+            | Some idx ↦ (idx < length data.now) × (get_elem? data.now idx ≡ some target)
+        ]
+    }
+{
+    let mut lo: usize = 0;
+    let mut hi: usize = data.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let v = data[mid];
+        if v == target {
+            return Some(mid);
+        } else if v < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
+}
+
+/// Convert a 2048-bucket count array in-place to exclusive prefix sums,
+/// returning `true` iff all `n` elements landed in a single bucket (pass can be skipped).
+#[total]
+#[inline(always)]
+fn prefix_sum_2048(counts: &mut [usize; 2048], n: usize) -> bool
+    ensures { length counts.new ≡ 2048 }
+{
+    let mut sum: usize = 0;
+    let mut single_bucket = false;
+    for i in 0..2048usize {
+        let c = counts[i];
+        if c == n {
+            single_bucket = true;
+        }
+        counts[i] = sum;
+        sum = sum.wrapping_add(c);
+    }
+    single_bucket
+}
+
+/// Scatter `src` into `dst` by 11-bit radix digit `(v >> shift) & 0x7FF`.
+#[total]
+#[inline(always)]
+fn scatter_u32_pass(src: &[u32], dst: &mut [u32], counts: &mut [usize; 2048], shift: u32)
+    requires { length src.now ≡ length dst.old }
+    requires { shift < 32 }
+    ensures { length dst.new ≡ length dst.old }
+    ensures { length counts.new ≡ 2048 }
+{
+    let n = src.len();
+    for i in 0..n {
+        let v = src[i];
+        let b = ((v >> shift) & 0x7FF) as usize;
+        let pos = counts[b];
+        counts[b] = pos.wrapping_add(1);
+        if pos < n {
+            dst[pos] = v;
+        }
+    }
+}
+
+/// Scatter `src` into `dst` by 11-bit radix digit `(v >> shift) & 0x7FF`.
+#[total]
+#[inline(always)]
+fn scatter_u64_pass(src: &[u64], dst: &mut [u64], counts: &mut [usize; 2048], shift: u32)
+    requires { length src.now ≡ length dst.old }
+    requires { shift < 64 }
+    ensures { length dst.new ≡ length dst.old }
+    ensures { length counts.new ≡ 2048 }
+{
+    let n = src.len();
+    for i in 0..n {
+        let v = src[i];
+        let b = ((v >> shift) & 0x7FF) as usize;
+        let pos = counts[b];
+        counts[b] = pos.wrapping_add(1);
+        if pos < n {
+            dst[pos] = v;
+        }
+    }
+}
+
+/// Sort `data: &mut [u32]` in-place in `O(n)` time using 3-pass 11-bit fused-histogram LSD radix sort.
+#[total]
+pub fn sort_u32(data: &mut [u32])
+    ensures { length data.new ≡ length data.old }
+{
+    let n = data.len();
+    if n <= 1 {
+        return;
+    }
+    let mut h0: [usize; 2048] = [0; 2048];
+    let mut h1: [usize; 2048] = [0; 2048];
+    let mut h2: [usize; 2048] = [0; 2048];
+
+    // Single fused pass builds all 3 histograms simultaneously
+    for i in 0..n {
+        let v = data[i];
+        let b0 = (v & 0x7FF) as usize;
+        let b1 = ((v >> 11) & 0x7FF) as usize;
+        let b2 = ((v >> 22) & 0x7FF) as usize;
+        h0[b0] = h0[b0].wrapping_add(1);
+        h1[b1] = h1[b1].wrapping_add(1);
+        h2[b2] = h2[b2].wrapping_add(1);
+    }
+
+    let skip0 = prefix_sum_2048(&mut h0, n);
+    let skip1 = prefix_sum_2048(&mut h1, n);
+    let skip2 = prefix_sum_2048(&mut h2, n);
+
+    let mut tmp = vec![0u32; n];
+    let mut in_tmp = false;
+
+    if !skip0 {
+        scatter_u32_pass(data, tmp.as_mut_slice(), &mut h0, 0);
+        in_tmp = true;
+    }
+    if !skip1 {
+        if in_tmp {
+            scatter_u32_pass(tmp.as_slice(), data, &mut h1, 11);
+            in_tmp = false;
+        } else {
+            scatter_u32_pass(data, tmp.as_mut_slice(), &mut h1, 11);
+            in_tmp = true;
+        }
+    }
+    if !skip2 {
+        if in_tmp {
+            scatter_u32_pass(tmp.as_slice(), data, &mut h2, 22);
+            in_tmp = false;
+        } else {
+            scatter_u32_pass(data, tmp.as_mut_slice(), &mut h2, 22);
+            in_tmp = true;
+        }
+    }
+    if in_tmp {
+        let ts = tmp.as_slice();
+        for i in 0..n {
+            data[i] = ts[i];
+        }
+    }
+}
+
+/// Sort `data: &mut [u64]` in-place in `O(n)` time using 6-pass 11-bit fused-histogram LSD radix sort.
+#[total]
+pub fn sort_u64(data: &mut [u64])
+    ensures { length data.new ≡ length data.old }
+{
+    let n = data.len();
+    if n <= 1 {
+        return;
+    }
+    let mut h0: [usize; 2048] = [0; 2048];
+    let mut h1: [usize; 2048] = [0; 2048];
+    let mut h2: [usize; 2048] = [0; 2048];
+    let mut h3: [usize; 2048] = [0; 2048];
+    let mut h4: [usize; 2048] = [0; 2048];
+    let mut h5: [usize; 2048] = [0; 2048];
+
+    // Single fused pass builds all 6 histograms simultaneously
+    for i in 0..n {
+        let v = data[i];
+        let b0 = (v & 0x7FF) as usize;
+        let b1 = ((v >> 11) & 0x7FF) as usize;
+        let b2 = ((v >> 22) & 0x7FF) as usize;
+        let b3 = ((v >> 33) & 0x7FF) as usize;
+        let b4 = ((v >> 44) & 0x7FF) as usize;
+        let b5 = ((v >> 55) & 0x7FF) as usize;
+        h0[b0] = h0[b0].wrapping_add(1);
+        h1[b1] = h1[b1].wrapping_add(1);
+        h2[b2] = h2[b2].wrapping_add(1);
+        h3[b3] = h3[b3].wrapping_add(1);
+        h4[b4] = h4[b4].wrapping_add(1);
+        h5[b5] = h5[b5].wrapping_add(1);
+    }
+
+    let skip0 = prefix_sum_2048(&mut h0, n);
+    let skip1 = prefix_sum_2048(&mut h1, n);
+    let skip2 = prefix_sum_2048(&mut h2, n);
+    let skip3 = prefix_sum_2048(&mut h3, n);
+    let skip4 = prefix_sum_2048(&mut h4, n);
+    let skip5 = prefix_sum_2048(&mut h5, n);
+
+    let mut tmp = vec![0u64; n];
+    let mut in_tmp = false;
+
+    if !skip0 {
+        scatter_u64_pass(data, tmp.as_mut_slice(), &mut h0, 0);
+        in_tmp = true;
+    }
+    if !skip1 {
+        if in_tmp {
+            scatter_u64_pass(tmp.as_slice(), data, &mut h1, 11);
+            in_tmp = false;
+        } else {
+            scatter_u64_pass(data, tmp.as_mut_slice(), &mut h1, 11);
+            in_tmp = true;
+        }
+    }
+    if !skip2 {
+        if in_tmp {
+            scatter_u64_pass(tmp.as_slice(), data, &mut h2, 22);
+            in_tmp = false;
+        } else {
+            scatter_u64_pass(data, tmp.as_mut_slice(), &mut h2, 22);
+            in_tmp = true;
+        }
+    }
+    if !skip3 {
+        if in_tmp {
+            scatter_u64_pass(tmp.as_slice(), data, &mut h3, 33);
+            in_tmp = false;
+        } else {
+            scatter_u64_pass(data, tmp.as_mut_slice(), &mut h3, 33);
+            in_tmp = true;
+        }
+    }
+    if !skip4 {
+        if in_tmp {
+            scatter_u64_pass(tmp.as_slice(), data, &mut h4, 44);
+            in_tmp = false;
+        } else {
+            scatter_u64_pass(data, tmp.as_mut_slice(), &mut h4, 44);
+            in_tmp = true;
+        }
+    }
+    if !skip5 {
+        if in_tmp {
+            scatter_u64_pass(tmp.as_slice(), data, &mut h5, 55);
+            in_tmp = false;
+        } else {
+            scatter_u64_pass(data, tmp.as_mut_slice(), &mut h5, 55);
+            in_tmp = true;
+        }
+    }
+    if in_tmp {
+        let ts = tmp.as_slice();
+        for i in 0..n {
+            data[i] = ts[i];
+        }
+    }
+}
+
+/// Sort `data: &mut [i64]` in-place in `O(n)` time via order-preserving sign-offset transform + LSD radix sort.
+#[total]
+pub fn sort_i64(data: &mut [i64])
+    ensures { length data.new ≡ length data.old }
+{
+    let n = data.len();
+    if n <= 1 {
+        return;
+    }
+    let sign_bias: u64 = 0x8000_0000_0000_0000;
+    let mut keys = vec![0u64; n];
+    let ks = keys.as_mut_slice();
+    for i in 0..n {
+        let v = data[i];
+        ks[i] = if v >= 0 {
+            sign_bias + (v as u64)
+        } else {
+            sign_bias - v.unsigned_abs()
+        };
+    }
+    sort_u64(ks);
+    for i in 0..n {
+        let k = ks[i];
+        data[i] = if k >= sign_bias {
+            (k - sign_bias) as i64
+        } else if k == 0 {
+            i64::MIN
+        } else {
+            -((sign_bias - k) as i64)
+        };
+    }
+}
+
+#[test]
+pub fn test_radix_sort_and_binary_search() {
+    let mut a32: [u32; 8] = [u32::MAX, 0, 42, 7, 1_000_000, 42, 1, 99999];
+    sort_u32(a32.as_mut_slice());
+    assert!(is_sorted_u32(a32.as_slice()));
+    assert_eq!(a32[0], 0);
+    assert_eq!(a32[7], u32::MAX);
+
+    let mut a64: [u64; 2048] = [0; 2048];
+    let mut x: u64 = 0xdead_beef_cafe_babe;
+    for i in 0..2048usize {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        a64[i] = x;
+    }
+    sort_u64(a64.as_mut_slice());
+    assert!(is_sorted_u64(a64.as_slice()));
+    let target = a64[1000];
+    let found = binary_search_u64(a64.as_slice(), target).unwrap();
+    assert_eq!(a64[found], target);
+
+    let mut ai64: [i64; 6] = [i64::MAX, -1, 0, i64::MIN, 42, -999999];
+    sort_i64(ai64.as_mut_slice());
+    assert!(is_sorted_i64(ai64.as_slice()));
+    assert_eq!(ai64[0], i64::MIN);
+    assert_eq!(ai64[5], i64::MAX);
+}

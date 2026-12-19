@@ -1,0 +1,8 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- A parsed 8-digit SWAR decimal chunk is always strictly below 10^8.
+abbrev pub EightDigitBound : ℕ → Type 0
+EightDigitBound n = n < 100000000

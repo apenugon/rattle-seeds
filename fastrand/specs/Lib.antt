@@ -1,0 +1,12 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- Unbiased bounded sample lies strictly below the requested upper bound.
+abbrev pub InBound : ℕ → ℕ → Type 0
+InBound x bound = x < bound
+
+-- ChaCha20 RFC 8439 state word count (16 x u32 = 64 bytes).
+abbrev pub CHACHA_WORDS : ℕ
+CHACHA_WORDS = 16

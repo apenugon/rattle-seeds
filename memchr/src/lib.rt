@@ -1,0 +1,482 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified SIMD byte search (`memchr`, `memrchr`, `memchr2`, `memchr3`),
+//! SIMD byte counting (`count_byte`), and SIMD-filtered substring search (`memmem`).
+//!
+//! Uses verified `core::simd::u8x32` (AVX2 on x86-64-v3) with 4×-unrolled 128-byte
+//! main loops and zero runtime bounds checks.
+
+#![targets("x86_64-linux")]
+
+use core::simd::prelude::{SimdPartialEq, u8x32};
+
+ghost { from Rattle.memchr.specs use IsOneOf2, IsOneOf3 };
+ghost { from native.List use get_elem? };
+ghost { from std.Option use none, some };
+
+/// Return the first index `i` where `haystack[i] == needle`, or `None`.
+///
+/// Uses a 4×-unrolled 128-byte `u8x32` SIMD loop (`VPCMPEQB` + `VPMOVMSKB` + `TZCNT`).
+#[total]
+#[inline]
+pub fn memchr(needle: u8, haystack: &[u8]) -> Option<usize>
+    ensures { length haystack.now ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some idx ↦ (idx < length haystack.now) × (get_elem? haystack.now idx ≡ some needle)
+        ]
+    }
+{
+    let len = haystack.len();
+    if len == 0 {
+        return None;
+    }
+    let vn = u8x32::splat(needle);
+
+    // 128-byte unrolled SIMD main loop (4 x u8x32, single branch per 128 bytes)
+    let chunks128 = len / 128;
+    for c in 0..chunks128 {
+        let pos = c * 128;
+        let base = haystack.split_at(pos).1;
+        let (c0, r1) = base.split_at(32);
+        let (c1, r2) = r1.split_at(32);
+        let (c2, r3) = r2.split_at(32);
+        let c3 = r3.split_at(32).0;
+
+        let m0 = u8x32::from_slice(c0).simd_eq(vn).to_bitmask();
+        let m1 = u8x32::from_slice(c1).simd_eq(vn).to_bitmask();
+        let m2 = u8x32::from_slice(c2).simd_eq(vn).to_bitmask();
+        let m3 = u8x32::from_slice(c3).simd_eq(vn).to_bitmask();
+
+        if (m0 | m1 | m2 | m3) != 0 {
+            let off = if m0 != 0 {
+                m0.trailing_zeros() as usize
+            } else if m1 != 0 {
+                32 + (m1.trailing_zeros() as usize)
+            } else if m2 != 0 {
+                64 + (m2.trailing_zeros() as usize)
+            } else {
+                96 + (m3.trailing_zeros() as usize)
+            };
+            let idx = pos + off;
+            if idx < len && haystack[idx] == needle {
+                return Some(idx);
+            }
+        }
+    }
+
+    // 32-byte SIMD tail loop
+    let base32 = chunks128 * 128;
+    let chunks32 = (len - base32) / 32;
+    for c in 0..chunks32 {
+        let pos = base32 + c * 32;
+        let chunk = haystack.split_at(pos).1.split_at(32).0;
+        let m = u8x32::from_slice(chunk).simd_eq(vn).to_bitmask();
+        if m != 0 {
+            let idx = pos + (m.trailing_zeros() as usize);
+            if idx < len && haystack[idx] == needle {
+                return Some(idx);
+            }
+        }
+    }
+
+    // Scalar tail (< 32 bytes)
+    let tail = base32 + chunks32 * 32;
+    for p in tail..len {
+        if haystack[p] == needle {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Return the last index `i` where `haystack[i] == needle`, or `None`.
+///
+/// Uses a reverse 4×-unrolled 128-byte `u8x32` SIMD loop.
+#[total]
+#[inline]
+pub fn memrchr(needle: u8, haystack: &[u8]) -> Option<usize>
+    ensures { length haystack.now ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some idx ↦ (idx < length haystack.now) × (get_elem? haystack.now idx ≡ some needle)
+        ]
+    }
+{
+    let len = haystack.len();
+    if len == 0 {
+        return None;
+    }
+    let vn = u8x32::splat(needle);
+
+    let chunks128 = len / 128;
+    for k in 0..chunks128 {
+        let start = len - (k + 1) * 128;
+        let base = haystack.split_at(start).1;
+        let (c0, r1) = base.split_at(32);
+        let (c1, r2) = r1.split_at(32);
+        let (c2, r3) = r2.split_at(32);
+        let c3 = r3.split_at(32).0;
+
+        let m3 = u8x32::from_slice(c3).simd_eq(vn).to_bitmask();
+        let m2 = u8x32::from_slice(c2).simd_eq(vn).to_bitmask();
+        let m1 = u8x32::from_slice(c1).simd_eq(vn).to_bitmask();
+        let m0 = u8x32::from_slice(c0).simd_eq(vn).to_bitmask();
+
+        if (m3 | m2 | m1 | m0) != 0 {
+            let off = if m3 != 0 {
+                96 + (63 - (m3.leading_zeros() as usize))
+            } else if m2 != 0 {
+                64 + (63 - (m2.leading_zeros() as usize))
+            } else if m1 != 0 {
+                32 + (63 - (m1.leading_zeros() as usize))
+            } else {
+                63 - (m0.leading_zeros() as usize)
+            };
+            let idx = start + off;
+            if idx < len && haystack[idx] == needle {
+                return Some(idx);
+            }
+        }
+    }
+
+    let rem128 = len - chunks128 * 128;
+    let chunks32 = rem128 / 32;
+    for k in 0..chunks32 {
+        let start = rem128 - (k + 1) * 32;
+        let chunk = haystack.split_at(start).1.split_at(32).0;
+        let m = u8x32::from_slice(chunk).simd_eq(vn).to_bitmask();
+        if m != 0 {
+            let idx = start + (63 - (m.leading_zeros() as usize));
+            if idx < len && haystack[idx] == needle {
+                return Some(idx);
+            }
+        }
+    }
+
+    let rem32 = rem128 - chunks32 * 32;
+    for k in 0..rem32 {
+        let p = rem32 - 1 - k;
+        if haystack[p] == needle {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Return the first index `i` where `haystack[i]` is `n1` or `n2`, or `None`.
+#[total]
+#[inline]
+pub fn memchr2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize>
+    ensures { length haystack.now ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some idx ↦
+              (idx < length haystack.now)
+              × (elim (get_elem? haystack.now idx) [ | none ↦ ⊥ | some b ↦ IsOneOf2 b n1 n2 ])
+        ]
+    }
+{
+    let len = haystack.len();
+    if len == 0 {
+        return None;
+    }
+    let v1 = u8x32::splat(n1);
+    let v2 = u8x32::splat(n2);
+
+    let chunks128 = len / 128;
+    for c in 0..chunks128 {
+        let pos = c * 128;
+        let base = haystack.split_at(pos).1;
+        let (c0, r1) = base.split_at(32);
+        let (c1, r2) = r1.split_at(32);
+        let (c2, r3) = r2.split_at(32);
+        let c3 = r3.split_at(32).0;
+
+        let x0 = u8x32::from_slice(c0);
+        let x1 = u8x32::from_slice(c1);
+        let x2 = u8x32::from_slice(c2);
+        let x3 = u8x32::from_slice(c3);
+
+        let m0 = (x0.simd_eq(v1) | x0.simd_eq(v2)).to_bitmask();
+        let m1 = (x1.simd_eq(v1) | x1.simd_eq(v2)).to_bitmask();
+        let m2 = (x2.simd_eq(v1) | x2.simd_eq(v2)).to_bitmask();
+        let m3 = (x3.simd_eq(v1) | x3.simd_eq(v2)).to_bitmask();
+
+        if (m0 | m1 | m2 | m3) != 0 {
+            let off = if m0 != 0 {
+                m0.trailing_zeros() as usize
+            } else if m1 != 0 {
+                32 + (m1.trailing_zeros() as usize)
+            } else if m2 != 0 {
+                64 + (m2.trailing_zeros() as usize)
+            } else {
+                96 + (m3.trailing_zeros() as usize)
+            };
+            let idx = pos + off;
+            if idx < len {
+                let b = haystack[idx];
+                if b == n1 || b == n2 {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+
+    let base32 = chunks128 * 128;
+    let chunks32 = (len - base32) / 32;
+    for c in 0..chunks32 {
+        let pos = base32 + c * 32;
+        let x = u8x32::from_slice(haystack.split_at(pos).1.split_at(32).0);
+        let m = (x.simd_eq(v1) | x.simd_eq(v2)).to_bitmask();
+        if m != 0 {
+            let idx = pos + (m.trailing_zeros() as usize);
+            if idx < len {
+                let b = haystack[idx];
+                if b == n1 || b == n2 {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+
+    let tail = base32 + chunks32 * 32;
+    for p in tail..len {
+        let b = haystack[p];
+        if b == n1 || b == n2 {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Return the first index `i` where `haystack[i]` is `n1`, `n2`, or `n3`, or `None`.
+#[total]
+#[inline]
+pub fn memchr3(n1: u8, n2: u8, n3: u8, haystack: &[u8]) -> Option<usize>
+    ensures { length haystack.now ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some idx ↦
+              (idx < length haystack.now)
+              × (elim (get_elem? haystack.now idx) [ | none ↦ ⊥ | some b ↦ IsOneOf3 b n1 n2 n3 ])
+        ]
+    }
+{
+    let len = haystack.len();
+    if len == 0 {
+        return None;
+    }
+    let v1 = u8x32::splat(n1);
+    let v2 = u8x32::splat(n2);
+    let v3 = u8x32::splat(n3);
+
+    let chunks32 = len / 32;
+    for c in 0..chunks32 {
+        let pos = c * 32;
+        let x = u8x32::from_slice(haystack.split_at(pos).1.split_at(32).0);
+        let m = (x.simd_eq(v1) | x.simd_eq(v2) | x.simd_eq(v3)).to_bitmask();
+        if m != 0 {
+            let idx = pos + (m.trailing_zeros() as usize);
+            if idx < len {
+                let b = haystack[idx];
+                if b == n1 || b == n2 || b == n3 {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+
+    let tail = chunks32 * 32;
+    for p in tail..len {
+        let b = haystack[p];
+        if b == n1 || b == n2 || b == n3 {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Count occurrences of `needle` in `haystack` using 128-byte unrolled SIMD (`VPMOVMSKB` + `POPCNT`).
+#[total]
+#[inline]
+pub fn count_byte(needle: u8, haystack: &[u8]) -> usize
+    ensures { result ≤ length haystack.now }
+    ensures { length haystack.now ≡ 0 → result ≡ 0 }
+{
+    let len = haystack.len();
+    if len == 0 {
+        return 0;
+    }
+    let vn = u8x32::splat(needle);
+    let mut acc: usize = 0;
+
+    let chunks128 = len / 128;
+    for c in 0..chunks128 {
+        let pos = c * 128;
+        let base = haystack.split_at(pos).1;
+        let (c0, r1) = base.split_at(32);
+        let (c1, r2) = r1.split_at(32);
+        let (c2, r3) = r2.split_at(32);
+        let c3 = r3.split_at(32).0;
+
+        let k0 = (u8x32::from_slice(c0).simd_eq(vn).to_bitmask() as u32).count_ones() as usize;
+        let k1 = (u8x32::from_slice(c1).simd_eq(vn).to_bitmask() as u32).count_ones() as usize;
+        let k2 = (u8x32::from_slice(c2).simd_eq(vn).to_bitmask() as u32).count_ones() as usize;
+        let k3 = (u8x32::from_slice(c3).simd_eq(vn).to_bitmask() as u32).count_ones() as usize;
+
+        acc += k0 + k1 + k2 + k3;
+    }
+
+    let base = chunks128 * 128;
+    let chunks32 = (len - base) / 32;
+    for c in 0..chunks32 {
+        let pos = base + c * 32;
+        let chunk = haystack.split_at(pos).1.split_at(32).0;
+        let k = (u8x32::from_slice(chunk).simd_eq(vn).to_bitmask() as u32).count_ones() as usize;
+        acc += k;
+    }
+
+    let tail = base + chunks32 * 32;
+    for p in tail..len {
+        if haystack[p] == needle {
+            acc += 1;
+        }
+    }
+    acc
+}
+
+/// Fast SIMD-filtered substring search (`memmem`): returns the first index where `needle` occurs in `haystack`.
+///
+/// Uses Wojciech Muła's SIMD first+last byte parallel filter (`u8x32`), checking 32 candidate
+/// alignments simultaneously before verifying interior bytes.
+#[total]
+#[inline]
+pub fn memmem(haystack: &[u8], needle: &[u8]) -> Option<usize>
+    ensures { length needle.now ≡ 0 → result ≡ Some 0 }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some idx ↦
+              (idx + length needle.now ≤ length haystack.now)
+              × (0 < length needle.now → get_elem? haystack.now idx ≡ get_elem? needle.now 0)
+        ]
+    }
+{
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    let hlen = haystack.len();
+    if nlen > hlen {
+        return None;
+    }
+    if nlen == 1 {
+        return memchr(needle[0], haystack);
+    }
+
+    let first = needle[0];
+    let last_off = nlen - 1;
+    let last = needle[last_off];
+    let v_first = u8x32::splat(first);
+    let v_last = u8x32::splat(last);
+    let max_start = hlen - nlen;
+
+    // SIMD 32-way parallel first+last byte filter
+    let simd_span = hlen - last_off;
+    let chunks32 = simd_span / 32;
+    for c in 0..chunks32 {
+        let pos = c * 32;
+        let s_first = haystack.split_at(pos).1.split_at(32).0;
+        let s_last = haystack.split_at(pos + last_off).1.split_at(32).0;
+        let mut mask = (u8x32::from_slice(s_first).simd_eq(v_first)
+            & u8x32::from_slice(s_last).simd_eq(v_last))
+            .to_bitmask();
+
+        for _ in 0..32usize {
+            if mask == 0 {
+                break;
+            }
+            let bit = mask.trailing_zeros() as usize;
+            let cand = pos + bit;
+            if cand <= max_start && haystack[cand] == first {
+                let mut matched = true;
+                for k in 1..nlen {
+                    if haystack[cand + k] != needle[k] {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    return Some(cand);
+                }
+            }
+            mask &= mask - 1;
+        }
+    }
+
+    // Scalar tail
+    let tail = chunks32 * 32;
+    if tail <= max_start {
+        for pos in tail..(max_start + 1) {
+            if haystack[pos] == first && haystack[pos + last_off] == last {
+                let mut matched = true;
+                for k in 1..nlen {
+                    if haystack[pos + k] != needle[k] {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    return Some(pos);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub fn test_memchr_all_sizes() {
+    assert_eq!(memchr(b'a', b""), None);
+    assert_eq!(memchr(b'a', b"a"), Some(0));
+    assert_eq!(memchr(b'z', b"abcdefghijklmnopqrstuvwxyz"), Some(25));
+    assert_eq!(memchr(b'!', b"abcdefghijklmnopqrstuvwxyz"), None);
+
+    let mut buf: [u8; 300] = [b'x'; 300];
+    assert_eq!(memchr(b'Q', buf.as_slice()), None);
+    buf[0] = b'Q';
+    assert_eq!(memchr(b'Q', buf.as_slice()), Some(0));
+    buf[0] = b'x';
+    buf[177] = b'Q';
+    assert_eq!(memchr(b'Q', buf.as_slice()), Some(177));
+    buf[299] = b'Q';
+    assert_eq!(memchr(b'Q', buf.as_slice()), Some(177));
+    assert_eq!(memrchr(b'Q', buf.as_slice()), Some(299));
+    assert_eq!(count_byte(b'Q', buf.as_slice()), 2);
+    assert_eq!(count_byte(b'x', buf.as_slice()), 298);
+}
+
+#[test]
+pub fn test_memchr2_memchr3_and_memmem() {
+    let mut buf: [u8; 200] = [b'.'; 200];
+    buf[140] = b':';
+    buf[180] = b'\n';
+    assert_eq!(memchr2(b'\r', b'\n', buf.as_slice()), Some(180));
+    assert_eq!(memchr3(b'\r', b'\n', b':', buf.as_slice()), Some(140));
+
+    let hay = b"the quick brown fox jumps over the lazy dog -- repeated padding to exceed thirty two bytes easily!";
+    assert_eq!(memmem(hay, b""), Some(0));
+    assert_eq!(memmem(hay, b"fox"), Some(16));
+    assert_eq!(memmem(hay, b"easily!"), Some(hay.len() - 7));
+    assert_eq!(memmem(hay, b"notfound"), None);
+}
