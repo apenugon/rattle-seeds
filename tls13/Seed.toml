@@ -1,18 +1,20 @@
 [seed]
 name = "tls13"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Pure-Rattle RFC 8446 TLS 1.3 client (X25519 + ChaCha20-Poly1305 + SHA-256 + X.509 SAN check) over std::net::TcpStream."
+description = "Pure-Rattle RFC 8446 TLS 1.3 client (X25519 + ChaCha20-Poly1305 + SHA-256 + full X.509 CA chain & ECDSA P-256/P-384 CertificateVerify) over std::net::TcpStream."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
-keywords = ["tls", "tls13", "https", "crypto", "x25519", "chacha20poly1305", "rfc8446"]
+keywords = ["tls", "tls13", "https", "crypto", "x25519", "chacha20poly1305", "ecdsa", "x509", "rfc8446"]
 
 [toolchain]
 rattle = "0.1.0"
 
 [dependencies]
 chacha20poly1305 = "^0.1.0"
+ecdsa = "^0.1.0"
 hmac = "^0.1.0"
 sha256 = "^0.1.0"
 x25519 = "^0.1.0"
+x509 = "^0.1.0"

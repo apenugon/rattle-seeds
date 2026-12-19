@@ -1,0 +1,23 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Mathematical specifications for 384-bit multi-precision & NIST P-256/P-384 ECDSA arithmetic.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- Exact natural-number value of a 6-limb little-endian 384-bit integer.
+abbrev pub u384_val : List ℕ → ℕ
+u384_val (l0 ∷ l1 ∷ l2 ∷ l3 ∷ l4 ∷ l5 ∷ []) =
+  l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192 + l4 * 2 ^ 256 + l5 * 2 ^ 320
+u384_val _ = 0
+
+abbrev pub P256PubkeyLen : ℕ → Type 0
+P256PubkeyLen len = (len ≡ 65)
+
+abbrev pub P384PubkeyLen : ℕ → Type 0
+P384PubkeyLen len = (len ≡ 97)
+
+abbrev pub LimbCount : ℕ → Type 0
+LimbCount n = (n ≡ 6)

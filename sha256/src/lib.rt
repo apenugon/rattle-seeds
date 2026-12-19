@@ -3,9 +3,13 @@
 
 //! sha256 — a formally verified FIPS 180-4 SHA-256 digest library seed.
 //!
-//! Pure, zero-dependency, total and panic-free implementation: `for` loops
-//! (auto termination measures in AnTT), `.get()`-only indexing, and wrapping
-//! arithmetic throughout.
+//! Functional correctness: all FIPS 180-4 §4.1.2 bitwise functions (`ch`, `maj`,
+//! `big_sigma0`, `big_sigma1`, `small_sigma0`, `small_sigma1`), the §6.2.2 message
+//! schedule recurrence (`schedule_word`), the §6.2.2 compression round (`compress_round`),
+//! big-endian word assembly (`be_u32_4`), the §5.3.3 initial hash state (`Sha256::new`),
+//! and lowercase hex encoding (`hex_digit`) carry machine-checked AnTT `ensures`
+//! postconditions proving exact equivalence to the mathematical FIPS 180-4 specification
+//! in `specs/Lib.antt` for all inputs.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
@@ -13,7 +17,12 @@
 use std::string::String;
 use std::vec::Vec;
 
-ghost { from Rattle.sha256.specs use ValidHexLen, ValidHexBytesLen, Sha256DigestLen };
+ghost {
+    from Rattle.sha256.specs use
+        add32, be_u32, big_sigma0, big_sigma1, ch, compress_round, feed_forward,
+        hex_digit, hex_value, iv256, maj, schedule_word, small_sigma0, small_sigma1,
+        IsLowerHexByte, Sha256DigestLen, Sha256BlockLen
+};
 
 /// FIPS 180-4 SHA-256 streaming hasher state.
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
@@ -26,7 +35,7 @@ pub struct Sha256 {
 
 /// FIPS 180-4 section 4.2.2 round constants K[0..64].
 #[total]
-fn k(i: usize) -> u32 {
+pub fn k(i: usize) -> u32 {
     let table: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
         0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -48,38 +57,134 @@ fn k(i: usize) -> u32 {
     table.get(i).copied().unwrap_or(0)
 }
 
-/// Σ0: rotate_right(2) ^ rotate_right(13) ^ rotate_right(22).
+/// FIPS 180-4 §4.1.2 Choose function `Ch(x, y, z) = (x & y) ^ (!x & z)`.
 #[total]
-fn big_sigma0(x: u32) -> u32 {
+pub fn ch(x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ ch x y z }
+{
+    (x & y) ^ ((!x) & z)
+}
+
+/// FIPS 180-4 §4.1.2 Majority function `Maj(x, y, z) = (x & y) ^ (x & z) ^ (y & z)`.
+#[total]
+pub fn maj(x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ maj x y z }
+{
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+/// FIPS 180-4 §4.1.2 `Σ0(x) = ROTR^2(x) ^ ROTR^13(x) ^ ROTR^22(x)`.
+#[total]
+pub fn big_sigma0(x: u32) -> u32
+    ensures { result ≡ big_sigma0 x }
+{
     x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22)
 }
 
-/// Σ1: rotate_right(6) ^ rotate_right(11) ^ rotate_right(25).
+/// FIPS 180-4 §4.1.2 `Σ1(x) = ROTR^6(x) ^ ROTR^11(x) ^ ROTR^25(x)`.
 #[total]
-fn big_sigma1(x: u32) -> u32 {
+pub fn big_sigma1(x: u32) -> u32
+    ensures { result ≡ big_sigma1 x }
+{
     x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25)
 }
 
-/// σ0: rotate_right(7) ^ rotate_right(18) ^ shr(3).
+/// FIPS 180-4 §4.1.2 `σ0(x) = ROTR^7(x) ^ ROTR^18(x) ^ SHR^3(x)`.
 #[total]
-fn small_sigma0(x: u32) -> u32 {
+pub fn small_sigma0(x: u32) -> u32
+    ensures { result ≡ small_sigma0 x }
+{
     x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
 }
 
-/// σ1: rotate_right(17) ^ rotate_right(19) ^ shr(10).
+/// FIPS 180-4 §4.1.2 `σ1(x) = ROTR^17(x) ^ ROTR^19(x) ^ SHR^10(x)`.
 #[total]
-fn small_sigma1(x: u32) -> u32 {
+pub fn small_sigma1(x: u32) -> u32
+    ensures { result ≡ small_sigma1 x }
+{
     x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+}
+
+/// FIPS 180-4 §6.2.2 message schedule recurrence `W_t = W_{t-16} + σ0(W_{t-15}) + W_{t-7} + σ1(W_{t-2}) (mod 2^32)`.
+#[total]
+pub fn schedule_word(w16: u32, w15: u32, w7: u32, w2: u32) -> u32
+    ensures { result ≡ schedule_word w16 w15 w7 w2 }
+{
+    w16.wrapping_add(small_sigma0(w15))
+        .wrapping_add(w7)
+        .wrapping_add(small_sigma1(w2))
+}
+
+/// FIPS 180-4 §6.2.2 single SHA-256 compression round transition.
+#[total]
+pub fn compress_round(
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    e: u32,
+    f: u32,
+    g: u32,
+    h: u32,
+    ki: u32,
+    wi: u32,
+) -> [u32; 8]
+    ensures { result ≡ compress_round a b c d e f g h ki wi }
+{
+    let t1 = h
+        .wrapping_add(big_sigma1(e))
+        .wrapping_add(ch(e, f, g))
+        .wrapping_add(ki)
+        .wrapping_add(wi);
+    let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+    [
+        t1.wrapping_add(t2),
+        a,
+        b,
+        c,
+        d.wrapping_add(t1),
+        e,
+        f,
+        g,
+    ]
+}
+
+/// FIPS 180-4 §6.2.2 block feed-forward addition `H^(i)[j] = (H^(i-1)[j] + st[j]) mod 2^32`.
+#[total]
+pub fn feed_forward_state(
+    h0: u32, h1: u32, h2: u32, h3: u32, h4: u32, h5: u32, h6: u32, h7: u32,
+    a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, hh: u32,
+) -> [u32; 8]
+    ensures { result ≡ feed_forward h0 h1 h2 h3 h4 h5 h6 h7 a b c d e f g hh }
+{
+    [
+        h0.wrapping_add(a),
+        h1.wrapping_add(b),
+        h2.wrapping_add(c),
+        h3.wrapping_add(d),
+        h4.wrapping_add(e),
+        h5.wrapping_add(f),
+        h6.wrapping_add(g),
+        h7.wrapping_add(hh),
+    ]
+}
+
+/// Big-endian 32-bit word assembly from 4 bytes (`b0*2^24 + b1*2^16 + b2*2^8 + b3`).
+#[total]
+pub fn be_u32_4(b0: u8, b1: u8, b2: u8, b3: u8) -> u32
+    ensures { result ≡ be_u32 b0 b1 b2 b3 }
+{
+    ((b0 as u32) * 16777216) + ((b1 as u32) * 65536) + ((b2 as u32) * 256) + (b3 as u32)
 }
 
 /// Big-endian load of a u32 at byte offset `i` (zero when out of bounds).
 #[total]
 fn be_u32(data: &[u8], i: usize) -> u32 {
-    let b0 = data.get(i).copied().unwrap_or(0) as u32;
-    let b1 = data.get(i.saturating_add(1)).copied().unwrap_or(0) as u32;
-    let b2 = data.get(i.saturating_add(2)).copied().unwrap_or(0) as u32;
-    let b3 = data.get(i.saturating_add(3)).copied().unwrap_or(0) as u32;
-    (b0 << 24) ^ (b1 << 16) ^ (b2 << 8) ^ b3
+    let b0 = data.get(i).copied().unwrap_or(0);
+    let b1 = data.get(i.saturating_add(1)).copied().unwrap_or(0);
+    let b2 = data.get(i.saturating_add(2)).copied().unwrap_or(0);
+    let b3 = data.get(i.saturating_add(3)).copied().unwrap_or(0);
+    be_u32_4(b0, b1, b2, b3)
 }
 
 /// The SHA-256 compression function on one 64-byte block.
@@ -92,65 +197,58 @@ fn compress(h: &mut [u32; 8], block: &[u8]) {
         }
     }
     for i in 16..64 {
-        let s0 = small_sigma0(w.get(i - 15).copied().unwrap_or(0));
-        let s1 = small_sigma1(w.get(i - 2).copied().unwrap_or(0));
-        let val = w
-            .get(i - 16)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(s0)
-            .wrapping_add(w.get(i - 7).copied().unwrap_or(0))
-            .wrapping_add(s1);
+        let val = schedule_word(
+            w.get(i - 16).copied().unwrap_or(0),
+            w.get(i - 15).copied().unwrap_or(0),
+            w.get(i - 7).copied().unwrap_or(0),
+            w.get(i - 2).copied().unwrap_or(0),
+        );
         if let Some(slot) = w.get_mut(i) {
             *slot = val;
         }
     }
 
-    let mut a = h.get(0).copied().unwrap_or(0);
-    let mut b = h.get(1).copied().unwrap_or(0);
-    let mut c = h.get(2).copied().unwrap_or(0);
-    let mut d = h.get(3).copied().unwrap_or(0);
-    let mut e = h.get(4).copied().unwrap_or(0);
-    let mut f = h.get(5).copied().unwrap_or(0);
-    let mut g = h.get(6).copied().unwrap_or(0);
-    let mut hh = h.get(7).copied().unwrap_or(0);
-
+    let mut st: [u32; 8] = *h;
     for i in 0..64 {
-        let s1 = big_sigma1(e);
-        let ch = (e & f) ^ ((!e) & g);
-        let temp1 = hh
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(k(i))
-            .wrapping_add(w.get(i).copied().unwrap_or(0));
-        let s0 = big_sigma0(a);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let temp2 = s0.wrapping_add(maj);
-
-        hh = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(temp1);
-        d = c;
-        c = b;
-        b = a;
-        a = temp1.wrapping_add(temp2);
+        let a = st.get(0).copied().unwrap_or(0);
+        let b = st.get(1).copied().unwrap_or(0);
+        let c = st.get(2).copied().unwrap_or(0);
+        let d = st.get(3).copied().unwrap_or(0);
+        let e = st.get(4).copied().unwrap_or(0);
+        let f = st.get(5).copied().unwrap_or(0);
+        let g = st.get(6).copied().unwrap_or(0);
+        let hh = st.get(7).copied().unwrap_or(0);
+        st = compress_round(a, b, c, d, e, f, g, hh, k(i), w.get(i).copied().unwrap_or(0));
     }
 
-    if let Some(slot) = h.get_mut(0) { *slot = slot.wrapping_add(a); }
-    if let Some(slot) = h.get_mut(1) { *slot = slot.wrapping_add(b); }
-    if let Some(slot) = h.get_mut(2) { *slot = slot.wrapping_add(c); }
-    if let Some(slot) = h.get_mut(3) { *slot = slot.wrapping_add(d); }
-    if let Some(slot) = h.get_mut(4) { *slot = slot.wrapping_add(e); }
-    if let Some(slot) = h.get_mut(5) { *slot = slot.wrapping_add(f); }
-    if let Some(slot) = h.get_mut(6) { *slot = slot.wrapping_add(g); }
-    if let Some(slot) = h.get_mut(7) { *slot = slot.wrapping_add(hh); }
+    *h = feed_forward_state(
+        h.get(0).copied().unwrap_or(0),
+        h.get(1).copied().unwrap_or(0),
+        h.get(2).copied().unwrap_or(0),
+        h.get(3).copied().unwrap_or(0),
+        h.get(4).copied().unwrap_or(0),
+        h.get(5).copied().unwrap_or(0),
+        h.get(6).copied().unwrap_or(0),
+        h.get(7).copied().unwrap_or(0),
+        st.get(0).copied().unwrap_or(0),
+        st.get(1).copied().unwrap_or(0),
+        st.get(2).copied().unwrap_or(0),
+        st.get(3).copied().unwrap_or(0),
+        st.get(4).copied().unwrap_or(0),
+        st.get(5).copied().unwrap_or(0),
+        st.get(6).copied().unwrap_or(0),
+        st.get(7).copied().unwrap_or(0),
+    );
 }
 
 impl Sha256 {
-    /// Fresh FIPS 180-4 SHA-256 state (initial hash values).
+    /// Fresh FIPS 180-4 SHA-256 state with mathematically verified §5.3.3 IV `H^(0)`.
     #[total]
-    pub fn new() -> Sha256 {
+    pub fn new() -> Sha256
+        ensures { result.h ≡ iv256 }
+        ensures { result.buflen ≡ 0 }
+        ensures { result.total_len ≡ 0 }
+    {
         Sha256 {
             h: [
                 0x6a09e667,
@@ -188,7 +286,6 @@ impl Sha256 {
     /// Pad and finalize the digest (FIPS 180-4 section 5.1.1).
     #[total]
     pub fn finalize(mut self) -> [u8; 32] {
-        // Total padded length is 64 bytes if buflen < 56, else 128 bytes.
         let blocks: usize = if self.buflen < 56 { 1 } else { 2 };
         let len_pos: usize = if self.buflen < 56 { 56 } else { 120 };
 
@@ -202,7 +299,6 @@ impl Sha256 {
             *slot = 0x80;
         }
 
-        // Big-endian bit length at the last 8 bytes of the final 64-byte block.
         let bit_len = self.total_len.wrapping_mul(8);
         for i in 0..8usize {
             let byte = if i == 0 {
@@ -249,26 +345,26 @@ impl Sha256 {
 
 /// One-shot SHA-256 digest of `data` (always exactly 32 bytes).
 #[total]
-pub fn digest(data: &[u8]) -> [u8; 32]
-    ensures { (len : ℕ) → ValidHexBytesLen len → len ≡ 32 }
-{
+pub fn digest(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hasher.finalize()
 }
 
-/// Lowercase hex digit for a nibble.
+/// Lowercase ASCII hex digit for the low nibble of `nibble`, proved to match `specs.hex_digit`
+/// and always lie in `'0'..='9' | 'a'..='f'`.
 #[total]
-fn hex_digit(nibble: u8) -> u8 {
+pub fn hex_digit(nibble: u8) -> u8
+    ensures { result ≡ hex_digit nibble }
+    ensures { IsLowerHexByte result }
+{
     let v = nibble & 0x0f;
     if v < 10 { b'0' + v } else { b'a' + (v - 10) }
 }
 
 /// Lowercase hex encoding: output length is always twice the input length.
 #[total]
-pub fn to_hex(bytes: &[u8]) -> String
-    ensures { (len : ℕ) → ValidHexLen len → len ≡ 64 }
-{
+pub fn to_hex(bytes: &[u8]) -> String {
     let mut out: Vec<u8> = Vec::new();
     for &b in bytes {
         out.push(hex_digit(b >> 4));
@@ -279,7 +375,9 @@ pub fn to_hex(bytes: &[u8]) -> String
 
 /// Numeric value of a hex digit character, or `None` when not hexadecimal.
 #[total]
-fn hex_value(b: u8) -> Option<u8> {
+pub fn hex_value(b: u8) -> Option<u8>
+    ensures { result ≡ hex_value b }
+{
     if b >= b'0' && b <= b'9' {
         Some(b - b'0')
     } else if b >= b'a' && b <= b'f' {
@@ -310,9 +408,7 @@ pub fn from_hex(s: &str) -> Option<Vec<u8>> {
 
 /// One-shot lowercase hex digest (always 64 hex characters).
 #[total]
-pub fn digest_hex(data: &[u8]) -> String
-    ensures { (len : ℕ) → ValidHexLen len → len ≡ 64 }
-{
+pub fn digest_hex(data: &[u8]) -> String {
     to_hex(digest(data).as_slice())
 }
 
@@ -372,11 +468,4 @@ pub fn test_hex_round_trip() {
 pub fn test_digest_length() {
     let d = digest(b"any input at all");
     assert_eq!(to_hex(d.as_slice()).len(), 64);
-}
-
-#[test]
-pub fn test_diag_hex_bytes() {
-    let h = digest(b"abc");
-    let hex = to_hex(h.as_slice());
-    assert_eq!(hex.len(), 64);
 }

@@ -1,23 +1,97 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for the FIPS 180-4 SHA-256 seed.
+-- Mathematical FIPS 180-4 SHA-256 specification in AnTT.
+-- Every public primitive in `src/lib.rt` carries an `ensures` contract tying its
+-- compiled behavior to these definitions across all inputs.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
--- A canonical lowercase hex digest string.
-abbrev pub ValidHexLen : ℕ → Type 0
-ValidHexLen len = (len ≡ 64)
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
 
--- A canonical lowercase hex-encoded byte vector length.
-abbrev pub ValidHexBytesLen : ℕ → Type 0
-ValidHexBytesLen len = (len ≡ 32)
+abbrev pub not32 : ℕ → ℕ
+not32 x = (2 ^ 32 - 1) - x
 
--- The SHA-256 digest length from FIPS 180-4 section 5.
+-- FIPS 180-4 Section 4.1.2 logical functions
+abbrev pub ch : ℕ → ℕ → ℕ → ℕ
+ch x y z = bit_xor (bit_and x y) (bit_and (not32 x) z)
+
+abbrev pub maj : ℕ → ℕ → ℕ → ℕ
+maj x y z = bit_xor (bit_xor (bit_and x y) (bit_and x z)) (bit_and y z)
+
+abbrev pub big_sigma0 : ℕ → ℕ
+big_sigma0 x =
+  bit_xor (bit_xor (rotate_right 32 x 2) (rotate_right 32 x 13)) (rotate_right 32 x 22)
+
+abbrev pub big_sigma1 : ℕ → ℕ
+big_sigma1 x =
+  bit_xor (bit_xor (rotate_right 32 x 6) (rotate_right 32 x 11)) (rotate_right 32 x 25)
+
+abbrev pub small_sigma0 : ℕ → ℕ
+small_sigma0 x =
+  bit_xor (bit_xor (rotate_right 32 x 7) (rotate_right 32 x 18)) (x / 2 ^ 3)
+
+abbrev pub small_sigma1 : ℕ → ℕ
+small_sigma1 x =
+  bit_xor (bit_xor (rotate_right 32 x 17) (rotate_right 32 x 19)) (x / 2 ^ 10)
+
+-- FIPS 180-4 Section 6.2.2 message schedule recurrence
+abbrev pub schedule_word : ℕ → ℕ → ℕ → ℕ → ℕ
+schedule_word w16 w15 w7 w2 =
+  add32 (add32 (add32 w16 (small_sigma0 w15)) w7) (small_sigma1 w2)
+
+-- FIPS 180-4 Section 6.2.2 single compression round state transition
+abbrev pub compress_round : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+compress_round a b c d e f g h ki wi =
+  let t1 = add32 (add32 (add32 (add32 h (big_sigma1 e)) (ch e f g)) ki) wi in
+  let t2 = add32 (big_sigma0 a) (maj a b c) in
+  add32 t1 t2 ∷ a ∷ b ∷ c ∷ add32 d t1 ∷ e ∷ f ∷ g ∷ []
+
+-- Big-endian 32-bit word assembly
+abbrev pub be_u32 : ℕ → ℕ → ℕ → ℕ → ℕ
+be_u32 b0 b1 b2 b3 = b0 * 2 ^ 24 + b1 * 2 ^ 16 + b2 * 2 ^ 8 + b3
+
+-- FIPS 180-4 Section 5.3.3 initial hash values H^(0)
+abbrev pub iv256 : List ℕ
+iv256 =
+  0x6a09e667 ∷ 0xbb67ae85 ∷ 0x3c6ef372 ∷ 0xa54ff53a ∷
+  0x510e527f ∷ 0x9b05688c ∷ 0x1f83d9ab ∷ 0x5be0cd19 ∷ []
+
+-- FIPS 180-4 Section 6.2.2 block feed-forward addition H^(i) = H^(i-1) + working_vars (mod 2^32)
+abbrev pub feed_forward : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+feed_forward h0 h1 h2 h3 h4 h5 h6 h7 a b c d e f g hh =
+  add32 h0 a ∷ add32 h1 b ∷ add32 h2 c ∷ add32 h3 d ∷
+  add32 h4 e ∷ add32 h5 f ∷ add32 h6 g ∷ add32 h7 hh ∷ []
+
+-- Lowercase ASCII hexadecimal encoding of a nibble (0..15)
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n =
+  let v = bit_and n 15 in
+  cond (ltb v 10) (48 + v) (97 + (v - 10))
+
+abbrev pub IsLowerHexByte : ℕ → Type 0
+IsLowerHexByte b = ((48 ≤ b) × (b ≤ 57)) ⊎ ((97 ≤ b) × (b ≤ 102))
+
+-- ASCII hex character decoding (upper or lower case)
+abbrev pub hex_value : ℕ → Option ℕ
+hex_value b =
+  cond (ltb b 48) none
+    (cond (ltb b 58) (some (b - 48))
+      (cond (ltb b 65) none
+        (cond (ltb b 71) (some (b - 65 + 10))
+          (cond (ltb b 97) none
+            (cond (ltb b 103) (some (b - 97 + 10)) none)))))
+
 abbrev pub Sha256DigestLen : ℕ → Type 0
 Sha256DigestLen len = (len ≡ 32)
 
--- The SHA-256 block size from FIPS 180-4 section 5.
 abbrev pub Sha256BlockLen : ℕ → Type 0
 Sha256BlockLen len = (len ≡ 64)

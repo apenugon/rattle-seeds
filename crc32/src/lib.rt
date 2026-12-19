@@ -3,14 +3,62 @@
 
 //! Formally verified IEEE 802.3 CRC-32 checksum (RFC 1952 gzip polynomial `0xEDB88320`).
 //!
+//! Functional correctness: RFC 1952 §2.1.3 bit-level CRC recurrence (`crc_bit_step`),
+//! 8-bit processing (`crc_byte_bits`), byte-level step (`crc_step_byte`), initial state (`crc_init`),
+//! and final XOR (`crc_finalize`) carry machine-checked AnTT `ensures` postconditions proving exact
+//! equivalence to the mathematical IEEE 802.3 specification in `specs/Lib.antt`.
+//!
 //! Every function in this crate is `#[total]` — guaranteed to terminate and never panic.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-ghost { from Rattle.crc32.specs use ValidCrc32 };
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from Rattle.crc32.specs use poly_ieee, crc_bit_step, crc_byte_bits, crc_step_byte, crc_init, crc_finalize, ValidCrc32 };
 
 const POLY: u32 = 0xEDB8_8320;
+
+/// RFC 1952 §2.1.3 single-bit CRC state transition.
+#[total]
+pub fn crc_bit_step(c: u32) -> u32
+    ensures { result ≡ crc_bit_step c }
+{
+    if (c & 1) == 1 { (c >> 1) ^ POLY } else { c >> 1 }
+}
+
+/// Process 8 bits (one byte) LSB-first per RFC 1952.
+#[total]
+pub fn crc_byte_bits(c: u32) -> u32
+    ensures { result ≡ crc_byte_bits c }
+{
+    crc_bit_step(crc_bit_step(crc_bit_step(crc_bit_step(crc_bit_step(crc_bit_step(crc_bit_step(crc_bit_step(c))))))))
+}
+
+/// RFC 1952 byte-level CRC step: XOR with CRC then process 8 bits.
+#[total]
+pub fn crc_step_byte(crc: u32, byte: u8) -> u32
+    ensures { result ≡ crc_step_byte crc byte }
+{
+    crc_byte_bits(crc ^ (byte as u32))
+}
+
+/// RFC 1952 initial CRC register value.
+#[total]
+pub fn crc_init() -> u32
+    ensures { result ≡ crc_init }
+{
+    0xFFFF_FFFF
+}
+
+/// RFC 1952 final XOR of output register.
+#[total]
+pub fn crc_finalize(crc: u32) -> u32
+    ensures { result ≡ crc_finalize crc }
+{
+    crc ^ 0xFFFF_FFFF
+}
 
 /// Incremental IEEE 802.3 CRC-32 hasher.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -19,22 +67,18 @@ pub struct Crc32 {
 }
 
 #[total]
-fn step_byte(mut crc: u32, byte: u8) -> u32 {
-    crc ^= byte as u32;
-    for _ in 0..8 {
-        if (crc & 1) != 0 {
-            crc = (crc >> 1) ^ POLY;
-        } else {
-            crc = crc >> 1;
-        }
-    }
-    crc
+fn step_byte(mut crc: u32, byte: u8) -> u32
+    ensures { result ≡ crc_step_byte crc byte }
+{
+    crc_step_byte(crc, byte)
 }
 
 impl Crc32 {
-    /// Start a new CRC-32 computation.
+    /// Start a new CRC-32 computation with RFC 1952 initial state.
     #[total]
-    pub fn new() -> Crc32 {
+    pub fn new() -> Crc32
+        ensures { result.state ≡ crc_init }
+    {
         Crc32 { state: 0xFFFF_FFFF }
     }
 
@@ -48,9 +92,10 @@ impl Crc32 {
         self.state = s;
     }
 
-    /// Return the finalized IEEE 802.3 CRC-32 checksum.
+    /// Return the finalized IEEE 802.3 CRC-32 checksum (RFC 1952 final XOR).
     #[total]
-    pub fn finalize(&self) -> u32
+    pub fn finalize(mut self) -> u32
+        ensures { result ≡ crc_finalize self.state }
         ensures { ValidCrc32 result }
     {
         self.state ^ 0xFFFF_FFFF

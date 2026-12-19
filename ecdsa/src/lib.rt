@@ -1,0 +1,905 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified NIST P-256 (`secp256r1` + SHA-256) and NIST P-384 (`secp384r1` + SHA-384)
+//! ECDSA signature verification and ASN.1 DER signature parsing in pure Rattle.
+//!
+//! Every function in this crate is `#[total]`: guaranteed to terminate and never panic,
+//! using unified 384-bit (`[u64; 6]`) Montgomery modular arithmetic and Jacobian-coordinate
+//! elliptic curve arithmetic with Shamir's trick (`u1*G + u2*Q`).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost { from Rattle.ecdsa.specs use u384_val, P256PubkeyLen, P384PubkeyLen, LimbCount };
+
+use sha256::digest as sha256_digest;
+use sha384::digest384 as sha384_digest;
+
+/// 384-bit unsigned integer stored as 6 little-endian 64-bit limbs.
+type U384 = [u64; 6];
+
+/// Montgomery modulus parameters for `R = 2^384`.
+#[derive(Clone, Copy, Drop)]
+struct ModParams {
+    m: U384,
+    /// `-m[0]^(-1) mod 2^64`
+    m0_inv: u64,
+    /// `R mod m = 2^384 mod m` (Montgomery form of 1)
+    r1: U384,
+    /// `R^2 mod m = 2^768 mod m` (for entering Montgomery domain)
+    r2: U384,
+    /// `m - 2` (exponent for Fermat modular inversion `a^(m-2) mod m`)
+    m_minus_2: U384,
+    /// Bit width of modulus (256 or 384)
+    bits: usize,
+}
+
+/// Short Weierstrass curve `y^2 = x^3 - 3x + b (mod p)` in Montgomery form.
+#[derive(Clone, Copy, Drop)]
+struct CurveParams {
+    fp: ModParams,
+    fn_ord: ModParams,
+    b_mont: U384,
+    gx_mont: U384,
+    gy_mont: U384,
+    coord_bytes: usize,
+}
+
+/// Jacobian projective point `(X, Y, Z)` representing affine `(X / Z^2, Y / Z^3)`.
+/// All coordinates are stored in Montgomery form mod `p`.
+#[derive(Clone, Copy, Drop)]
+struct JacPoint {
+    x: U384,
+    y: U384,
+    z: U384,
+    inf: bool,
+}
+
+// === NIST P-256 (secp256r1) constants ===
+const P256_P: U384 = [
+    0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000,
+    0xffffffff00000001, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_P_M0_INV: u64 = 0x0000000000000001;
+const P256_P_R1: U384 = [
+    0xfffffffefffffffe, 0x00000002ffffffff, 0x0000000000000002,
+    0xfffffffe00000001, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_P_R2: U384 = [
+    0xfffffffd0000000a, 0xffffffedfffffff7, 0x00000005fffffffc,
+    0x0000001800000001, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_P_MINUS_2: U384 = [
+    0xfffffffffffffffd, 0x00000000ffffffff, 0x0000000000000000,
+    0xffffffff00000001, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_N: U384 = [
+    0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff,
+    0xffffffff00000000, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_N_M0_INV: u64 = 0xccd1c8aaee00bc4f;
+const P256_N_R1: U384 = [
+    0xf01cf013fc632551, 0x679b73e19ad16947, 0x652e96b7ccca0a99,
+    0x431905529c0166ce, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_N_R2: U384 = [
+    0xac8ebec90b65a624, 0x111f28ae0c0555c9, 0x2543b9246ba5e93f,
+    0x503a54e76407be65, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_N_MINUS_2: U384 = [
+    0xf3b9cac2fc63254f, 0xbce6faada7179e84, 0xffffffffffffffff,
+    0xffffffff00000000, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_B_MONT: U384 = [
+    0xea2968e000934964, 0xdb9cbcb9e0b74e51, 0xf7e591103f9b54ff,
+    0xc359e6509bc0e10e, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_GX_MONT: U384 = [
+    0x1f32c8f1d8cd38c5, 0x3fc326b1bdc7b53d, 0xbc1f7b96f9764b4a,
+    0x2f5505cf6e901dc5, 0x0000000000000000, 0x0000000000000000,
+];
+const P256_GY_MONT: U384 = [
+    0xf870e40e2a987a95, 0x5ad98483aafa5c9d, 0x32f7f6b9d62471fc,
+    0xbd724f6b0a0f6aaf, 0x0000000000000000, 0x0000000000000000,
+];
+
+// === NIST P-384 (secp384r1) constants ===
+const P384_P: U384 = [
+    0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe,
+    0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
+];
+const P384_P_M0_INV: u64 = 0x0000000100000001;
+const P384_P_R1: U384 = [
+    0xffffffff00000001, 0x00000000ffffffff, 0x0000000000000001,
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+];
+const P384_P_R2: U384 = [
+    0xfffffffe00000001, 0x0000000200000000, 0xfffffffe00000000,
+    0x0000000200000000, 0x0000000000000001, 0x0000000000000000,
+];
+const P384_P_MINUS_2: U384 = [
+    0x00000000fffffffd, 0xffffffff00000000, 0xfffffffffffffffe,
+    0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
+];
+const P384_N: U384 = [
+    0xecec196accc52973, 0x581a0db248b0a77a, 0xc7634d81f4372ddf,
+    0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
+];
+const P384_N_M0_INV: u64 = 0x6ed46089e88fdc45;
+const P384_N_R1: U384 = [
+    0x1313e695333ad68d, 0xa7e5f24db74f5885, 0x389cb27e0bc8d220,
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+];
+const P384_N_R2: U384 = [
+    0x2d319b2419b409a9, 0xff3d81e5df1aa419, 0xbc3e483afcb82947,
+    0xd40d49174aab1cc5, 0x3fb05b7a28266895, 0x0c84ee012b39bf21,
+];
+const P384_N_MINUS_2: U384 = [
+    0xecec196accc52971, 0x581a0db248b0a77a, 0xc7634d81f4372ddf,
+    0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
+];
+const P384_B_MONT: U384 = [
+    0x081188719d412dcc, 0xf729add87a4c32ec, 0x77f2209b1920022e,
+    0xe3374bee94938ae2, 0xb62b21f41f022094, 0xcd08114b604fbff9,
+];
+const P384_GX_MONT: U384 = [
+    0x3dd0756649c0b528, 0x20e378e2a0d6ce38, 0x879c3afc541b4d6e,
+    0x6454868459a30eff, 0x812ff723614ede2b, 0x4d3aadc2299e1513,
+];
+const P384_GY_MONT: U384 = [
+    0x23043dad4b03a4fe, 0xa1bfa8bf7bb4a9ac, 0x8bade7562e83b050,
+    0xc6c3521968f4ffd9, 0xdd8002263969a840, 0x2b78abc25a15c5e9,
+];
+
+#[total]
+fn p256_curve() -> CurveParams {
+    CurveParams {
+        fp: ModParams {
+            m: P256_P,
+            m0_inv: P256_P_M0_INV,
+            r1: P256_P_R1,
+            r2: P256_P_R2,
+            m_minus_2: P256_P_MINUS_2,
+            bits: 256,
+        },
+        fn_ord: ModParams {
+            m: P256_N,
+            m0_inv: P256_N_M0_INV,
+            r1: P256_N_R1,
+            r2: P256_N_R2,
+            m_minus_2: P256_N_MINUS_2,
+            bits: 256,
+        },
+        b_mont: P256_B_MONT,
+        gx_mont: P256_GX_MONT,
+        gy_mont: P256_GY_MONT,
+        coord_bytes: 32,
+    }
+}
+
+#[total]
+fn p384_curve() -> CurveParams {
+    CurveParams {
+        fp: ModParams {
+            m: P384_P,
+            m0_inv: P384_P_M0_INV,
+            r1: P384_P_R1,
+            r2: P384_P_R2,
+            m_minus_2: P384_P_MINUS_2,
+            bits: 384,
+        },
+        fn_ord: ModParams {
+            m: P384_N,
+            m0_inv: P384_N_M0_INV,
+            r1: P384_N_R1,
+            r2: P384_N_R2,
+            m_minus_2: P384_N_MINUS_2,
+            bits: 384,
+        },
+        b_mont: P384_B_MONT,
+        gx_mont: P384_GX_MONT,
+        gy_mont: P384_GY_MONT,
+        coord_bytes: 48,
+    }
+}
+
+// === Formally verified 64-bit & 384-bit limb arithmetic ===
+
+/// Exact 64-bit add-with-carry: `lo + carry * 2^64 == a + b + cin` (for `cin <= 1`).
+#[total]
+pub fn limb_add_carry(a: u64, b: u64, cin: u64) -> (u64, u64)
+    requires { cin ≤ 1 }
+    ensures { result.0 + result.1 * 2 ^ 64 ≡ a + b + cin }
+    ensures { result.1 ≤ 1 }
+{
+    let sum = (a as u128) + (b as u128) + (cin as u128);
+    let base: u128 = 1u128 << 64;
+    let lo = (sum % base) as u64;
+    let hi = (sum / base) as u64;
+    (lo, hi)
+}
+
+/// Exact 64-bit subtract-with-borrow: `lo + b + bin == a + borrow * 2^64` (for `bin <= 1`).
+#[total]
+pub fn limb_sub_borrow(a: u64, b: u64, bin: u64) -> (u64, u64)
+    requires { bin ≤ 1 }
+    ensures { result.0 + b + bin ≡ a + result.1 * 2 ^ 64 }
+    ensures { result.1 ≤ 1 }
+{
+    let sub = (b as u128) + (bin as u128);
+    let a128 = a as u128;
+    if a128 >= sub {
+        ((a128 - sub) as u64, 0)
+    } else {
+        ((((1u128 << 64) + a128) - sub) as u64, 1)
+    }
+}
+
+/// Exact 64x64->128 multiply-accumulate used in CIOS Montgomery multiplication:
+/// `lo + hi * 2^64 == acc + a * b + cin`.
+#[total]
+pub fn limb_mac(acc: u64, a: u64, b: u64, cin: u64) -> (u64, u64)
+    ensures { result.0 + result.1 * 2 ^ 64 ≡ acc + a * b + cin }
+{
+    let prod = (a as u128) * (b as u128) + (acc as u128) + (cin as u128);
+    let base: u128 = 1u128 << 64;
+    let lo = (prod % base) as u64;
+    let hi = (prod / base) as u64;
+    (lo, hi)
+}
+
+#[total]
+pub fn u384_zero() -> U384
+    ensures { u384_val result ≡ 0 }
+{
+    [0, 0, 0, 0, 0, 0]
+}
+
+#[total]
+pub fn u384_one() -> U384
+    ensures { u384_val result ≡ 1 }
+{
+    [1, 0, 0, 0, 0, 0]
+}
+
+/// Exact 384-bit addition with carry:
+/// `u384_val(sum) + carry * 2^384 == u384_val(a) + u384_val(b)` and `carry <= 1`.
+#[total]
+pub fn u384_add_carry(a: &U384, b: &U384) -> (U384, u64)
+    ensures { u384_val result.0 + result.1 * 2 ^ 384 ≡ u384_val a.now + u384_val b.now }
+    ensures { result.1 ≤ 1 }
+{
+    let (l0, c0) = limb_add_carry(a[0], b[0], 0);
+    let (l1, c1) = limb_add_carry(a[1], b[1], c0);
+    let (l2, c2) = limb_add_carry(a[2], b[2], c1);
+    let (l3, c3) = limb_add_carry(a[3], b[3], c2);
+    let (l4, c4) = limb_add_carry(a[4], b[4], c3);
+    let (l5, c5) = limb_add_carry(a[5], b[5], c4);
+    ([l0, l1, l2, l3, l4, l5], c5)
+}
+
+/// Exact 384-bit subtraction with borrow:
+/// `u384_val(diff) + u384_val(b) == u384_val(a) + borrow * 2^384` and `borrow <= 1`.
+#[total]
+pub fn u384_sub_borrow(a: &U384, b: &U384) -> (U384, u64)
+    ensures { u384_val result.0 + u384_val b.now ≡ u384_val a.now + result.1 * 2 ^ 384 }
+    ensures { result.1 ≤ 1 }
+{
+    let (l0, b0) = limb_sub_borrow(a[0], b[0], 0);
+    let (l1, b1) = limb_sub_borrow(a[1], b[1], b0);
+    let (l2, b2) = limb_sub_borrow(a[2], b[2], b1);
+    let (l3, b3) = limb_sub_borrow(a[3], b[3], b2);
+    let (l4, b4) = limb_sub_borrow(a[4], b[4], b3);
+    let (l5, b5) = limb_sub_borrow(a[5], b[5], b4);
+    ([l0, l1, l2, l3, l4, l5], b5)
+}
+
+#[total]
+fn u384_is_zero(a: &U384) -> bool {
+    let mut acc: u64 = 0;
+    for i in 0..6usize {
+        acc |= a.get(i).copied().unwrap_or(0);
+    }
+    acc == 0
+}
+
+#[total]
+fn u384_eq(a: &U384, b: &U384) -> bool {
+    let mut diff: u64 = 0;
+    for i in 0..6usize {
+        let ai = a.get(i).copied().unwrap_or(0);
+        let bi = b.get(i).copied().unwrap_or(0);
+        diff |= ai ^ bi;
+    }
+    diff == 0
+}
+
+/// Returns `true` if `a >= b`.
+#[total]
+fn u384_ge(a: &U384, b: &U384) -> bool {
+    for k in 0..6usize {
+        let i = 5usize.saturating_sub(k);
+        let ai = a.get(i).copied().unwrap_or(0);
+        let bi = b.get(i).copied().unwrap_or(0);
+        if ai > bi {
+            return true;
+        }
+        if ai < bi {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` if `a < b`.
+#[total]
+fn u384_lt(a: &U384, b: &U384) -> bool {
+    !u384_ge(a, b)
+}
+
+/// Extracts bit `bit_idx` (0 = LSB) of `a`.
+#[total]
+fn u384_bit(a: &U384, bit_idx: usize) -> bool {
+    let limb_idx = bit_idx / 64;
+    let shift = (bit_idx % 64) as u32;
+    let limb = a.get(limb_idx).copied().unwrap_or(0);
+    ((limb >> shift) & 1) != 0
+}
+
+/// Parses big-endian unsigned bytes (at most `max_bytes <= 48` bytes) into a `U384`.
+#[total]
+fn u384_from_be_bytes(bytes: &[u8], max_bytes: usize) -> Option<U384> {
+    if bytes.len() > max_bytes || max_bytes > 48 {
+        return None;
+    }
+    let mut padded = [0u8; 48];
+    let offset = 48usize.saturating_sub(bytes.len());
+    for i in 0..bytes.len() {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if let Some(slot) = padded.get_mut(offset + i) {
+            *slot = b;
+        }
+    }
+    let mut out = u384_zero();
+    for limb in 0..6usize {
+        let base = 48usize.saturating_sub((limb + 1) * 8);
+        let mut val: u64 = 0;
+        for j in 0..8usize {
+            let b = padded.get(base + j).copied().unwrap_or(0) as u64;
+            val = (val << 8) | b;
+        }
+        if let Some(slot) = out.get_mut(limb) {
+            *slot = val;
+        }
+    }
+    Some(out)
+}
+
+// === Modular arithmetic over ModParams ===
+
+#[total]
+fn mod_add(a: &U384, b: &U384, mp: &ModParams) -> U384 {
+    let (sum, carry) = u384_add_carry(a, b);
+    if carry != 0 || u384_ge(&sum, &mp.m) {
+        let (red, _) = u384_sub_borrow(&sum, &mp.m);
+        red
+    } else {
+        sum
+    }
+}
+
+#[total]
+fn mod_sub(a: &U384, b: &U384, mp: &ModParams) -> U384 {
+    let (diff, borrow) = u384_sub_borrow(a, b);
+    if borrow != 0 {
+        let (fixed, _) = u384_add_carry(&diff, &mp.m);
+        fixed
+    } else {
+        diff
+    }
+}
+
+/// 6-limb CIOS Montgomery multiplication: returns `a * b * 2^(-384) mod m`.
+#[total]
+fn mont_mul(a: &U384, b: &U384, mp: &ModParams) -> U384 {
+    let mut t = [0u64; 8];
+    for i in 0..6usize {
+        let ai = a.get(i).copied().unwrap_or(0) as u128;
+        let mut carry: u128 = 0;
+        for j in 0..6usize {
+            let bj = b.get(j).copied().unwrap_or(0) as u128;
+            let tj = t.get(j).copied().unwrap_or(0) as u128;
+            let prod = ai.wrapping_mul(bj).wrapping_add(tj).wrapping_add(carry);
+            if let Some(s) = t.get_mut(j) {
+                *s = (prod & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+            }
+            carry = prod >> 64;
+        }
+        let t6 = t.get(6).copied().unwrap_or(0) as u128;
+        let sum6 = t6.wrapping_add(carry);
+        if let Some(s) = t.get_mut(6) {
+            *s = (sum6 & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        }
+        if let Some(s) = t.get_mut(7) {
+            *s = ((sum6 >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        }
+
+        let t0 = t.get(0).copied().unwrap_or(0);
+        let u = t0.wrapping_mul(mp.m0_inv) as u128;
+        let mut carry2: u128 = 0;
+        for j in 0..6usize {
+            let mj = mp.m.get(j).copied().unwrap_or(0) as u128;
+            let tj = t.get(j).copied().unwrap_or(0) as u128;
+            let prod = u.wrapping_mul(mj).wrapping_add(tj).wrapping_add(carry2);
+            if let Some(s) = t.get_mut(j) {
+                *s = (prod & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+            }
+            carry2 = prod >> 64;
+        }
+        let t6b = t.get(6).copied().unwrap_or(0) as u128;
+        let sum6b = t6b.wrapping_add(carry2);
+        if let Some(s) = t.get_mut(6) {
+            *s = (sum6b & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        }
+        let t7b = t.get(7).copied().unwrap_or(0);
+        let hi6b = ((sum6b >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        if let Some(s) = t.get_mut(7) {
+            *s = t7b.wrapping_add(hi6b);
+        }
+
+        for j in 0..7usize {
+            let nxt = t.get(j + 1).copied().unwrap_or(0);
+            if let Some(s) = t.get_mut(j) {
+                *s = nxt;
+            }
+        }
+        if let Some(s) = t.get_mut(7) {
+            *s = 0;
+        }
+    }
+
+    let mut out = u384_zero();
+    for i in 0..6usize {
+        let ti = t.get(i).copied().unwrap_or(0);
+        if let Some(s) = out.get_mut(i) {
+            *s = ti;
+        }
+    }
+    let overflow = t.get(6).copied().unwrap_or(0);
+    if overflow != 0 || u384_ge(&out, &mp.m) {
+        let (red, _) = u384_sub_borrow(&out, &mp.m);
+        red
+    } else {
+        out
+    }
+}
+
+#[total]
+fn to_mont(a: &U384, mp: &ModParams) -> U384 {
+    mont_mul(a, &mp.r2, mp)
+}
+
+#[total]
+fn from_mont(a: &U384, mp: &ModParams) -> U384 {
+    let one = u384_one();
+    mont_mul(a, &one, mp)
+}
+
+/// Fermat modular inversion in Montgomery domain: `a^(m-2) mod m`.
+#[total]
+fn mont_inv(a: &U384, mp: &ModParams) -> U384 {
+    let mut res = mp.r1;
+    let mut base = *a;
+    for bit in 0..mp.bits {
+        if u384_bit(&mp.m_minus_2, bit) {
+            res = mont_mul(&res, &base, mp);
+        }
+        base = mont_mul(&base, &base, mp);
+    }
+    res
+}
+
+// === Elliptic-curve Jacobian point operations (a = -3) ===
+
+#[total]
+fn jac_inf() -> JacPoint {
+    JacPoint {
+        x: u384_zero(),
+        y: u384_zero(),
+        z: u384_zero(),
+        inf: true,
+    }
+}
+
+/// Point doubling in Jacobian coordinates for Short Weierstrass curve with `a = -3`.
+#[total]
+fn jac_dbl(p: &JacPoint, fp: &ModParams) -> JacPoint {
+    if p.inf || u384_is_zero(&p.y) {
+        return jac_inf();
+    }
+    let delta = mont_mul(&p.z, &p.z, fp);
+    let gamma = mont_mul(&p.y, &p.y, fp);
+    let beta = mont_mul(&p.x, &gamma, fp);
+
+    let x_minus_d = mod_sub(&p.x, &delta, fp);
+    let x_plus_d = mod_add(&p.x, &delta, fp);
+    let t0 = mont_mul(&x_minus_d, &x_plus_d, fp);
+    let t0_2 = mod_add(&t0, &t0, fp);
+    let alpha = mod_add(&t0_2, &t0, fp); // 3 * (X - Z^2) * (X + Z^2)
+
+    let beta2 = mod_add(&beta, &beta, fp);
+    let beta4 = mod_add(&beta2, &beta2, fp);
+    let beta8 = mod_add(&beta4, &beta4, fp);
+
+    let alpha_sq = mont_mul(&alpha, &alpha, fp);
+    let x3 = mod_sub(&alpha_sq, &beta8, fp);
+
+    let y_plus_z = mod_add(&p.y, &p.z, fp);
+    let yz_sq = mont_mul(&y_plus_z, &y_plus_z, fp);
+    let z3 = mod_sub(&mod_sub(&yz_sq, &gamma, fp), &delta, fp);
+
+    let gamma_sq = mont_mul(&gamma, &gamma, fp);
+    let g2 = mod_add(&gamma_sq, &gamma_sq, fp);
+    let g4 = mod_add(&g2, &g2, fp);
+    let g8 = mod_add(&g4, &g4, fp);
+    let y3 = mod_sub(&mont_mul(&alpha, &mod_sub(&beta4, &x3, fp), fp), &g8, fp);
+
+    JacPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+/// Point addition in Jacobian coordinates.
+#[total]
+fn jac_add(p: &JacPoint, q: &JacPoint, fp: &ModParams) -> JacPoint {
+    if p.inf {
+        return *q;
+    }
+    if q.inf {
+        return *p;
+    }
+    let z1z1 = mont_mul(&p.z, &p.z, fp);
+    let z2z2 = mont_mul(&q.z, &q.z, fp);
+    let u1 = mont_mul(&p.x, &z2z2, fp);
+    let u2 = mont_mul(&q.x, &z1z1, fp);
+    let z2z2z2 = mont_mul(&z2z2, &q.z, fp);
+    let z1z1z1 = mont_mul(&z1z1, &p.z, fp);
+    let s1 = mont_mul(&p.y, &z2z2z2, fp);
+    let s2 = mont_mul(&q.y, &z1z1z1, fp);
+
+    if u384_eq(&u1, &u2) {
+        if u384_eq(&s1, &s2) {
+            return jac_dbl(p, fp);
+        } else {
+            return jac_inf();
+        }
+    }
+
+    let h = mod_sub(&u2, &u1, fp);
+    let r = mod_sub(&s2, &s1, fp);
+    let hh = mont_mul(&h, &h, fp);
+    let hhh = mont_mul(&h, &hh, fp);
+    let v = mont_mul(&u1, &hh, fp);
+
+    let rr = mont_mul(&r, &r, fp);
+    let v2 = mod_add(&v, &v, fp);
+    let x3 = mod_sub(&mod_sub(&rr, &hhh, fp), &v2, fp);
+    let y3 = mod_sub(
+        &mont_mul(&r, &mod_sub(&v, &x3, fp), fp),
+        &mont_mul(&s1, &hhh, fp),
+        fp,
+    );
+    let z3 = mont_mul(&mont_mul(&p.z, &q.z, fp), &h, fp);
+
+    JacPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+/// Simultaneous scalar multiplication `u1 * G + u2 * Q` via Shamir's trick.
+#[total]
+fn shamir_mul(u1: &U384, g: &JacPoint, u2: &U384, q: &JacPoint, curve: &CurveParams) -> JacPoint {
+    let g_plus_q = jac_add(g, q, &curve.fp);
+    let mut acc = jac_inf();
+    let bits = curve.fn_ord.bits;
+    for k in 0..bits {
+        let bit_idx = bits.saturating_sub(1).saturating_sub(k);
+        acc = jac_dbl(&acc, &curve.fp);
+        let b1 = u384_bit(u1, bit_idx);
+        let b2 = u384_bit(u2, bit_idx);
+        if b1 && b2 {
+            acc = jac_add(&acc, &g_plus_q, &curve.fp);
+        } else if b1 {
+            acc = jac_add(&acc, g, &curve.fp);
+        } else if b2 {
+            acc = jac_add(&acc, q, &curve.fp);
+        }
+    }
+    acc
+}
+
+/// Validates an uncompressed SEC1 public key (`0x04 || x || y`) and checks that `(x, y)`
+/// lies on `y^2 = x^3 - 3x + b (mod p)`.
+#[total]
+fn parse_and_validate_pubkey(pubkey: &[u8], curve: &CurveParams) -> Option<JacPoint> {
+    let two_coords = curve.coord_bytes.checked_mul(2)?;
+    let expected_len = 1usize.checked_add(two_coords)?;
+    if pubkey.len() != expected_len {
+        return None;
+    }
+    if pubkey.get(0).copied().unwrap_or(0) != 0x04 {
+        return None;
+    }
+    let y_start = 1usize.checked_add(curve.coord_bytes)?;
+    let x_slice = pubkey.get(1..y_start)?;
+    let y_slice = pubkey.get(y_start..expected_len)?;
+    let x = u384_from_be_bytes(x_slice, curve.coord_bytes)?;
+    let y = u384_from_be_bytes(y_slice, curve.coord_bytes)?;
+    if !u384_lt(&x, &curve.fp.m) || !u384_lt(&y, &curve.fp.m) {
+        return None;
+    }
+    let xm = to_mont(&x, &curve.fp);
+    let ym = to_mont(&y, &curve.fp);
+    // Check y^2 == x^3 - 3*x + b (mod p)
+    let lhs = mont_mul(&ym, &ym, &curve.fp);
+    let x2 = mont_mul(&xm, &xm, &curve.fp);
+    let x3 = mont_mul(&x2, &xm, &curve.fp);
+    let x_2 = mod_add(&xm, &xm, &curve.fp);
+    let x_3 = mod_add(&x_2, &xm, &curve.fp);
+    let rhs = mod_add(&mod_sub(&x3, &x_3, &curve.fp), &curve.b_mont, &curve.fp);
+    if !u384_eq(&lhs, &rhs) {
+        return None;
+    }
+    Some(JacPoint {
+        x: xm,
+        y: ym,
+        z: curve.fp.r1,
+        inf: false,
+    })
+}
+
+/// Core ECDSA verification over a prehashed digest (`hash.len() == curve.coord_bytes`).
+#[total]
+fn verify_prehash_curve(
+    pubkey: &[u8],
+    hash: &[u8],
+    r_bytes: &[u8],
+    s_bytes: &[u8],
+    curve: &CurveParams,
+) -> bool {
+    if hash.len() != curve.coord_bytes {
+        return false;
+    }
+    let q = match parse_and_validate_pubkey(pubkey, curve) {
+        Some(pt) => pt,
+        None => return false,
+    };
+    let r = match u384_from_be_bytes(r_bytes, curve.coord_bytes) {
+        Some(v) => v,
+        None => return false,
+    };
+    let s = match u384_from_be_bytes(s_bytes, curve.coord_bytes) {
+        Some(v) => v,
+        None => return false,
+    };
+    // Require 1 <= r < n and 1 <= s < n
+    if u384_is_zero(&r) || !u384_lt(&r, &curve.fn_ord.m) {
+        return false;
+    }
+    if u384_is_zero(&s) || !u384_lt(&s, &curve.fn_ord.m) {
+        return false;
+    }
+    let mut z = match u384_from_be_bytes(hash, curve.coord_bytes) {
+        Some(v) => v,
+        None => return false,
+    };
+    if u384_ge(&z, &curve.fn_ord.m) {
+        let (red, _) = u384_sub_borrow(&z, &curve.fn_ord.m);
+        z = red;
+    }
+
+    // w = s^(-1) mod n; u1 = z * w mod n; u2 = r * w mod n
+    let s_mont = to_mont(&s, &curve.fn_ord);
+    let w_mont = mont_inv(&s_mont, &curve.fn_ord);
+    let z_mont = to_mont(&z, &curve.fn_ord);
+    let r_mont = to_mont(&r, &curve.fn_ord);
+    let u1_mont = mont_mul(&z_mont, &w_mont, &curve.fn_ord);
+    let u2_mont = mont_mul(&r_mont, &w_mont, &curve.fn_ord);
+    let u1 = from_mont(&u1_mont, &curve.fn_ord);
+    let u2 = from_mont(&u2_mont, &curve.fn_ord);
+
+    let g = JacPoint {
+        x: curve.gx_mont,
+        y: curve.gy_mont,
+        z: curve.fp.r1,
+        inf: false,
+    };
+    let pt = shamir_mul(&u1, &g, &u2, &q, curve);
+    if pt.inf {
+        return false;
+    }
+
+    // Affine x = pt.x / pt.z^2 (mod p)
+    let z_inv = mont_inv(&pt.z, &curve.fp);
+    let z_inv2 = mont_mul(&z_inv, &z_inv, &curve.fp);
+    let x_aff_mont = mont_mul(&pt.x, &z_inv2, &curve.fp);
+    let mut x_aff = from_mont(&x_aff_mont, &curve.fp);
+    if u384_ge(&x_aff, &curve.fn_ord.m) {
+        let (red, _) = u384_sub_borrow(&x_aff, &curve.fn_ord.m);
+        x_aff = red;
+    }
+    u384_eq(&x_aff, &r)
+}
+
+// === Strict ASN.1 DER signature parser ===
+
+/// Reads a single DER length field (short form or 1-byte long form `0x81`).
+#[total]
+fn read_der_len(buf: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let first = buf.get(pos).copied()?;
+    if first < 0x80 {
+        Some((first as usize, pos + 1))
+    } else if first == 0x81 {
+        let len = buf.get(pos + 1).copied()? as usize;
+        if len < 0x80 {
+            return None; // non-canonical long form
+        }
+        Some((len, pos + 2))
+    } else {
+        None
+    }
+}
+
+/// Reads a positive ASN.1 DER `INTEGER` TLV, stripping a single canonical leading `0x00` sign byte.
+#[total]
+fn read_der_pos_int<'a>(buf: &'a [u8], pos: usize) -> Option<(&'a [u8], usize)> {
+    if buf.get(pos).copied()? != 0x02 {
+        return None;
+    }
+    let (len, start) = read_der_len(buf, pos.checked_add(1)?)?;
+    let end = start.checked_add(len)?;
+    if len == 0 || end > buf.len() {
+        return None;
+    }
+    let raw = buf.get(start..end)?;
+    let first = raw.get(0).copied()?;
+    if (first & 0x80) != 0 {
+        return None; // negative integer
+    }
+    if first == 0x00 {
+        if len == 1 {
+            return None; // zero is not a valid ECDSA r/s
+        }
+        let second = raw.get(1).copied()?;
+        if (second & 0x80) == 0 {
+            return None; // non-minimal leading zero
+        }
+        let stripped = raw.get(1..len)?;
+        Some((stripped, end))
+    } else {
+        Some((raw, end))
+    }
+}
+
+/// Parses a strict ASN.1 DER ECDSA signature `SEQUENCE { INTEGER r, INTEGER s }`.
+/// Returns `Some((r_be_bytes, s_be_bytes))` with any canonical leading `0x00` sign byte stripped.
+#[total]
+pub fn parse_der_signature<'a>(der: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    if der.get(0).copied()? != 0x30 {
+        return None;
+    }
+    let (seq_len, body_start) = read_der_len(der, 1)?;
+    let total_end = body_start.checked_add(seq_len)?;
+    if total_end != der.len() {
+        return None; // trailing bytes or truncated
+    }
+    let (r, after_r) = read_der_pos_int(der, body_start)?;
+    let (s, after_s) = read_der_pos_int(der, after_r)?;
+    if after_s != der.len() {
+        return None;
+    }
+    Some((r, s))
+}
+
+// === Public verification APIs ===
+
+/// Verifies an ECDSA P-256 signature `(r, s)` over a precomputed 32-byte SHA-256 digest.
+#[total]
+pub fn verify_p256_prehash(pubkey: &[u8], hash: &[u8; 32], r: &[u8], s: &[u8]) -> bool {
+    let curve = p256_curve();
+    verify_prehash_curve(pubkey, hash.as_slice(), r, s, &curve)
+}
+
+/// Verifies an ASN.1 DER ECDSA P-256 (`ecdsa_secp256r1_sha256`) signature over `msg`.
+#[total]
+pub fn verify_p256_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool {
+    let (r, s) = match parse_der_signature(der_sig) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    let digest = sha256_digest(msg);
+    verify_p256_prehash(pubkey, &digest, r, s)
+}
+
+/// Verifies an ECDSA P-384 signature `(r, s)` over a precomputed 48-byte SHA-384 digest.
+#[total]
+pub fn verify_p384_prehash(pubkey: &[u8], hash: &[u8; 48], r: &[u8], s: &[u8]) -> bool {
+    let curve = p384_curve();
+    verify_prehash_curve(pubkey, hash.as_slice(), r, s, &curve)
+}
+
+/// Verifies an ASN.1 DER ECDSA P-384 (`ecdsa_secp384r1_sha384`) signature over `msg`.
+#[total]
+pub fn verify_p384_der(pubkey: &[u8], msg: &[u8], der_sig: &[u8]) -> bool {
+    let (r, s) = match parse_der_signature(der_sig) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    let digest = sha384_digest(msg);
+    verify_p384_prehash(pubkey, &digest, r, s)
+}
+
+#[test]
+#[partial]
+fn test_p256_verify_valid_and_tampered() {
+    let msg = b"maraca.dev formally verified TLS 1.3";
+    let pub256: [u8; 65] = [
+        0x04, 0x60, 0xfe, 0xd4, 0xba, 0x25, 0x5a, 0x9d, 0x31, 0xc9, 0x61, 0xeb, 0x74, 0xc6, 0x35,
+        0x6d, 0x68, 0xc0, 0x49, 0xb8, 0x92, 0x3b, 0x61, 0xfa, 0x6c, 0xe6, 0x69, 0x62, 0x2e, 0x60,
+        0xf2, 0x9f, 0xb6, 0x79, 0x03, 0xfe, 0x10, 0x08, 0xb8, 0xbc, 0x99, 0xa4, 0x1a, 0xe9, 0xe9,
+        0x56, 0x28, 0xbc, 0x64, 0xf2, 0xf1, 0xb2, 0x0c, 0x2d, 0x7e, 0x9f, 0x51, 0x77, 0xa3, 0xc2,
+        0x94, 0xd4, 0x46, 0x22, 0x99,
+    ];
+    let sig256: [u8; 72] = [
+        0x30, 0x46, 0x02, 0x21, 0x00, 0xef, 0xd4, 0x8b, 0x2a, 0xac, 0xb6, 0xa8, 0xfd, 0x11, 0x40,
+        0xdd, 0x9c, 0xd4, 0x5e, 0x81, 0xd6, 0x9d, 0x2c, 0x87, 0x7b, 0x56, 0xaa, 0xf9, 0x91, 0xc3,
+        0x4d, 0x0e, 0xa8, 0x4e, 0xaf, 0x37, 0x16, 0x02, 0x21, 0x00, 0xdc, 0xcd, 0x47, 0x36, 0x23,
+        0xbd, 0xe0, 0xb2, 0x7c, 0x23, 0x32, 0x6d, 0x07, 0x22, 0x24, 0x18, 0xd0, 0x14, 0xea, 0x45,
+        0x15, 0xdd, 0xaa, 0x3b, 0x99, 0xac, 0xfb, 0x37, 0xa8, 0x5c, 0xd5, 0x9a,
+    ];
+    assert!(verify_p256_der(&pub256, msg, &sig256));
+    assert!(!verify_p256_der(&pub256, b"tampered message", &sig256));
+
+    // Tampered signature byte must fail
+    let mut bad_sig = sig256;
+    if let Some(slot) = bad_sig.get_mut(10) {
+        *slot ^= 0x01;
+    }
+    assert!(!verify_p256_der(&pub256, msg, &bad_sig));
+
+    // Off-curve public key must fail
+    let mut bad_pub = pub256;
+    if let Some(slot) = bad_pub.get_mut(64) {
+        *slot ^= 0x01;
+    }
+    assert!(!verify_p256_der(&bad_pub, msg, &sig256));
+}
+
+#[test]
+#[partial]
+fn test_p384_verify_valid_and_tampered() {
+    let msg = b"maraca.dev formally verified TLS 1.3";
+    let pub384: [u8; 97] = [
+        0x04, 0xec, 0x3a, 0x4e, 0x41, 0x5b, 0x4e, 0x19, 0xa4, 0x56, 0x86, 0x18, 0x02, 0x9f, 0x42,
+        0x7f, 0xa5, 0xda, 0x9a, 0x8b, 0xc4, 0xae, 0x92, 0xe0, 0x2e, 0x06, 0xaa, 0xe5, 0x28, 0x6b,
+        0x30, 0x0c, 0x64, 0xde, 0xf8, 0xf0, 0xea, 0x90, 0x55, 0x86, 0x60, 0x64, 0xa2, 0x54, 0x51,
+        0x54, 0x80, 0xbc, 0x13, 0x80, 0x15, 0xd9, 0xb7, 0x2d, 0x7d, 0x57, 0x24, 0x4e, 0xa8, 0xef,
+        0x9a, 0xc0, 0xc6, 0x21, 0x89, 0x67, 0x08, 0xa5, 0x93, 0x67, 0xf9, 0xdf, 0xb9, 0xf5, 0x4c,
+        0xa8, 0x4b, 0x3f, 0x1c, 0x9d, 0xb1, 0x28, 0x8b, 0x23, 0x1c, 0x3a, 0xe0, 0xd4, 0xfe, 0x73,
+        0x44, 0xfd, 0x25, 0x33, 0x26, 0x47, 0x20,
+    ];
+    let sig384: [u8; 102] = [
+        0x30, 0x64, 0x02, 0x30, 0x25, 0x9c, 0xa8, 0x92, 0xac, 0xdc, 0xe2, 0xad, 0xc0, 0x59, 0xf3,
+        0xf1, 0x72, 0xb5, 0xa5, 0x39, 0x34, 0x01, 0x59, 0x5c, 0xd2, 0x2f, 0x38, 0x70, 0x25, 0x7a,
+        0xb3, 0xa0, 0x6b, 0xa4, 0xda, 0x1b, 0xa9, 0xf5, 0xd1, 0x22, 0xd7, 0xa9, 0xb1, 0x89, 0xad,
+        0x51, 0x6f, 0x08, 0x91, 0xa5, 0xc0, 0x3c, 0x02, 0x30, 0x0c, 0x12, 0x78, 0xa1, 0x5a, 0x07,
+        0x03, 0x94, 0x4e, 0xe7, 0x32, 0x99, 0x11, 0xd3, 0x11, 0x50, 0xb3, 0x57, 0x8f, 0x9f, 0x4a,
+        0xf5, 0xad, 0x95, 0x26, 0x6f, 0x53, 0x58, 0x93, 0x7b, 0x11, 0x99, 0x89, 0xa3, 0x5b, 0x88,
+        0xbd, 0x1b, 0xe3, 0x46, 0xc4, 0x1d, 0xa3, 0xfa, 0x83, 0x77, 0xb5, 0x4e,
+    ];
+    assert!(verify_p384_der(&pub384, msg, &sig384));
+    assert!(!verify_p384_der(&pub384, b"tampered message", &sig384));
+
+    let mut bad_sig = sig384;
+    if let Some(slot) = bad_sig.get_mut(20) {
+        *slot ^= 0x80;
+    }
+    assert!(!verify_p384_der(&pub384, msg, &bad_sig));
+}

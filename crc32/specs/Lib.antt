@@ -1,8 +1,49 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for IEEE 802.3 CRC-32 (RFC 1952 gzip checksum).
-from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+-- Mathematical IEEE 802.3 CRC-32 specification in AnTT.
+-- Based on RFC 1952 (gzip) polynomial 0xEDB88320 (reversed polynomial form).
+-- Every public primitive in `src/lib.rt` carries an `ensures` contract tying its
+-- compiled behavior to these definitions across all inputs.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use cond
+from native.Bool use eqb
+from std.Path use ◌≡◌
+
+-- RFC 1952 reversed polynomial for IEEE 802.3 CRC-32
+abbrev pub poly_ieee : ℕ
+poly_ieee = 0xEDB88320
+
+-- Single-bit CRC state transition (RFC 1952 §2.1.3)
+-- If LSB(c) is 1: shift right and XOR with polynomial
+-- If LSB(c) is 0: shift right only
+abbrev pub crc_bit_step : ℕ → ℕ
+crc_bit_step c = cond (eqb (bit_and c 1) 1) (bit_xor (c / 2) poly_ieee) (c / 2)
+
+-- One byte = 8 bit shifts (LSB-first processing per RFC 1952)
+abbrev pub crc_byte_bits : ℕ → ℕ
+crc_byte_bits c =
+  let b1 = crc_bit_step c in
+  let b2 = crc_bit_step b1 in
+  let b3 = crc_bit_step b2 in
+  let b4 = crc_bit_step b3 in
+  let b5 = crc_bit_step b4 in
+  let b6 = crc_bit_step b5 in
+  let b7 = crc_bit_step b6 in
+  crc_bit_step b7
+
+-- Process one input byte: XOR with CRC then shift 8 bits
+abbrev pub crc_step_byte : ℕ → ℕ → ℕ
+crc_step_byte crc byte = crc_byte_bits (bit_xor crc byte)
+
+-- RFC 1952 initial register value (all ones)
+abbrev pub crc_init : ℕ
+crc_init = 0xFFFFFFFF
+
+-- RFC 1952 final XOR (invert output register)
+abbrev pub crc_finalize : ℕ → ℕ
+crc_finalize crc = bit_xor crc 0xFFFFFFFF
 
 -- Every CRC-32 digest fits in 32 bits.
 abbrev pub ValidCrc32 : ℕ → Type 0

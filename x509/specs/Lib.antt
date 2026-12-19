@@ -1,0 +1,16 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for X.509 v3 DER parsing and RFC 6125 hostname matching.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub ValidP256KeyLen : ℕ → Type 0
+ValidP256KeyLen n = (n ≡ 65)
+
+abbrev pub ValidP384KeyLen : ℕ → Type 0
+ValidP384KeyLen n = (n ≡ 97)
+
+abbrev pub BoundedAdvance : ℕ → ℕ → ℕ → Type 0
+BoundedAdvance pos next total = (pos ≤ next) × (next ≤ total)
