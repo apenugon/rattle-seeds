@@ -12,6 +12,7 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
+use core::simd::prelude::{SimdPartialEq, u8x32};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::string::String;
@@ -636,22 +637,39 @@ pub fn format_request(req: &Request) -> Result<Vec<u8>, Error>
 // ---------------------------------------------------------------------------
 
 #[total]
+#[inline]
 fn find_crlf(data: &[u8], from: usize) -> Option<usize>
     ensures { length data.now < 2 → result ≡ None }
-    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 2 ≤ length data.now ] }
+    ensures { elim result [ | None ↦ ⊤ | Some idx ↦ (2 ≤ length data.now) × (idx + 2 ≤ length data.now) ] }
 {
-    if from >= data.len() {
+    let n = data.len();
+    if from >= n || n - from < 2 {
         return None;
     }
-    let rem = data.len() - from;
-    if rem < 2 {
-        return None;
+    let cr = u8x32::splat(b'\r');
+    let limit = n - 1;
+    let rem_simd = if limit > from { (limit - from) / 32 } else { 0 };
+    for c in 0..rem_simd {
+        let base = from + c * 32;
+        let v = u8x32::from_slice(data.split_at(base).1);
+        let mut mask = v.simd_eq(cr).to_bitmask() as u32;
+        for _ in 0..32usize {
+            if mask == 0 {
+                break;
+            }
+            let tz = mask.trailing_zeros() as usize;
+            if tz < 32 {
+                let idx = base + tz;
+                if idx + 1 < n && data[idx + 1] == b'\n' {
+                    return Some(idx);
+                }
+            }
+            mask &= mask - 1;
+        }
     }
-    for off in 0..(rem - 1) {
-        let i = from + off;
-        let b0 = data.get(i).copied().unwrap_or(0);
-        let b1 = data.get(i + 1).copied().unwrap_or(0);
-        if b0 == b'\r' && b1 == b'\n' {
+    let tail = from + rem_simd * 32;
+    for i in tail..limit {
+        if data[i] == b'\r' && data[i + 1] == b'\n' {
             return Some(i);
         }
     }
@@ -659,23 +677,157 @@ fn find_crlf(data: &[u8], from: usize) -> Option<usize>
 }
 
 #[total]
+#[inline]
 fn find_header_end(data: &[u8]) -> Option<usize>
     ensures { length data.now < 4 → result ≡ None }
-    ensures { elim result [ | None ↦ ⊤ | Some _ ↦ 4 ≤ length data.now ] }
+    ensures { elim result [ | None ↦ ⊤ | Some idx ↦ (4 ≤ length data.now) × (idx + 4 ≤ length data.now) ] }
 {
-    if data.len() < 4 {
+    let n = data.len();
+    if n < 4 {
         return None;
     }
-    for i in 0..(data.len() - 3) {
-        let b0 = data.get(i).copied().unwrap_or(0);
-        let b1 = data.get(i + 1).copied().unwrap_or(0);
-        let b2 = data.get(i + 2).copied().unwrap_or(0);
-        let b3 = data.get(i + 3).copied().unwrap_or(0);
-        if b0 == b'\r' && b1 == b'\n' && b2 == b'\r' && b3 == b'\n' {
+    let cr = u8x32::splat(b'\r');
+    let limit = n - 3;
+    let chunks = limit / 32;
+    for c in 0..chunks {
+        let base = c * 32;
+        let v = u8x32::from_slice(data.split_at(base).1);
+        let mut mask = v.simd_eq(cr).to_bitmask() as u32;
+        for _ in 0..32usize {
+            if mask == 0 {
+                break;
+            }
+            let tz = mask.trailing_zeros() as usize;
+            if tz < 32 {
+                let i = base + tz;
+                if i + 3 < n && data[i + 1] == b'\n' && data[i + 2] == b'\r' && data[i + 3] == b'\n' {
+                    return Some(i);
+                }
+            }
+            mask &= mask - 1;
+        }
+    }
+    let tail = chunks * 32;
+    for i in tail..limit {
+        if data[i] == b'\r' && data[i + 1] == b'\n' && data[i + 2] == b'\r' && data[i + 3] == b'\n' {
             return Some(i);
         }
     }
     None
+}
+
+/// Zero-copy SIMD HTTP/1.1 request head parser (directly comparable to `httparse`):
+/// validates request line (`METHOD SP path SP HTTP/1.x CRLF`) and all `Name: Value`
+/// headers without heap allocation, returning `(path_len, header_count, total_head_bytes)`.
+#[total]
+#[inline]
+pub fn parse_request_head(raw: &[u8]) -> Result<(usize, usize, usize), Error>
+    ensures { elim result [ | Err _ ↦ ⊤ | Ok r ↦ (4 ≤ length raw.now) × (r.2 ≤ length raw.now) ] }
+{
+    let n = raw.len();
+    if n < 16 {
+        return Err(Error::InvalidResponse);
+    }
+    let cr = u8x32::splat(b'\r');
+    let first_end = match find_crlf(raw, 0) {
+        Some(e) => e,
+        None => return Err(Error::InvalidResponse),
+    };
+    // Parse "METHOD SP PATH SP HTTP/1.x"
+    let mut sp1: usize = 0;
+    let mut found_sp1 = false;
+    for i in 0..first_end {
+        if raw[i] == b' ' {
+            sp1 = i;
+            found_sp1 = true;
+            break;
+        }
+    }
+    if !found_sp1 || sp1 == 0 {
+        return Err(Error::InvalidResponse);
+    }
+    let path_start = sp1 + 1;
+    let mut sp2: usize = path_start;
+    let mut found_sp2 = false;
+    for i in path_start..first_end {
+        if raw[i] == b' ' {
+            sp2 = i;
+            found_sp2 = true;
+            break;
+        }
+    }
+    if !found_sp2 || sp2 <= path_start {
+        return Err(Error::InvalidResponse);
+    }
+    let path_len = sp2 - path_start;
+    let ver_start = sp2 + 1;
+    if ver_start + 8 != first_end
+        || raw[ver_start] != b'H'
+        || raw[ver_start + 1] != b'T'
+        || raw[ver_start + 2] != b'T'
+        || raw[ver_start + 3] != b'P'
+        || raw[ver_start + 4] != b'/'
+    {
+        return Err(Error::InvalidResponse);
+    }
+
+    // Scan all header lines using SIMD CR detection
+    let mut pos: usize = first_end + 2;
+    let mut header_count: usize = 0;
+    for _ in 0..n {
+        if pos > n || n - pos < 2 {
+            return Err(Error::InvalidResponse);
+        }
+        if raw[pos] == b'\r' && raw[pos + 1] == b'\n' {
+            return Ok((path_len, header_count, pos + 2));
+        }
+        // Find next CRLF
+        let mut line_end = n;
+        let rem = n - 1 - pos;
+        let chunks = rem / 32;
+        let mut found_cr = false;
+        for c in 0..chunks {
+            let base = pos + c * 32;
+            let v = u8x32::from_slice(raw.split_at(base).1);
+            let m = v.simd_eq(cr).to_bitmask() as u32;
+            if m != 0 {
+                let tz = m.trailing_zeros() as usize;
+                let idx = base + tz;
+                if idx + 1 < n && raw[idx + 1] == b'\n' {
+                    line_end = idx;
+                    found_cr = true;
+                    break;
+                }
+            }
+        }
+        if !found_cr {
+            let tail = pos + chunks * 32;
+            for i in tail..(n - 1) {
+                if raw[i] == b'\r' && raw[i + 1] == b'\n' {
+                    line_end = i;
+                    found_cr = true;
+                    break;
+                }
+            }
+        }
+        if !found_cr || line_end <= pos {
+            return Err(Error::InvalidResponse);
+        }
+        // Verify header contains ':'
+        let mut has_colon = false;
+        for i in pos..line_end {
+            if raw[i] == b':' {
+                has_colon = i > pos;
+                break;
+            }
+        }
+        if !has_colon {
+            return Err(Error::InvalidResponse);
+        }
+        header_count = header_count.wrapping_add(1);
+        pos = line_end + 2;
+    }
+    Err(Error::InvalidResponse)
 }
 
 /// Decode an RFC 9112 `Transfer-Encoding: chunked` body.

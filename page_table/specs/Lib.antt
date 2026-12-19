@@ -1,0 +1,25 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub ValidIndex : ℕ → Type 0
+ValidIndex idx = idx < 512
+
+abbrev pub ValidPageOffset : ℕ → Type 0
+ValidPageOffset off = off < 4096
+
+abbrev pub PhysAligned4K : ℕ → Type 0
+PhysAligned4K addr = (addr % 4096 ≡ 0) × (addr < 2 ^ 52)
+
+abbrev pub PhysAligned2M : ℕ → Type 0
+PhysAligned2M addr = (addr % 2097152 ≡ 0) × (addr < 2 ^ 52)
+
+abbrev pub PhysAligned1G : ℕ → Type 0
+PhysAligned1G addr = (addr % 1073741824 ≡ 0) × (addr < 2 ^ 52)
+
+-- W^X invariant: a present page cannot be simultaneously writable (bit 1) and executable (NX bit 63 == 0).
+abbrev pub WxSafeRaw : ℕ → Type 0
+WxSafeRaw raw =
+    (bit_and raw 1 ≡ 1) → (bit_and raw 2 ≡ 2) → (raw / 2 ^ 63 ≡ 1)

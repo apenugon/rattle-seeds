@@ -173,10 +173,27 @@ pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
         None => return Err(Error::InvalidHeader),
     };
 
-    let mut out = Vec::zeroed(max_out);
+    // Use the RFC 1952 ISIZE trailer (last 4 bytes) as exact initial buffer size hint
+    // when it fits within `max_out` (avoiding over-allocating & zeroing unused capacity).
+    let hint_len = match read_u32_le(gz, gz.len().saturating_sub(4)) {
+        Some(sz) if (sz as usize) <= max_out => sz as usize,
+        _ => max_out,
+    };
+    let mut out = Vec::zeroed(hint_len);
     let (out_len, used) = match inflate(body_and_trailer, out.as_mut_slice()) {
         Ok(pair) => pair,
-        Err(CodecError::TooSmall) => return Err(Error::OutputTooLarge),
+        Err(CodecError::TooSmall) => {
+            if hint_len < max_out {
+                out = Vec::zeroed(max_out);
+                match inflate(body_and_trailer, out.as_mut_slice()) {
+                    Ok(pair) => pair,
+                    Err(CodecError::TooSmall) => return Err(Error::OutputTooLarge),
+                    Err(CodecError::Invalid) => return Err(Error::InvalidStream),
+                }
+            } else {
+                return Err(Error::OutputTooLarge);
+            }
+        }
         Err(CodecError::Invalid) => return Err(Error::InvalidStream),
     };
 

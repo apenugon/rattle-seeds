@@ -1,0 +1,408 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified zero-copy Ethernet II, IPv4, UDP, and TCP packet header parser
+//! with **AVX2 `u32x8` SIMD RFC 1071 Internet checksum** acceleration.
+//!
+//! Designed for NIC drivers, kernel network stacks, and XDP/eBPF-style packet inspection.
+//! Zero heap allocations, zero panics on adversarial packets (`0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use core::simd::{ToBytes, u8x2, u8x4, u8x32, u16x16, u32x8};
+
+ghost {
+    from Rattle.net_headers.specs use ValidU16, EthHeaderLen, MinIpv4Len, UdpHeaderLen, MinTcpLen
+};
+ghost { from Rattle.net_headers.types use EthHeader, Ipv4Header, UdpHeader, TcpHeader, ParsedPacket };
+
+pub const ETHERTYPE_IPV4: u16 = 0x0800;
+pub const ETHERTYPE_ARP: u16 = 0x0806;
+pub const ETHERTYPE_IPV6: u16 = 0x86DD;
+
+pub const IPPROTO_ICMP: u8 = 1;
+pub const IPPROTO_TCP: u8 = 6;
+pub const IPPROTO_UDP: u8 = 17;
+
+/// Errors returned while parsing network packet headers.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    TooShort,
+    InvalidVersion,
+    InvalidHeaderLength,
+    InvalidChecksum,
+    UnsupportedEtherType,
+}
+
+/// Parsed 14-byte Ethernet II frame header.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct EthHeader {
+    pub dst_mac: [u8; 6],
+    pub src_mac: [u8; 6],
+    pub ethertype: u16,
+}
+
+/// Parsed IPv4 header (`20..=60` bytes).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Ipv4Header {
+    pub ihl_bytes: usize,
+    pub dscp_ecn: u8,
+    pub total_len: u16,
+    pub identification: u16,
+    pub flags_frag: u16,
+    pub ttl: u8,
+    pub protocol: u8,
+    pub checksum: u16,
+    pub src_ip: [u8; 4],
+    pub dst_ip: [u8; 4],
+}
+
+/// Parsed 8-byte UDP header.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct UdpHeader {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub length: u16,
+    pub checksum: u16,
+}
+
+/// Parsed TCP header (`20..=60` bytes).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct TcpHeader {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub seq_num: u32,
+    pub ack_num: u32,
+    pub data_offset_bytes: usize,
+    pub flags: u8,
+    pub window: u16,
+    pub checksum: u16,
+    pub urgent_ptr: u16,
+}
+
+/// Parsed transport-layer header inside an IPv4 packet.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum L4Header {
+    Udp(UdpHeader),
+    Tcp(TcpHeader),
+    Other(u8),
+}
+
+/// Complete zero-copy parsed Ethernet + IPv4 + L4 packet summary with payload slice bounds.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct ParsedPacket {
+    pub eth: EthHeader,
+    pub ip: Ipv4Header,
+    pub l4: L4Header,
+    pub payload_offset: usize,
+    pub payload_len: usize,
+}
+
+#[total]
+#[inline(always)]
+fn rd16_be(bs: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length bs.now }
+{
+    u16::from_be_bytes(u8x2::from_slice(bs.split_at(off).1).to_array())
+}
+
+#[total]
+#[inline(always)]
+fn rd32_be(bs: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length bs.now }
+{
+    u32::from_be_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+}
+
+/// Fold a 64-bit ones'-complement sum down to a 16-bit RFC 1071 checksum.
+#[total]
+#[inline(always)]
+pub fn fold_ones_complement(mut sum: u64) -> u16
+    ensures { ValidU16 result }
+{
+    sum = (sum & 0xFFFF_FFFF) + (sum >> 32);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    !((sum & 0xFFFF) as u16)
+}
+
+/// High-speed **AVX2 `u32x8` SIMD RFC 1071 ones'-complement Internet checksum** (IPv4 / UDP / TCP).
+/// Accumulates 32 bytes per iteration into 8 parallel `u32` lanes (split into low/high 16-bit
+/// halfwords in little-endian, byte-swapped once at the end!).
+#[total]
+#[inline]
+pub fn internet_checksum(data: &[u8]) -> u16
+    ensures { ValidU16 result }
+{
+    let n = data.len();
+    let mut sum_le: u64 = 0;
+
+    // Fast AVX2 32-byte-per-iter path in bounded 16384-chunk batches (zero u32 overflow!)
+    let chunks32 = n / 32;
+    let mask_lo16 = u32x8::splat(0x0000_FFFF);
+    let full_batches = chunks32 / 16384;
+    for b in 0..full_batches {
+        let base_c = b * 16384;
+        let mut acc_lo = u32x8::splat(0);
+        let mut acc_hi = u32x8::splat(0);
+        for k in 0..16384usize {
+            let off = (base_c + k) * 32;
+            let v = u32x8::from_le_bytes(u8x32::from_slice(data.split_at(off).1));
+            acc_lo += v & mask_lo16;
+            acc_hi += v >> u32x8::splat(16);
+        }
+        let lo_arr = acc_lo.to_array();
+        let hi_arr = acc_hi.to_array();
+        for i in 0..8usize {
+            sum_le = sum_le.wrapping_add(lo_arr[i] as u64).wrapping_add(hi_arr[i] as u64);
+        }
+    }
+    let rem_c_base = full_batches * 16384;
+    let rem_c = chunks32 - rem_c_base;
+    if rem_c > 0 {
+        let mut acc_lo = u32x8::splat(0);
+        let mut acc_hi = u32x8::splat(0);
+        for k in 0..rem_c {
+            let off = (rem_c_base + k) * 32;
+            let v = u32x8::from_le_bytes(u8x32::from_slice(data.split_at(off).1));
+            acc_lo += v & mask_lo16;
+            acc_hi += v >> u32x8::splat(16);
+        }
+        let lo_arr = acc_lo.to_array();
+        let hi_arr = acc_hi.to_array();
+        for i in 0..8usize {
+            sum_le = sum_le.wrapping_add(lo_arr[i] as u64).wrapping_add(hi_arr[i] as u64);
+        }
+    }
+
+    // Remaining 2-byte words + optional odd trailing byte
+    let tail_start = chunks32 * 32;
+    let rem_words = (n - tail_start) / 2;
+    for w in 0..rem_words {
+        let off = tail_start + w * 2;
+        let w_le = u16::from_le_bytes(u8x2::from_slice(data.split_at(off).1).to_array());
+        sum_le = sum_le.wrapping_add(w_le as u64);
+    }
+    let last_pos = tail_start + rem_words * 2;
+    if last_pos < n {
+        sum_le = sum_le.wrapping_add(data[last_pos] as u64);
+    }
+
+    // Fold LE 16-bit ones'-complement sum and swap bytes to standard BE RFC 1071 checksum
+    let folded_le = fold_ones_complement(sum_le);
+    folded_le.swap_bytes()
+}
+
+/// Verify an IPv4 header's RFC 1071 checksum (valid iff `internet_checksum(hdr) == 0`).
+#[total]
+#[inline(always)]
+pub fn verify_ipv4_checksum(hdr: &[u8]) -> bool
+    ensures { result ≡ true ⊎ result ≡ false }
+{
+    internet_checksum(hdr) == 0
+}
+
+/// Zero-copy parse of a 14-byte Ethernet II frame header.
+#[total]
+#[inline(always)]
+pub fn parse_eth(pkt: &[u8]) -> Result<(EthHeader, usize), Error>
+    ensures {
+        (pair : EthHeader × ℕ) → result ≡ Ok pair →
+        (pair.1 ≡ EthHeaderLen) × (EthHeaderLen ≤ length pkt.now)
+    }
+{
+    if pkt.len() < 14 {
+        return Err(Error::TooShort);
+    }
+    Ok((
+        EthHeader {
+            dst_mac: [pkt[0], pkt[1], pkt[2], pkt[3], pkt[4], pkt[5]],
+            src_mac: [pkt[6], pkt[7], pkt[8], pkt[9], pkt[10], pkt[11]],
+            ethertype: rd16_be(pkt, 12),
+        },
+        14,
+    ))
+}
+
+/// Zero-copy parse & RFC 1071 checksum verification of an IPv4 header.
+#[total]
+#[inline]
+pub fn parse_ipv4(buf: &[u8]) -> Result<(Ipv4Header, usize), Error>
+    ensures {
+        (pair : Ipv4Header × ℕ) → result ≡ Ok pair →
+        (MinIpv4Len ≤ pair.1) × (pair.1 ≤ length buf.now)
+    }
+{
+    if buf.len() < 20 {
+        return Err(Error::TooShort);
+    }
+    let ver_ihl = buf[0];
+    if (ver_ihl >> 4) != 4 {
+        return Err(Error::InvalidVersion);
+    }
+    let ihl_bytes = ((ver_ihl & 0x0F) as usize) * 4;
+    if ihl_bytes < 20 || ihl_bytes > buf.len() {
+        return Err(Error::InvalidHeaderLength);
+    }
+    let total_len = rd16_be(buf, 2);
+    if (total_len as usize) < ihl_bytes || (total_len as usize) > buf.len() {
+        return Err(Error::InvalidHeaderLength);
+    }
+    // Fast inline 20-byte IPv4 header checksum check
+    if ihl_bytes == 20 {
+        let s: u64 = (rd16_be(buf, 0) as u64)
+            + (rd16_be(buf, 2) as u64)
+            + (rd16_be(buf, 4) as u64)
+            + (rd16_be(buf, 6) as u64)
+            + (rd16_be(buf, 8) as u64)
+            + (rd16_be(buf, 10) as u64)
+            + (rd16_be(buf, 12) as u64)
+            + (rd16_be(buf, 14) as u64)
+            + (rd16_be(buf, 16) as u64)
+            + (rd16_be(buf, 18) as u64);
+        if fold_ones_complement(s) != 0 {
+            return Err(Error::InvalidChecksum);
+        }
+    } else if !verify_ipv4_checksum(buf.split_at(ihl_bytes).0) {
+        return Err(Error::InvalidChecksum);
+    }
+    Ok((
+        Ipv4Header {
+            ihl_bytes,
+            dscp_ecn: buf[1],
+            total_len,
+            identification: rd16_be(buf, 4),
+            flags_frag: rd16_be(buf, 6),
+            ttl: buf[8],
+            protocol: buf[9],
+            checksum: rd16_be(buf, 10),
+            src_ip: [buf[12], buf[13], buf[14], buf[15]],
+            dst_ip: [buf[16], buf[17], buf[18], buf[19]],
+        },
+        ihl_bytes,
+    ))
+}
+
+/// Zero-copy parse of an 8-byte UDP header.
+#[total]
+#[inline(always)]
+pub fn parse_udp(buf: &[u8]) -> Result<(UdpHeader, usize), Error>
+    ensures {
+        (pair : UdpHeader × ℕ) → result ≡ Ok pair →
+        (pair.1 ≡ UdpHeaderLen) × (UdpHeaderLen ≤ length buf.now)
+    }
+{
+    if buf.len() < 8 {
+        return Err(Error::TooShort);
+    }
+    let length = rd16_be(buf, 4);
+    if length < 8 || (length as usize) > buf.len() {
+        return Err(Error::InvalidHeaderLength);
+    }
+    Ok((
+        UdpHeader {
+            src_port: rd16_be(buf, 0),
+            dst_port: rd16_be(buf, 2),
+            length,
+            checksum: rd16_be(buf, 6),
+        },
+        8,
+    ))
+}
+
+/// Zero-copy parse of a TCP header (`20..=60` bytes).
+#[total]
+#[inline(always)]
+pub fn parse_tcp(buf: &[u8]) -> Result<(TcpHeader, usize), Error>
+    ensures {
+        (pair : TcpHeader × ℕ) → result ≡ Ok pair →
+        (MinTcpLen ≤ pair.1) × (pair.1 ≤ length buf.now)
+    }
+{
+    if buf.len() < 20 {
+        return Err(Error::TooShort);
+    }
+    let data_offset_bytes = ((buf[12] >> 4) as usize) * 4;
+    if data_offset_bytes < 20 || data_offset_bytes > buf.len() {
+        return Err(Error::InvalidHeaderLength);
+    }
+    Ok((
+        TcpHeader {
+            src_port: rd16_be(buf, 0),
+            dst_port: rd16_be(buf, 2),
+            seq_num: rd32_be(buf, 4),
+            ack_num: rd32_be(buf, 8),
+            data_offset_bytes,
+            flags: buf[13],
+            window: rd16_be(buf, 14),
+            checksum: rd16_be(buf, 16),
+            urgent_ptr: rd16_be(buf, 18),
+        },
+        data_offset_bytes,
+    ))
+}
+
+/// Full L2 (Ethernet II) -> L3 (IPv4) -> L4 (TCP/UDP) zero-copy packet parser.
+#[total]
+#[inline]
+pub fn parse_packet(pkt: &[u8]) -> Result<ParsedPacket, Error>
+    ensures {
+        (p : ParsedPacket) → result ≡ Ok p →
+        p.payload_offset + p.payload_len ≤ length pkt.now
+    }
+{
+    let (eth, l3_off) = parse_eth(pkt)?;
+    if eth.ethertype != ETHERTYPE_IPV4 {
+        return Err(Error::UnsupportedEtherType);
+    }
+    let ip_slice = pkt.split_at(l3_off).1;
+    let (ip, ip_hlen) = parse_ipv4(ip_slice)?;
+    let ip_total = ip.total_len as usize;
+    if ip_total < ip_hlen || ip_total > ip_slice.len() {
+        return Err(Error::InvalidHeaderLength);
+    }
+    let l4_slice = ip_slice.split_at(ip_total).0.split_at(ip_hlen).1;
+    let (l4, l4_hlen) = if ip.protocol == IPPROTO_UDP {
+        let (u, h) = parse_udp(l4_slice)?;
+        (L4Header::Udp(u), h)
+    } else if ip.protocol == IPPROTO_TCP {
+        let (t, h) = parse_tcp(l4_slice)?;
+        (L4Header::Tcp(t), h)
+    } else {
+        (L4Header::Other(ip.protocol), 0)
+    };
+    let payload_offset = l3_off + ip_hlen + l4_hlen;
+    let payload_len = l4_slice.len() - l4_hlen;
+    Ok(ParsedPacket { eth, ip, l4, payload_offset, payload_len })
+}
+
+#[test]
+pub fn test_rfc1071_checksum_and_packet_parse() {
+    // RFC 1071 classic example: 0x0001 + 0xf203 + 0xf4f5 + 0xf6f7 -> checksum 0x220d
+    let rfc_vec = [0x00u8, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
+    assert_eq!(internet_checksum(&rfc_vec), 0x220D);
+
+    // Build a full Ethernet II + IPv4 + UDP packet (46 bytes)
+    let mut pkt = [0u8; 46];
+    pkt[12] = 0x08; pkt[13] = 0x00; // IPv4
+    // IPv4 header at 14..34 (20B), total_len = 32 (20B IP + 8B UDP + 4B payload)
+    pkt[14] = 0x45; pkt[16] = 0; pkt[17] = 32;
+    pkt[22] = 64; pkt[23] = IPPROTO_UDP;
+    pkt[26] = 10; pkt[27] = 0; pkt[28] = 0; pkt[29] = 1;
+    pkt[30] = 10; pkt[31] = 0; pkt[32] = 0; pkt[33] = 2;
+    let csum = internet_checksum(&pkt[14..34]);
+    pkt[24] = (csum >> 8) as u8;
+    pkt[25] = (csum & 0xFF) as u8;
+    assert!(verify_ipv4_checksum(&pkt[14..34]));
+    // UDP header at 34..42: sport=1234, dport=443, len=12
+    pkt[34] = 0x04; pkt[35] = 0xD2;
+    pkt[36] = 0x01; pkt[37] = 0xBB;
+    pkt[38] = 0; pkt[39] = 12;
+    pkt[42] = b'p'; pkt[43] = b'i'; pkt[44] = b'n'; pkt[45] = b'g';
+
+    let parsed = parse_packet(&pkt).unwrap();
+    assert_eq!(parsed.ip.src_ip, [10, 0, 0, 1]);
+    assert_eq!(parsed.payload_offset, 42);
+    assert_eq!(parsed.payload_len, 4);
+}

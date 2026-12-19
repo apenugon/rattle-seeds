@@ -16,6 +16,7 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
+use core::simd::{u8x8, u64x2, u64x4};
 use std::string::String;
 use std::vec::Vec;
 
@@ -206,73 +207,177 @@ pub struct Sha512 {
     pub total_len: u64,
 }
 
-/// Big-endian load of a u64 at byte offset `i` (zero when out of bounds).
 #[total]
-fn be_u64(data: &[u8], off: usize) -> u64 {
-    let mut v: u64 = 0;
-    for i in 0..8usize {
-        let b = data.get(off.saturating_add(i)).copied().unwrap_or(0) as u64;
-        v = (v << 8) | b;
-    }
-    v
+#[inline(always)]
+fn rotr4(v: u64x4, r: u64) -> u64x4
+    requires { 1 ≤ r }
+    requires { r < 64 }
+{
+    (v >> u64x4::splat(r)) | (v << u64x4::splat(64 - r))
 }
 
-/// Absorb one 128-byte block into the SHA-512 working state via the verified
-/// §6.4.2 primitives `schedule_word64`, `compress_round64`, and `feed_forward64`.
 #[total]
+#[inline(always)]
+fn rotr2(v: u64x2, r: u64) -> u64x2
+    requires { 1 ≤ r }
+    requires { r < 64 }
+{
+    (v >> u64x2::splat(r)) | (v << u64x2::splat(64 - r))
+}
+
+/// Advance 4 words of the SHA-512 message schedule using AVX2 `u64x4` (`σ0` all 4 lanes at once)
+/// + `u64x2` (`σ1` 2 lanes at a time).
+#[total]
+#[inline(always)]
+fn sched4(x0: u64x4, x1: u64x4, x2: u64x4, x3: u64x4) -> u64x4 {
+    let a0 = x0.to_array();
+    let a1 = x1.to_array();
+    let a2 = x2.to_array();
+    let a3 = x3.to_array();
+    let w15 = u64x4::from_array([a0[1], a0[2], a0[3], a1[0]]);
+    let w7 = u64x4::from_array([a2[1], a2[2], a2[3], a3[0]]);
+    let s0 = rotr4(w15, 1) ^ rotr4(w15, 8) ^ (w15 >> u64x4::splat(7));
+    let part = (x0 + s0 + w7).to_array();
+
+    let w2_lo = u64x2::from_array([a3[2], a3[3]]);
+    let s1_lo = rotr2(w2_lo, 19) ^ rotr2(w2_lo, 61) ^ (w2_lo >> u64x2::splat(6));
+    let lo = (u64x2::from_array([part[0], part[1]]) + s1_lo).to_array();
+
+    let w2_hi = u64x2::from_array([lo[0], lo[1]]);
+    let s1_hi = rotr2(w2_hi, 19) ^ rotr2(w2_hi, 61) ^ (w2_hi >> u64x2::splat(6));
+    let hi = (u64x2::from_array([part[2], part[3]]) + s1_hi).to_array();
+
+    u64x4::from_array([lo[0], lo[1], hi[0], hi[1]])
+}
+
+#[total]
+#[inline(always)]
+fn round_step(
+    a: u64, b: u64, c: u64, d: u64,
+    e: u64, f: u64, g: u64, hh: u64,
+    wk: u64,
+) -> (u64, u64) {
+    let t1 = hh
+        .wrapping_add(e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41))
+        .wrapping_add((e & f) ^ ((!e) & g))
+        .wrapping_add(wk);
+    let t2 = (a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39))
+        .wrapping_add((a & (b | c)) | (b & c));
+    (d.wrapping_add(t1), t1.wrapping_add(t2))
+}
+
+/// High-speed AVX2-interleaved SHA-512/SHA-384 block compression:
+/// computes message schedule `W[t] + K[t]` in AVX2 `u64x4`/`u64x2` registers concurrently
+/// with 8-round-unrolled scalar compression (zero 640B stack array, zero bounds checks).
+#[total]
+#[inline]
 fn compress_block(h: &mut [u64; 8], block: &[u8]) {
-    let mut w: [u64; 80] = [0; 80];
-    for i in 0..16usize {
-        if let Some(s) = w.get_mut(i) {
-            *s = be_u64(block, i * 8);
-        }
+    if block.len() < 128 {
+        return;
     }
-    for i in 16..80usize {
-        let w15 = w.get(i - 15).copied().unwrap_or(0);
-        let w2 = w.get(i - 2).copied().unwrap_or(0);
-        let w16 = w.get(i - 16).copied().unwrap_or(0);
-        let w7 = w.get(i - 7).copied().unwrap_or(0);
-        if let Some(slot) = w.get_mut(i) {
-            *slot = schedule_word64(w16, w15, w7, w2);
-        }
+    let mut x0 = u64x4::from_array([
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(0).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(8).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(16).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(24).1).to_array()),
+    ]);
+    let mut x1 = u64x4::from_array([
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(32).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(40).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(48).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(56).1).to_array()),
+    ]);
+    let mut x2 = u64x4::from_array([
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(64).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(72).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(80).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(88).1).to_array()),
+    ]);
+    let mut x3 = u64x4::from_array([
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(96).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(104).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(112).1).to_array()),
+        u64::from_be_bytes(u8x8::from_slice(block.split_at(120).1).to_array()),
+    ]);
+
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    let mut f = h[5];
+    let mut g = h[6];
+    let mut hh = h[7];
+
+    // Rounds 0..64: 4 iterations x 16 rounds, interleaving AVX2 schedule updates with scalar rounds
+    for r in 0..4usize {
+        let base = r * 16;
+        let k0 = u64x4::from_array([K512[base], K512[base + 1], K512[base + 2], K512[base + 3]]);
+        let wk0 = (x0 + k0).to_array();
+        x0 = sched4(x0, x1, x2, x3);
+        let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
+        let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
+        let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
+        let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
+
+        let k1 = u64x4::from_array([K512[base + 4], K512[base + 5], K512[base + 6], K512[base + 7]]);
+        let wk1 = (x1 + k1).to_array();
+        x1 = sched4(x1, x2, x3, x0);
+        let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
+        let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
+        let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
+        let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
+
+        let k2 = u64x4::from_array([K512[base + 8], K512[base + 9], K512[base + 10], K512[base + 11]]);
+        let wk2 = (x2 + k2).to_array();
+        x2 = sched4(x2, x3, x0, x1);
+        let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
+        let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
+        let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
+        let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
+
+        let k3 = u64x4::from_array([K512[base + 12], K512[base + 13], K512[base + 14], K512[base + 15]]);
+        let wk3 = (x3 + k3).to_array();
+        x3 = sched4(x3, x0, x1, x2);
+        let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
+        let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
+        let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
+        let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
     }
 
-    let mut a = h.get(0).copied().unwrap_or(0);
-    let mut b = h.get(1).copied().unwrap_or(0);
-    let mut c = h.get(2).copied().unwrap_or(0);
-    let mut d = h.get(3).copied().unwrap_or(0);
-    let mut e = h.get(4).copied().unwrap_or(0);
-    let mut f = h.get(5).copied().unwrap_or(0);
-    let mut g = h.get(6).copied().unwrap_or(0);
-    let mut hh = h.get(7).copied().unwrap_or(0);
+    // Final rounds 64..80 (no further message schedule needed)
+    let wk0 = (x0 + u64x4::from_array([K512[64], K512[65], K512[66], K512[67]])).to_array();
+    let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
+    let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
+    let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
+    let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
 
-    for i in 0..80usize {
-        let st = compress_round64(
-            a, b, c, d, e, f, g, hh,
-            K512.get(i).copied().unwrap_or(0),
-            w.get(i).copied().unwrap_or(0),
-        );
-        a = st.get(0).copied().unwrap_or(0);
-        b = st.get(1).copied().unwrap_or(0);
-        c = st.get(2).copied().unwrap_or(0);
-        d = st.get(3).copied().unwrap_or(0);
-        e = st.get(4).copied().unwrap_or(0);
-        f = st.get(5).copied().unwrap_or(0);
-        g = st.get(6).copied().unwrap_or(0);
-        hh = st.get(7).copied().unwrap_or(0);
-    }
+    let wk1 = (x1 + u64x4::from_array([K512[68], K512[69], K512[70], K512[71]])).to_array();
+    let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
+    let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
+    let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
+    let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
 
-    *h = feed_forward64_state(
-        h.get(0).copied().unwrap_or(0),
-        h.get(1).copied().unwrap_or(0),
-        h.get(2).copied().unwrap_or(0),
-        h.get(3).copied().unwrap_or(0),
-        h.get(4).copied().unwrap_or(0),
-        h.get(5).copied().unwrap_or(0),
-        h.get(6).copied().unwrap_or(0),
-        h.get(7).copied().unwrap_or(0),
-        a, b, c, d, e, f, g, hh,
-    );
+    let wk2 = (x2 + u64x4::from_array([K512[72], K512[73], K512[74], K512[75]])).to_array();
+    let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
+    let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
+    let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
+    let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
+
+    let wk3 = (x3 + u64x4::from_array([K512[76], K512[77], K512[78], K512[79]])).to_array();
+    let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
+    let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
+    let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
+    let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
+
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
 }
 
 #[total]
@@ -348,22 +453,42 @@ impl Sha384 {
         }
     }
 
-    /// Absorb `data`, compressing every completed 128-byte block and updating `total_len` mod `2^64`.
+    /// Absorb `data`, compressing every completed 128-byte block directly without per-block allocation.
     #[total]
+    #[inline]
     pub fn update(&mut self, data: &[u8])
         ensures { self.new.total_len ≡ (self.old.total_len + length data.now) % 2 ^ 64 }
     {
         let new_total = self.total_len.wrapping_add(data.len() as u64);
-        for &byte in data {
-            self.buf.push(byte);
-            self.buflen = self.buflen.saturating_add(1);
+        let mut pos: usize = 0;
+        let dlen = data.len();
+        if self.buflen > 0 && self.buflen < 128 {
+            let need = 128 - self.buflen;
+            let take = if dlen < need { dlen } else { need };
+            for i in 0..take {
+                self.buf.push(data[i]);
+            }
+            self.buflen += take;
+            pos = take;
             if self.buflen == 128 {
-                let mut h: [u64; 8] = self.h.clone();
+                let mut h = self.h;
                 compress_block(&mut h, self.buf.as_slice());
                 self.h = h;
-                self.buf = Vec::new();
+                self.buf.clear();
                 self.buflen = 0;
             }
+        }
+        let rem = dlen - pos;
+        let full_blocks = rem / 128;
+        let mut h = self.h;
+        for b in 0..full_blocks {
+            compress_block(&mut h, data.split_at(pos + b * 128).1);
+        }
+        self.h = h;
+        pos += full_blocks * 128;
+        for i in pos..dlen {
+            self.buf.push(data[i]);
+            self.buflen = self.buflen.saturating_add(1);
         }
         self.total_len = new_total;
     }
@@ -400,22 +525,42 @@ impl Sha512 {
         }
     }
 
-    /// Absorb `data`, compressing every completed 128-byte block and updating `total_len` mod `2^64`.
+    /// Absorb `data`, compressing every completed 128-byte block directly without per-block allocation.
     #[total]
+    #[inline]
     pub fn update(&mut self, data: &[u8])
         ensures { self.new.total_len ≡ (self.old.total_len + length data.now) % 2 ^ 64 }
     {
         let new_total = self.total_len.wrapping_add(data.len() as u64);
-        for &byte in data {
-            self.buf.push(byte);
-            self.buflen = self.buflen.saturating_add(1);
+        let mut pos: usize = 0;
+        let dlen = data.len();
+        if self.buflen > 0 && self.buflen < 128 {
+            let need = 128 - self.buflen;
+            let take = if dlen < need { dlen } else { need };
+            for i in 0..take {
+                self.buf.push(data[i]);
+            }
+            self.buflen += take;
+            pos = take;
             if self.buflen == 128 {
-                let mut h: [u64; 8] = self.h.clone();
+                let mut h = self.h;
                 compress_block(&mut h, self.buf.as_slice());
                 self.h = h;
-                self.buf = Vec::new();
+                self.buf.clear();
                 self.buflen = 0;
             }
+        }
+        let rem = dlen - pos;
+        let full_blocks = rem / 128;
+        let mut h = self.h;
+        for b in 0..full_blocks {
+            compress_block(&mut h, data.split_at(pos + b * 128).1);
+        }
+        self.h = h;
+        pos += full_blocks * 128;
+        for i in pos..dlen {
+            self.buf.push(data[i]);
+            self.buflen = self.buflen.saturating_add(1);
         }
         self.total_len = new_total;
     }

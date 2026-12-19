@@ -1,0 +1,181 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified hardware MMIO register bitfield & bitflags manipulation.
+//!
+//! Provides zero-overhead, panic-free bitfield extraction, insertion, single-bit test/set/toggle,
+//! two's-complement sign extension, and `bitflags`-style flag set operations with machine-checked
+//! AnTT contracts (`0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.bitfield.specs use ValidBit, ValidField, get_bits_spec, mask_bits_spec, IsSigned64
+};
+
+/// Return a `width`-bit mask with bits `0..width` set (`(1 << width) - 1`, or `u64::MAX` for 64).
+#[total]
+#[inline(always)]
+pub fn mask_bits(width: u32) -> u64
+    requires { width ≤ 64 }
+    ensures { result ≡ mask_bits_spec width }
+{
+    if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
+}
+
+/// Return a shifted mask covering bits `[lsb, lsb + width)` of a 64-bit register.
+#[total]
+#[inline(always)]
+pub fn field_mask(lsb: u32, width: u32) -> u64
+    requires { ValidField lsb width }
+    ensures { result ≡ mask_bits_spec width * 2 ^ lsb }
+{
+    mask_bits(width) << lsb
+}
+
+/// Extract bits `[lsb, lsb + width)` from MMIO register value `reg`.
+#[total]
+#[inline(always)]
+pub fn get_bits(reg: u64, lsb: u32, width: u32) -> u64
+    requires { ValidField lsb width }
+    ensures { result ≡ get_bits_spec reg lsb width }
+    ensures { result < 2 ^ width }
+{
+    (reg >> lsb) & mask_bits(width)
+}
+
+/// Insert the low `width` bits of `val` into bits `[lsb, lsb + width)` of `reg`,
+/// leaving all other bits unchanged.
+#[total]
+#[inline(always)]
+pub fn set_bits(reg: u64, lsb: u32, width: u32, val: u64) -> u64
+    requires { ValidField lsb width }
+    ensures { result < 2 ^ 64 }
+{
+    let m = mask_bits(width);
+    let cleared = reg & !(m << lsb);
+    cleared | ((val & m) << lsb)
+}
+
+/// Test bit `bit` (`0..64`) of `reg`.
+#[total]
+#[inline(always)]
+pub fn get_bit(reg: u64, bit: u32) -> bool
+    requires { ValidBit bit }
+    ensures { result ≡ true ↔ (reg / 2 ^ bit) % 2 ≡ 1 }
+{
+    ((reg >> bit) % 2) == 1
+}
+
+/// Set or clear bit `bit` (`0..64`) of `reg`.
+#[total]
+#[inline(always)]
+pub fn set_bit(reg: u64, bit: u32, on: bool) -> u64
+    requires { ValidBit bit }
+    ensures { result < 2 ^ 64 }
+{
+    let m = 1u64 << bit;
+    if on { reg | m } else { reg & !m }
+}
+
+/// Flip bit `bit` (`0..64`) of `reg`.
+#[total]
+#[inline(always)]
+pub fn toggle_bit(reg: u64, bit: u32) -> u64
+    requires { ValidBit bit }
+    ensures { result ≡ bit_xor reg (2 ^ bit) }
+{
+    reg ^ (1u64 << bit)
+}
+
+/// Sign-extend a `bits`-wide two's-complement integer (`1..=64`) stored in the low bits of `val`.
+#[total]
+#[inline(always)]
+pub fn sign_extend(val: u64, bits: u32) -> i64
+    requires { 1 ≤ bits }
+    requires { bits ≤ 64 }
+    ensures { IsSigned64 result }
+{
+    let shift = 64 - bits;
+    let shifted = val << shift;
+    i64::from_ne_bytes(shifted.to_ne_bytes()) >> shift
+}
+
+/// Returns true iff all bits in `mask` are set in `flags`.
+#[total]
+#[inline(always)]
+pub fn flags_contains(flags: u64, mask: u64) -> bool
+    ensures { result ≡ true ↔ bit_and flags mask ≡ mask }
+{
+    (flags & mask) == mask
+}
+
+/// Returns true iff any bit in `mask` is set in `flags`.
+#[total]
+#[inline(always)]
+pub fn flags_intersects(flags: u64, mask: u64) -> bool
+    ensures { result ≡ true ↔ bit_and flags mask ≢ 0 }
+{
+    (flags & mask) != 0
+}
+
+/// Set all bits in `mask` within `flags`.
+#[total]
+#[inline(always)]
+pub fn flags_insert(flags: u64, mask: u64) -> u64
+    ensures { result ≡ bit_or flags mask }
+{
+    flags | mask
+}
+
+/// Clear all bits in `mask` within `flags`.
+#[total]
+#[inline(always)]
+pub fn flags_remove(flags: u64, mask: u64) -> u64
+    ensures { bit_and result mask ≡ 0 }
+{
+    flags & !mask
+}
+
+/// Count the number of set bits in `flags`.
+#[total]
+#[inline(always)]
+pub fn flags_count(flags: u64) -> u32
+    ensures { result ≤ 64 }
+{
+    flags.count_ones()
+}
+
+#[test]
+pub fn test_bitfield_roundtrip() {
+    let mut reg: u64 = 0xDEAD_BEEF_CAFE_BABE;
+    reg = set_bits(reg, 8, 12, 0xABC);
+    assert_eq!(get_bits(reg, 8, 12), 0xABC);
+    assert_eq!(get_bits(reg, 0, 8), 0xBE);
+    assert_eq!(get_bits(reg, 20, 12), 0xCAF);
+    assert_eq!(mask_bits(0), 0);
+    assert_eq!(mask_bits(64), u64::MAX);
+    assert_eq!(field_mask(4, 4), 0xF0);
+}
+
+#[test]
+pub fn test_bits_sign_extend_and_flags() {
+    assert!(!get_bit(0x10, 0));
+    assert!(get_bit(0x10, 4));
+    assert_eq!(set_bit(0, 7, true), 0x80);
+    assert_eq!(set_bit(0xFF, 7, false), 0x7F);
+    assert_eq!(toggle_bit(0x80, 7), 0);
+    assert_eq!(sign_extend(0xFF, 8), -1);
+    assert_eq!(sign_extend(0x7F, 8), 127);
+    assert_eq!(sign_extend(0x8000_0000, 32), -2147483648);
+    assert!(flags_contains(0b1101, 0b1001));
+    assert!(!flags_contains(0b1101, 0b0010));
+    assert!(flags_intersects(0b1100, 0b0101));
+    assert_eq!(flags_remove(flags_insert(0b0001, 0b0110), 0b0010), 0b0101);
+    assert_eq!(flags_count(0xF0F0), 8);
+}

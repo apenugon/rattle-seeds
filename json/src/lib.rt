@@ -53,17 +53,19 @@ fn is_ws(b: u8) -> bool {
     b == b' ' || b == b'\t' || b == b'\n' || b == b'\r'
 }
 
-/// Skip whitespace bytes starting at `pos`.
+/// Skip whitespace bytes starting at `pos` using direct slice indexing.
 #[total]
-fn skip_ws(input: &str, pos: usize) -> usize {
-    let mut p: usize = pos;
-    for _ in 0..input.len().saturating_add(1) {
-        if p >= input.len() {
+#[inline(always)]
+fn skip_ws(input: &str, mut p: usize) -> usize {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    for _ in 0..n {
+        if p >= n {
             break;
         }
-        let b = input.as_bytes().get(p).copied().unwrap_or(0);
-        if is_ws(b) {
-            p = p.saturating_add(1);
+        let b = bs[p];
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            p += 1;
         } else {
             break;
         }
@@ -72,8 +74,10 @@ fn skip_ws(input: &str, pos: usize) -> usize {
 }
 
 #[total]
+#[inline(always)]
 fn byte_at(input: &str, pos: usize) -> u8 {
-    input.as_bytes().get(pos).copied().unwrap_or(0)
+    let bs = input.as_bytes();
+    if pos < bs.len() { bs[pos] } else { 0 }
 }
 
 /// Match the ASCII literal `lit` at `pos`; on success return the position
@@ -225,16 +229,36 @@ pub fn escape_string(s: &str) -> String
 // Serializer
 // ---------------------------------------------------------------------------
 
+#[total]
+#[inline]
+fn push_escaped_str(out: &mut Vec<u8>, s: &str) {
+    out.push(b'"');
+    let bs = s.as_bytes();
+    let n = bs.len();
+    let mut clean_start: usize = 0;
+    for i in 0..n {
+        let b = bs[i];
+        if b == b'"' || b == b'\\' || b < 0x20 || b > 0x7e {
+            if i > clean_start {
+                out.extend_from_slice(bs.split_at(i).0.split_at(clean_start).1);
+            }
+            push_escaped_byte(out, b);
+            clean_start = i + 1;
+        }
+    }
+    if clean_start < n {
+        out.extend_from_slice(bs.split_at(clean_start).1);
+    }
+    out.push(b'"');
+}
+
 fn stringify_inner(out: &mut Vec<u8>, val: &JsonValue) {
     match val {
         JsonValue::Null => out.extend_from_slice(b"null"),
         JsonValue::Bool(true) => out.extend_from_slice(b"true"),
         JsonValue::Bool(false) => out.extend_from_slice(b"false"),
         JsonValue::Int(n) => push_i64_decimal(out, *n),
-        JsonValue::Str(s) => {
-            let escaped = escape_string(s);
-            out.extend_from_slice(escaped.as_bytes());
-        }
+        JsonValue::Str(s) => push_escaped_str(out, s.as_str()),
         JsonValue::Array(items) => {
             out.push(b'[');
             for i in 0..items.len() {
@@ -254,8 +278,7 @@ fn stringify_inner(out: &mut Vec<u8>, val: &JsonValue) {
                     out.push(b',');
                 }
                 if let Some((k, v)) = entries.get(i) {
-                    let escaped = escape_string(k.as_str());
-                    out.extend_from_slice(escaped.as_bytes());
+                    push_escaped_str(out, k.as_str());
                     out.push(b':');
                     stringify_inner(out, v);
                 }
@@ -325,53 +348,85 @@ fn parse_hex4(p: &Parser, pos: usize) -> Option<(u16, usize)> {
     Some((cp, end))
 }
 
-/// Parse the body of a string after the opening quote; returns the decoded
-/// string and the position just past the closing quote. Handles `\"`, `\\`,
-/// `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and ASCII-range `\uXXXX` escapes.
+/// Parse the body of a string after the opening quote; fast-path copies unescaped
+/// `&str` slices directly with zero intermediate `Vec` allocations or UTF-8 re-validation.
 #[total]
+#[inline]
 fn parse_string_body(p: &Parser, pos: usize) -> Result<(String, usize), Error> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut i: usize = pos;
-    for _ in 0..p.input.len().saturating_add(1) {
-        if i >= p.input.len() {
-            return Err(Error::UnexpectedEof);
-        }
-        let b = byte_at(p.input, i);
+    let bs = p.input.as_bytes();
+    let n = bs.len();
+    if pos > n {
+        return Err(Error::UnexpectedEof);
+    }
+
+    // Fast path: scan directly for `"` or `\` (handles >99% of JSON keys/strings in 1 slice copy)
+    let mut scan = pos;
+    let mut saw_escape = false;
+    for i in pos..n {
+        let b = bs[i];
         if b == b'"' {
-            let s = String::from_utf8(out).unwrap_or_else(|_| String::new());
-            return Ok((s, i.saturating_add(1)));
+            let mut s = String::with_capacity(i - pos);
+            if let Some(sub) = p.input.get(pos..i) {
+                s.push_str(sub);
+            }
+            return Ok((s, i + 1));
         }
         if b == b'\\' {
-            if i.saturating_add(1) >= p.input.len() {
+            scan = i;
+            saw_escape = true;
+            break;
+        }
+    }
+    if !saw_escape {
+        return Err(Error::UnexpectedEof);
+    }
+
+    // Escape path: bulk-copy the clean prefix [pos..scan] and decode escapes
+    let mut out: Vec<u8> = Vec::with_capacity((scan - pos) + 16);
+    if scan > pos {
+        out.extend_from_slice(bs.split_at(scan).0.split_at(pos).1);
+    }
+    let mut i: usize = scan;
+    for _ in 0..n {
+        if i >= n {
+            return Err(Error::UnexpectedEof);
+        }
+        let b = bs[i];
+        if b == b'"' {
+            let s = String::from_utf8(out).unwrap_or_else(|_| String::new());
+            return Ok((s, i + 1));
+        }
+        if b == b'\\' {
+            if i + 1 >= n {
                 return Err(Error::UnexpectedEof);
             }
-            let e = byte_at(p.input, i.saturating_add(1));
+            let e = bs[i + 1];
             if e == b'"' {
                 out.push(b'"');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'\\' {
                 out.push(b'\\');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'/' {
                 out.push(b'/');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'b' {
                 out.push(0x08);
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'f' {
                 out.push(0x0c);
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'n' {
                 out.push(b'\n');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'r' {
                 out.push(b'\r');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b't' {
                 out.push(b'\t');
-                i = i.saturating_add(2);
+                i += 2;
             } else if e == b'u' {
-                let (cp, next) = match parse_hex4(p, i.saturating_add(2)) {
+                let (cp, next) = match parse_hex4(p, i + 2) {
                     Some(v) => v,
                     None => return Err(Error::InvalidEscape),
                 };
@@ -385,7 +440,7 @@ fn parse_string_body(p: &Parser, pos: usize) -> Result<(String, usize), Error> {
             }
         } else {
             out.push(b);
-            i = bump(i);
+            i += 1;
         }
     }
     Err(Error::UnexpectedEof)

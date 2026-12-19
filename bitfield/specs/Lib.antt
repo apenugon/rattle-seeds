@@ -1,0 +1,21 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use ℤ
+from std.Path use ◌≡◌
+
+abbrev pub ValidBit : ℕ → Type 0
+ValidBit b = b < 64
+
+abbrev pub ValidField : ℕ → ℕ → Type 0
+ValidField lsb width = (1 ≤ width) × (lsb + width ≤ 64)
+
+abbrev pub get_bits_spec : ℕ → ℕ → ℕ → ℕ
+get_bits_spec reg lsb width = (reg / 2 ^ lsb) % 2 ^ width
+
+abbrev pub mask_bits_spec : ℕ → ℕ
+mask_bits_spec width = 2 ^ width - 1
+
+abbrev pub IsSigned64 : ℤ → Type 0
+IsSigned64 z = z ≡ z

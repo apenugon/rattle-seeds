@@ -1,0 +1,314 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified x86-64 4-level paging (`PML4 -> PDPT -> PD -> PT`), canonical virtual
+//! address decomposition/composition, physical address masks, huge-page translation, and
+//! machine-checked **W^X (Write XOR Execute)** page-table entry enforcement.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.page_table.specs use
+        ValidIndex, ValidPageOffset, PhysAligned4K, PhysAligned2M, PhysAligned1G, WxSafeRaw
+};
+ghost { from Rattle.page_table.types use Pte };
+
+pub const FLAG_PRESENT: u64 = 1u64 << 0;
+pub const FLAG_WRITABLE: u64 = 1u64 << 1;
+pub const FLAG_USER: u64 = 1u64 << 2;
+pub const FLAG_WRITE_THROUGH: u64 = 1u64 << 3;
+pub const FLAG_NO_CACHE: u64 = 1u64 << 4;
+pub const FLAG_ACCESSED: u64 = 1u64 << 5;
+pub const FLAG_DIRTY: u64 = 1u64 << 6;
+pub const FLAG_HUGE_PAGE: u64 = 1u64 << 7;
+pub const FLAG_GLOBAL: u64 = 1u64 << 8;
+pub const FLAG_NO_EXECUTE: u64 = 1u64 << 63;
+
+pub const PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+pub const FLAGS_MASK: u64 = !PHYS_ADDR_MASK;
+
+/// Errors returned when constructing or validating x86-64 page-table entries.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    UnalignedPhysicalAddress,
+    PhysicalAddressOutOfRange,
+    WriteExecuteViolation,
+}
+
+/// An x86-64 64-bit page-table entry (PML4E / PDPTE / PDE / PTE).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Pte {
+    pub raw: u64,
+}
+
+/// Returns true iff `va` is a valid 48-bit canonical x86-64 virtual address.
+#[total]
+#[inline(always)]
+pub fn is_canonical_va(va: u64) -> bool
+    ensures { result ≡ true ↔ ((va < 2 ^ 47) ⊎ (0xFFFF_8000_0000_0000 ≤ va)) }
+{
+    let upper = va >> 47;
+    upper == 0 || upper == 0x1_FFFF
+}
+
+/// Extract PML4 (level 4) table index `va[39..48]` (`0..512`).
+#[total]
+#[inline(always)]
+pub fn p4_index(va: u64) -> usize
+    ensures { ValidIndex result }
+    ensures { result ≡ (va / 2 ^ 39) % 512 }
+{
+    ((va >> 39) % 512) as usize
+}
+
+/// Extract PDPT (level 3) table index `va[30..39]` (`0..512`).
+#[total]
+#[inline(always)]
+pub fn p3_index(va: u64) -> usize
+    ensures { ValidIndex result }
+    ensures { result ≡ (va / 2 ^ 30) % 512 }
+{
+    ((va >> 30) % 512) as usize
+}
+
+/// Extract PD (level 2) table index `va[21..30]` (`0..512`).
+#[total]
+#[inline(always)]
+pub fn p2_index(va: u64) -> usize
+    ensures { ValidIndex result }
+    ensures { result ≡ (va / 2 ^ 21) % 512 }
+{
+    ((va >> 21) % 512) as usize
+}
+
+/// Extract PT (level 1) table index `va[12..21]` (`0..512`).
+#[total]
+#[inline(always)]
+pub fn p1_index(va: u64) -> usize
+    ensures { ValidIndex result }
+    ensures { result ≡ (va / 2 ^ 12) % 512 }
+{
+    ((va >> 12) % 512) as usize
+}
+
+/// Extract 4 KiB page offset `va[0..12]` (`0..4096`).
+#[total]
+#[inline(always)]
+pub fn page_offset(va: u64) -> usize
+    ensures { ValidPageOffset result }
+    ensures { result ≡ va % 4096 }
+{
+    (va % 4096) as usize
+}
+
+/// Compose a canonical 48-bit x86-64 virtual address from its 4 table indices and page offset.
+#[total]
+#[inline(always)]
+pub fn compose_va(p4: usize, p3: usize, p2: usize, p1: usize, off: usize) -> u64
+    requires { ValidIndex p4 }
+    requires { ValidIndex p3 }
+    requires { ValidIndex p2 }
+    requires { ValidIndex p1 }
+    requires { ValidPageOffset off }
+    ensures { (result < 2 ^ 47) ⊎ (0xFFFF_8000_0000_0000 ≤ result) }
+{
+    let low48 = (p4 as u64) * 549_755_813_888
+        + (p3 as u64) * 1_073_741_824
+        + (p2 as u64) * 2_097_152
+        + (p1 as u64) * 4_096
+        + (off as u64);
+    if p4 >= 256 {
+        0xFFFF_0000_0000_0000u64 + low48
+    } else {
+        low48
+    }
+}
+
+impl Pte {
+    /// Empty (not-present) page-table entry (`0`).
+    #[total]
+    #[inline(always)]
+    pub fn empty() -> Pte
+        ensures { result.raw ≡ 0 }
+        ensures { WxSafeRaw result.raw }
+    {
+        Pte { raw: 0 }
+    }
+
+    /// Construct a 4 KiB page-table entry, validating physical address alignment & 52-bit bound.
+    #[total]
+    #[inline(always)]
+    pub fn new_4k(phys_addr: u64, flags: u64) -> Result<Pte, Error>
+        ensures { (p : Pte) → result ≡ Ok p → PhysAligned4K phys_addr }
+    {
+        if phys_addr >= (1u64 << 52) {
+            return Err(Error::PhysicalAddressOutOfRange);
+        }
+        if (phys_addr % 4096) != 0 {
+            return Err(Error::UnalignedPhysicalAddress);
+        }
+        Ok(Pte { raw: phys_addr | (flags & FLAGS_MASK) })
+    }
+
+    /// Construct a 4 KiB page-table entry enforcing the **W^X (Write XOR Execute)** invariant.
+    #[total]
+    #[inline(always)]
+    pub fn new_4k_wx(phys_addr: u64, flags: u64) -> Result<Pte, Error>
+        ensures { (p : Pte) → result ≡ Ok p → PhysAligned4K phys_addr × WxSafeRaw p.raw }
+    {
+        if phys_addr >= (1u64 << 52) {
+            return Err(Error::PhysicalAddressOutOfRange);
+        }
+        if (phys_addr % 4096) != 0 {
+            return Err(Error::UnalignedPhysicalAddress);
+        }
+        let raw = phys_addr | (flags & FLAGS_MASK);
+        if (raw & FLAG_PRESENT) == FLAG_PRESENT && (raw & FLAG_WRITABLE) == FLAG_WRITABLE && (raw >> 63) == 0 {
+            return Err(Error::WriteExecuteViolation);
+        }
+        Ok(Pte { raw })
+    }
+
+    /// Construct a 2 MiB huge-page PDE with `FLAG_HUGE_PAGE` set.
+    #[total]
+    #[inline(always)]
+    pub fn new_2m(phys_addr: u64, flags: u64) -> Result<Pte, Error>
+        ensures { (p : Pte) → result ≡ Ok p → PhysAligned2M phys_addr }
+    {
+        if phys_addr >= (1u64 << 52) {
+            return Err(Error::PhysicalAddressOutOfRange);
+        }
+        if (phys_addr % 2_097_152) != 0 {
+            return Err(Error::UnalignedPhysicalAddress);
+        }
+        Ok(Pte { raw: phys_addr | (flags & FLAGS_MASK) | FLAG_HUGE_PAGE })
+    }
+
+    /// Construct a 1 GiB huge-page PDPTE with `FLAG_HUGE_PAGE` set.
+    #[total]
+    #[inline(always)]
+    pub fn new_1g(phys_addr: u64, flags: u64) -> Result<Pte, Error>
+        ensures { (p : Pte) → result ≡ Ok p → PhysAligned1G phys_addr }
+    {
+        if phys_addr >= (1u64 << 52) {
+            return Err(Error::PhysicalAddressOutOfRange);
+        }
+        if (phys_addr % 1_073_741_824) != 0 {
+            return Err(Error::UnalignedPhysicalAddress);
+        }
+        Ok(Pte { raw: phys_addr | (flags & FLAGS_MASK) | FLAG_HUGE_PAGE })
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn is_present(self) -> bool
+        ensures { result ≡ true ↔ bit_and self.raw 1 ≡ 1 }
+    {
+        (self.raw & FLAG_PRESENT) == FLAG_PRESENT
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn is_writable(self) -> bool
+        ensures { result ≡ true ↔ bit_and self.raw 2 ≡ 2 }
+    {
+        (self.raw & FLAG_WRITABLE) == FLAG_WRITABLE
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn is_user(self) -> bool
+        ensures { result ≡ true ↔ bit_and self.raw 4 ≡ 4 }
+    {
+        (self.raw & FLAG_USER) == FLAG_USER
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn is_huge(self) -> bool
+        ensures { result ≡ true ↔ bit_and self.raw 128 ≡ 128 }
+    {
+        (self.raw & FLAG_HUGE_PAGE) == FLAG_HUGE_PAGE
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn is_no_execute(self) -> bool
+        ensures { result ≡ true ↔ self.raw / 2 ^ 63 ≡ 1 }
+    {
+        (self.raw >> 63) == 1
+    }
+
+    /// Returns true iff this entry upholds the W^X security policy.
+    #[total]
+    #[inline(always)]
+    pub fn is_wx_safe(self) -> bool
+        ensures { result ≡ true → WxSafeRaw self.raw }
+    {
+        !((self.raw & FLAG_PRESENT) == FLAG_PRESENT && (self.raw & FLAG_WRITABLE) == FLAG_WRITABLE && (self.raw >> 63) == 0)
+    }
+
+    /// Extract the 4 KiB-aligned 52-bit physical frame address stored in this PTE.
+    #[total]
+    #[inline(always)]
+    pub fn phys_addr(self) -> u64
+        ensures { PhysAligned4K result }
+    {
+        let low52 = self.raw % (1u64 << 52);
+        low52 - (low52 % 4096)
+    }
+}
+
+/// Translate virtual address `va` through a 4 KiB leaf `pte`, preserving the low 12-bit offset.
+#[total]
+#[inline(always)]
+pub fn translate_4k(pte: Pte, va: u64) -> Option<u64>
+    ensures { (pa : ℕ) → result ≡ Some pa → (pa % 4096 ≡ va % 4096) × (pa < 2 ^ 52) }
+{
+    if !pte.is_present() {
+        return None;
+    }
+    let frame = pte.phys_addr();
+    let off = va % 4096;
+    Some(frame + off)
+}
+
+/// Translate virtual address `va` through a 2 MiB huge-page `pde`, preserving the low 21-bit offset.
+#[total]
+#[inline(always)]
+pub fn translate_2m(pde: Pte, va: u64) -> Option<u64>
+    ensures { (pa : ℕ) → result ≡ Some pa → (pa % 2097152 ≡ va % 2097152) × (pa < 2 ^ 52) }
+{
+    if !pde.is_present() || !pde.is_huge() {
+        return None;
+    }
+    let low52 = pde.raw % (1u64 << 52);
+    let frame = low52 - (low52 % 2_097_152);
+    let off = va % 2_097_152;
+    Some(frame + off)
+}
+
+#[test]
+pub fn test_va_decomposition_and_canonical() {
+    let kern_va: u64 = 0xFFFF_8880_1234_5678;
+    assert!(is_canonical_va(kern_va));
+    assert!(is_canonical_va(0x0000_7FFF_FFFF_F000));
+    assert!(!is_canonical_va(0x0000_8000_0000_0000));
+    let reconstructed = compose_va(
+        p4_index(kern_va), p3_index(kern_va), p2_index(kern_va), p1_index(kern_va), page_offset(kern_va),
+    );
+    assert_eq!(reconstructed, kern_va);
+}
+
+#[test]
+pub fn test_pte_wx_and_translation() {
+    assert_eq!(Pte::new_4k_wx(0x2000_0000, FLAG_PRESENT | FLAG_WRITABLE), Err(Error::WriteExecuteViolation));
+    let rw_pte = Pte::new_4k_wx(0x2000_0000, FLAG_PRESENT | FLAG_WRITABLE | FLAG_NO_EXECUTE).unwrap();
+    assert!(rw_pte.is_wx_safe());
+    assert_eq!(translate_4k(rw_pte, 0xFFFF_8000_0000_0ABC), Some(0x2000_0ABC));
+    let rx_pte = Pte::new_4k_wx(0x3000_0000, FLAG_PRESENT).unwrap();
+    assert!(rx_pte.is_wx_safe());
+    let pde = Pte::new_2m(0x4000_0000, FLAG_PRESENT | FLAG_WRITABLE | FLAG_NO_EXECUTE).unwrap();
+    assert_eq!(translate_2m(pde, 0x1234_5678), Some(0x4014_5678));
+}

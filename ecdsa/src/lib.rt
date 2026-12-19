@@ -208,6 +208,7 @@ fn p384_curve() -> CurveParams {
 
 /// Exact 64-bit add-with-carry: `lo + carry * 2^64 == a + b + cin` (for `cin <= 1`).
 #[total]
+#[inline(always)]
 pub fn limb_add_carry(a: u64, b: u64, cin: u64) -> (u64, u64)
     requires { cin ≤ 1 }
     ensures { result.0 + result.1 * 2 ^ 64 ≡ a + b + cin }
@@ -222,6 +223,7 @@ pub fn limb_add_carry(a: u64, b: u64, cin: u64) -> (u64, u64)
 
 /// Exact 64-bit subtract-with-borrow: `lo + b + bin == a + borrow * 2^64` (for `bin <= 1`).
 #[total]
+#[inline(always)]
 pub fn limb_sub_borrow(a: u64, b: u64, bin: u64) -> (u64, u64)
     requires { bin ≤ 1 }
     ensures { result.0 + b + bin ≡ a + result.1 * 2 ^ 64 }
@@ -239,6 +241,7 @@ pub fn limb_sub_borrow(a: u64, b: u64, bin: u64) -> (u64, u64)
 /// Exact 64x64->128 multiply-accumulate used in CIOS Montgomery multiplication:
 /// `lo + hi * 2^64 == acc + a * b + cin`.
 #[total]
+#[inline(always)]
 pub fn limb_mac(acc: u64, a: u64, b: u64, cin: u64) -> (u64, u64)
     ensures { result.0 + result.1 * 2 ^ 64 ≡ acc + a * b + cin }
 {
@@ -296,54 +299,43 @@ pub fn u384_sub_borrow(a: &U384, b: &U384) -> (U384, u64)
 }
 
 #[total]
+#[inline(always)]
 fn u384_is_zero(a: &U384) -> bool {
-    let mut acc: u64 = 0;
-    for i in 0..6usize {
-        acc |= a.get(i).copied().unwrap_or(0);
-    }
-    acc == 0
+    (a[0] | a[1] | a[2] | a[3] | a[4] | a[5]) == 0
 }
 
 #[total]
+#[inline(always)]
 fn u384_eq(a: &U384, b: &U384) -> bool {
-    let mut diff: u64 = 0;
-    for i in 0..6usize {
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        diff |= ai ^ bi;
-    }
-    diff == 0
+    ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) | (a[4] ^ b[4]) | (a[5] ^ b[5])) == 0
 }
 
 /// Returns `true` if `a >= b`.
 #[total]
+#[inline(always)]
 fn u384_ge(a: &U384, b: &U384) -> bool {
-    for k in 0..6usize {
-        let i = 5usize.saturating_sub(k);
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        if ai > bi {
-            return true;
-        }
-        if ai < bi {
-            return false;
-        }
-    }
-    true
+    if a[5] != b[5] { return a[5] > b[5]; }
+    if a[4] != b[4] { return a[4] > b[4]; }
+    if a[3] != b[3] { return a[3] > b[3]; }
+    if a[2] != b[2] { return a[2] > b[2]; }
+    if a[1] != b[1] { return a[1] > b[1]; }
+    a[0] >= b[0]
 }
 
 /// Returns `true` if `a < b`.
 #[total]
+#[inline(always)]
 fn u384_lt(a: &U384, b: &U384) -> bool {
     !u384_ge(a, b)
 }
 
 /// Extracts bit `bit_idx` (0 = LSB) of `a`.
 #[total]
+#[inline(always)]
 fn u384_bit(a: &U384, bit_idx: usize) -> bool {
     let limb_idx = bit_idx / 64;
     let shift = (bit_idx % 64) as u32;
-    let limb = a.get(limb_idx).copied().unwrap_or(0);
+    let limb = if limb_idx < 6 { a[limb_idx] } else { 0 };
     ((limb >> shift) & 1) != 0
 }
 
@@ -379,6 +371,7 @@ fn u384_from_be_bytes(bytes: &[u8], max_bytes: usize) -> Option<U384> {
 // === Modular arithmetic over ModParams ===
 
 #[total]
+#[inline(always)]
 fn mod_add(a: &U384, b: &U384, mp: &ModParams) -> U384 {
     let (sum, carry) = u384_add_carry(a, b);
     if carry != 0 || u384_ge(&sum, &mp.m) {
@@ -390,6 +383,7 @@ fn mod_add(a: &U384, b: &U384, mp: &ModParams) -> U384 {
 }
 
 #[total]
+#[inline(always)]
 fn mod_sub(a: &U384, b: &U384, mp: &ModParams) -> U384 {
     let (diff, borrow) = u384_sub_borrow(a, b);
     if borrow != 0 {
@@ -400,74 +394,58 @@ fn mod_sub(a: &U384, b: &U384, mp: &ModParams) -> U384 {
     }
 }
 
-/// 6-limb CIOS Montgomery multiplication: returns `a * b * 2^(-384) mod m`.
+/// Fully unrolled register-resident 6-limb CIOS Montgomery multiplication:
+/// returns `a * b * 2^(-384) mod m` with zero bounds checks and zero array shifting.
 #[total]
+#[inline]
 fn mont_mul(a: &U384, b: &U384, mp: &ModParams) -> U384 {
-    let mut t = [0u64; 8];
+    let b0 = b[0] as u128; let b1 = b[1] as u128; let b2 = b[2] as u128;
+    let b3 = b[3] as u128; let b4 = b[4] as u128; let b5 = b[5] as u128;
+    let m0 = mp.m[0] as u128; let m1 = mp.m[1] as u128; let m2 = mp.m[2] as u128;
+    let m3 = mp.m[3] as u128; let m4 = mp.m[4] as u128; let m5 = mp.m[5] as u128;
+    let m0_inv = mp.m0_inv;
+
+    let (mut t0, mut t1, mut t2, mut t3, mut t4, mut t5, mut t6): (u64, u64, u64, u64, u64, u64, u64) =
+        (0, 0, 0, 0, 0, 0, 0);
+
     for i in 0..6usize {
-        let ai = a.get(i).copied().unwrap_or(0) as u128;
-        let mut carry: u128 = 0;
-        for j in 0..6usize {
-            let bj = b.get(j).copied().unwrap_or(0) as u128;
-            let tj = t.get(j).copied().unwrap_or(0) as u128;
-            let prod = ai.wrapping_mul(bj).wrapping_add(tj).wrapping_add(carry);
-            if let Some(s) = t.get_mut(j) {
-                *s = (prod & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-            }
-            carry = prod >> 64;
-        }
-        let t6 = t.get(6).copied().unwrap_or(0) as u128;
-        let sum6 = t6.wrapping_add(carry);
-        if let Some(s) = t.get_mut(6) {
-            *s = (sum6 & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-        }
-        if let Some(s) = t.get_mut(7) {
-            *s = ((sum6 >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-        }
+        let ai = a[i] as u128;
+        let p = ai.wrapping_mul(b0).wrapping_add(t0 as u128);
+        t0 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; let mut c = p >> 64;
+        let p = ai.wrapping_mul(b1).wrapping_add(t1 as u128).wrapping_add(c);
+        t1 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c = p >> 64;
+        let p = ai.wrapping_mul(b2).wrapping_add(t2 as u128).wrapping_add(c);
+        t2 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c = p >> 64;
+        let p = ai.wrapping_mul(b3).wrapping_add(t3 as u128).wrapping_add(c);
+        t3 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c = p >> 64;
+        let p = ai.wrapping_mul(b4).wrapping_add(t4 as u128).wrapping_add(c);
+        t4 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c = p >> 64;
+        let p = ai.wrapping_mul(b5).wrapping_add(t5 as u128).wrapping_add(c);
+        t5 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c = p >> 64;
+        let s6 = (t6 as u128).wrapping_add(c);
+        t6 = (s6 & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        let t7 = ((s6 >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
 
-        let t0 = t.get(0).copied().unwrap_or(0);
-        let u = t0.wrapping_mul(mp.m0_inv) as u128;
-        let mut carry2: u128 = 0;
-        for j in 0..6usize {
-            let mj = mp.m.get(j).copied().unwrap_or(0) as u128;
-            let tj = t.get(j).copied().unwrap_or(0) as u128;
-            let prod = u.wrapping_mul(mj).wrapping_add(tj).wrapping_add(carry2);
-            if let Some(s) = t.get_mut(j) {
-                *s = (prod & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-            }
-            carry2 = prod >> 64;
-        }
-        let t6b = t.get(6).copied().unwrap_or(0) as u128;
-        let sum6b = t6b.wrapping_add(carry2);
-        if let Some(s) = t.get_mut(6) {
-            *s = (sum6b & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-        }
-        let t7b = t.get(7).copied().unwrap_or(0);
-        let hi6b = ((sum6b >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-        if let Some(s) = t.get_mut(7) {
-            *s = t7b.wrapping_add(hi6b);
-        }
-
-        for j in 0..7usize {
-            let nxt = t.get(j + 1).copied().unwrap_or(0);
-            if let Some(s) = t.get_mut(j) {
-                *s = nxt;
-            }
-        }
-        if let Some(s) = t.get_mut(7) {
-            *s = 0;
-        }
+        let u = t0.wrapping_mul(m0_inv) as u128;
+        let p = u.wrapping_mul(m0).wrapping_add(t0 as u128);
+        let mut c2 = p >> 64;
+        let p = u.wrapping_mul(m1).wrapping_add(t1 as u128).wrapping_add(c2);
+        t0 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c2 = p >> 64;
+        let p = u.wrapping_mul(m2).wrapping_add(t2 as u128).wrapping_add(c2);
+        t1 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c2 = p >> 64;
+        let p = u.wrapping_mul(m3).wrapping_add(t3 as u128).wrapping_add(c2);
+        t2 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c2 = p >> 64;
+        let p = u.wrapping_mul(m4).wrapping_add(t4 as u128).wrapping_add(c2);
+        t3 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c2 = p >> 64;
+        let p = u.wrapping_mul(m5).wrapping_add(t5 as u128).wrapping_add(c2);
+        t4 = (p & 0xFFFF_FFFF_FFFF_FFFF) as u64; c2 = p >> 64;
+        let s6b = (t6 as u128).wrapping_add(c2);
+        t5 = (s6b & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+        t6 = t7.wrapping_add(((s6b >> 64) & 0xFFFF_FFFF_FFFF_FFFF) as u64);
     }
 
-    let mut out = u384_zero();
-    for i in 0..6usize {
-        let ti = t.get(i).copied().unwrap_or(0);
-        if let Some(s) = out.get_mut(i) {
-            *s = ti;
-        }
-    }
-    let overflow = t.get(6).copied().unwrap_or(0);
-    if overflow != 0 || u384_ge(&out, &mp.m) {
+    let out: U384 = [t0, t1, t2, t3, t4, t5];
+    if t6 != 0 || u384_ge(&out, &mp.m) {
         let (red, _) = u384_sub_borrow(&out, &mp.m);
         red
     } else {

@@ -1,0 +1,245 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified UEFI GPT (GUID Partition Table) header and partition array parser.
+//!
+//! Composes our formally verified Slicing-by-16 `crc32` seed for full UEFI header CRC-32 and
+//! partition-entry-array CRC-32 verification, plus LBA usability bounds and pairwise partition
+//! non-overlap validation (`0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use core::simd::{u8x4, u8x8};
+use crc32::crc32;
+use std::vec::Vec;
+
+ghost { from Rattle.gpt_part.specs use MinGptHeaderSize };
+ghost { from Rattle.gpt_part.types use GptHeader, GptPartition };
+
+/// Errors produced when parsing a UEFI GPT disk table.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    BufferTooShort,
+    InvalidSignature,
+    InvalidHeaderSize,
+    HeaderCrcMismatch,
+    EntriesCrcMismatch,
+    InvalidLbaRange,
+    InvalidEntryLayout,
+}
+
+/// Parsed UEFI GPT Header (LBA 1).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct GptHeader {
+    pub revision: u32,
+    pub header_size: u32,
+    pub header_crc32: u32,
+    pub my_lba: u64,
+    pub alternate_lba: u64,
+    pub first_usable_lba: u64,
+    pub last_usable_lba: u64,
+    pub disk_guid: [u8; 16],
+    pub partition_entry_lba: u64,
+    pub num_partition_entries: u32,
+    pub size_of_partition_entry: u32,
+    pub partition_entry_array_crc32: u32,
+}
+
+/// A non-empty UEFI GPT Partition Entry.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct GptPartition {
+    pub type_guid: [u8; 16],
+    pub unique_guid: [u8; 16],
+    pub first_lba: u64,
+    pub last_lba: u64,
+    pub attributes: u64,
+}
+
+#[total]
+#[inline(always)]
+fn rd32(bs: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length bs.now }
+{
+    u32::from_le_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+}
+
+#[total]
+#[inline(always)]
+fn rd64(bs: &[u8], off: usize) -> u64
+    requires { off + 8 ≤ length bs.now }
+{
+    u64::from_le_bytes(u8x8::from_slice(bs.split_at(off).1).to_array())
+}
+
+#[total]
+#[inline(always)]
+fn read_guid(bs: &[u8], off: usize) -> [u8; 16]
+    requires { off + 16 ≤ length bs.now }
+{
+    [
+        bs[off], bs[off + 1], bs[off + 2], bs[off + 3],
+        bs[off + 4], bs[off + 5], bs[off + 6], bs[off + 7],
+        bs[off + 8], bs[off + 9], bs[off + 10], bs[off + 11],
+        bs[off + 12], bs[off + 13], bs[off + 14], bs[off + 15],
+    ]
+}
+
+#[total]
+#[inline(always)]
+fn is_zero_guid(g: &[u8; 16]) -> bool {
+    let lo = u64::from_le_bytes(u8x8::from_slice(g.as_slice()).to_array());
+    let hi = u64::from_le_bytes(u8x8::from_slice(g.as_slice().split_at(8).1).to_array());
+    (lo | hi) == 0
+}
+
+/// Parse and CRC-32-verify a UEFI GPT header (LBA 1, >= 92 bytes).
+#[total]
+#[inline]
+pub fn parse_header(lba1: &[u8]) -> Result<GptHeader, Error>
+    ensures {
+        (h : GptHeader) → result ≡ Ok h →
+        (MinGptHeaderSize ≤ h.header_size) × (h.first_usable_lba ≤ h.last_usable_lba)
+    }
+{
+    if lba1.len() < 92 {
+        return Err(Error::BufferTooShort);
+    }
+    if lba1.split_at(8).0 != b"EFI PART".as_slice() {
+        return Err(Error::InvalidSignature);
+    }
+    let header_size = rd32(lba1, 12);
+    let hsz = header_size as usize;
+    if hsz < 92 || hsz > lba1.len() || hsz > 512 {
+        return Err(Error::InvalidHeaderSize);
+    }
+    let expected_crc = rd32(lba1, 16);
+    let mut copy = [0u8; 512];
+    copy.as_mut_slice().split_at_mut(hsz).0.copy_from_slice(lba1.split_at(hsz).0);
+    copy[16] = 0; copy[17] = 0; copy[18] = 0; copy[19] = 0;
+    let actual_crc = crc32(copy.as_slice().split_at(hsz).0);
+    if actual_crc != expected_crc {
+        return Err(Error::HeaderCrcMismatch);
+    }
+    let first_usable_lba = rd64(lba1, 40);
+    let last_usable_lba = rd64(lba1, 48);
+    if first_usable_lba > last_usable_lba {
+        return Err(Error::InvalidLbaRange);
+    }
+    Ok(GptHeader {
+        revision: rd32(lba1, 8),
+        header_size,
+        header_crc32: expected_crc,
+        my_lba: rd64(lba1, 24),
+        alternate_lba: rd64(lba1, 32),
+        first_usable_lba,
+        last_usable_lba,
+        disk_guid: read_guid(lba1, 56),
+        partition_entry_lba: rd64(lba1, 72),
+        num_partition_entries: rd32(lba1, 80),
+        size_of_partition_entry: rd32(lba1, 84),
+        partition_entry_array_crc32: rd32(lba1, 88),
+    })
+}
+
+/// Parse and CRC-32-verify the GPT partition entry array, returning all active (non-zero GUID)
+/// partitions whose LBA spans lie inside `[hdr.first_usable_lba, hdr.last_usable_lba]`.
+#[total]
+#[inline]
+pub fn parse_partitions(hdr: &GptHeader, entries_buf: &[u8]) -> Result<Vec<GptPartition>, Error>
+    ensures { (ps : List GptPartition) → result ≡ Ok ps → length ps ≤ hdr.now.num_partition_entries }
+{
+    let count = hdr.num_partition_entries as usize;
+    let entsz = hdr.size_of_partition_entry as usize;
+    if entsz < 128 || count > 4096 {
+        return Err(Error::InvalidEntryLayout);
+    }
+    let total = match count.checked_mul(entsz) {
+        Some(v) if v <= entries_buf.len() => v,
+        _ => return Err(Error::BufferTooShort),
+    };
+    let actual_crc = crc32(entries_buf.split_at(total).0);
+    if actual_crc != hdr.partition_entry_array_crc32 {
+        return Err(Error::EntriesCrcMismatch);
+    }
+    let mut out: Vec<GptPartition> = Vec::new();
+    for i in 0..count {
+        let off = i * entsz;
+        let type_guid = read_guid(entries_buf, off);
+        if is_zero_guid(&type_guid) {
+            continue;
+        }
+        let unique_guid = read_guid(entries_buf, off + 16);
+        let first_lba = rd64(entries_buf, off + 32);
+        let last_lba = rd64(entries_buf, off + 40);
+        let attributes = rd64(entries_buf, off + 48);
+        if first_lba > last_lba || first_lba < hdr.first_usable_lba || last_lba > hdr.last_usable_lba {
+            return Err(Error::InvalidLbaRange);
+        }
+        out.push(GptPartition { type_guid, unique_guid, first_lba, last_lba, attributes });
+    }
+    if out.len() > count {
+        return Err(Error::InvalidEntryLayout);
+    }
+    Ok(out)
+}
+
+/// Returns true iff no two partitions in `parts` share any overlapping LBA sector.
+#[total]
+#[inline]
+pub fn partitions_non_overlapping(parts: &[GptPartition]) -> bool
+    ensures { result ≡ true ⊎ result ≡ false }
+{
+    let n = parts.len();
+    for i in 0..n {
+        let a = parts[i];
+        if a.first_lba > a.last_lba {
+            return false;
+        }
+        for j in (i + 1)..n {
+            let b = parts[j];
+            if a.first_lba <= b.last_lba && b.first_lba <= a.last_lba {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[test]
+pub fn test_gpt_roundtrip_and_crc_verification() {
+    // Construct a 4-entry partition array (512 bytes) with 2 active partitions
+    let mut entries = vec![0u8; 512];
+    // Partition 0: LBA 2048..4095
+    entries[0] = 0x28; // non-zero EFI System Partition GUID byte
+    entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entries[40..48].copy_from_slice(&4095u64.to_le_bytes());
+    // Partition 1: LBA 4096..8191
+    entries[128] = 0x0F; // Linux filesystem GUID byte
+    entries[160..168].copy_from_slice(&4096u64.to_le_bytes());
+    entries[168..176].copy_from_slice(&8191u64.to_le_bytes());
+    let entries_crc = crc32(&entries);
+
+    // Construct a valid 92-byte GPT header in LBA 1
+    let mut lba1 = [0u8; 512];
+    lba1[0..8].copy_from_slice(b"EFI PART");
+    lba1[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    lba1[12..16].copy_from_slice(&92u32.to_le_bytes());
+    lba1[24..32].copy_from_slice(&1u64.to_le_bytes());
+    lba1[32..40].copy_from_slice(&10000u64.to_le_bytes());
+    lba1[40..48].copy_from_slice(&34u64.to_le_bytes());
+    lba1[48..56].copy_from_slice(&9966u64.to_le_bytes());
+    lba1[72..80].copy_from_slice(&2u64.to_le_bytes());
+    lba1[80..84].copy_from_slice(&4u32.to_le_bytes());
+    lba1[84..88].copy_from_slice(&128u32.to_le_bytes());
+    lba1[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+    let hcrc = crc32(&lba1[0..92]);
+    lba1[16..20].copy_from_slice(&hcrc.to_le_bytes());
+
+    let hdr = parse_header(&lba1).unwrap();
+    let parts = parse_partitions(&hdr, &entries).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(partitions_non_overlapping(&parts));
+    assert_eq!(parts[0].first_lba, 2048);
+    assert_eq!(parts[1].last_lba, 8191);
+}

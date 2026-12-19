@@ -1,0 +1,224 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified PCI / PCIe Enhanced Configuration Access Mechanism (ECAM) address math,
+//! configuration header parsing, 32-bit/64-bit BAR decoding, and cycle-safe PCI capability
+//! linked-list traversal (`0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use core::simd::{u8x2, u8x4};
+use std::vec::Vec;
+
+ghost { from Rattle.pci_config.specs use ValidEcamOffset, MaxPciCaps };
+ghost { from Rattle.pci_config.types use PciHeader, PciCap };
+
+/// Errors returned while parsing PCI/PCIe configuration space.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Error {
+    BufferTooShort,
+    DeviceNotPresent,
+    InvalidCapabilityOffset,
+    CapabilityCycle,
+}
+
+/// Decoded PCI Type 0/1 common 64-byte configuration space header.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct PciHeader {
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub command: u16,
+    pub status: u16,
+    pub revision_id: u8,
+    pub prog_if: u8,
+    pub subclass: u8,
+    pub class_code: u8,
+    pub header_type: u8,
+    pub cap_ptr: u8,
+    pub irq_line: u8,
+}
+
+/// Type of a decoded PCI Base Address Register (BAR).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum BarKind {
+    Io,
+    Memory32,
+    Memory64,
+}
+
+/// Decoded PCI Base Address Register (BAR) descriptor.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct BarInfo {
+    pub kind: BarKind,
+    pub base_addr: u64,
+    pub size: u64,
+    pub prefetchable: bool,
+}
+
+/// A PCI capability header entry (`id`, `offset` in config space, `next` pointer).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct PciCap {
+    pub id: u8,
+    pub offset: u8,
+    pub next: u8,
+}
+
+#[total]
+#[inline(always)]
+fn read_u16_le(bs: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length bs.now }
+{
+    u16::from_le_bytes(u8x2::from_slice(bs.split_at(off).1).to_array())
+}
+
+/// Compute the PCIe ECAM byte offset for `(bus, device, function, reg_offset)`.
+/// Rejects `device >= 32`, `function >= 8`, `reg_offset >= 4096`, or unaligned `reg_offset`.
+#[total]
+#[inline(always)]
+pub fn ecam_offset(bus: u8, device: u8, function: u8, reg_offset: u16) -> Option<usize>
+    ensures { (off : ℕ) → result ≡ Some off → ValidEcamOffset off }
+{
+    if device >= 32 || function >= 8 || reg_offset >= 4096 || (reg_offset % 4) != 0 {
+        return None;
+    }
+    let off = (bus as usize) * 1_048_576
+        + (device as usize) * 32_768
+        + (function as usize) * 4_096
+        + (reg_offset as usize);
+    Some(off)
+}
+
+/// Parse the common 64-byte PCI configuration space header from `cfg`.
+/// Rejects truncated buffers and absent devices (`vendor_id == 0xFFFF`).
+#[total]
+#[inline]
+pub fn parse_header(cfg: &[u8]) -> Result<PciHeader, Error>
+    ensures {
+        (h : PciHeader) → result ≡ Ok h →
+        (64 ≤ length cfg.now) × (h.vendor_id ≢ 0xFFFF)
+    }
+{
+    if cfg.len() < 64 {
+        return Err(Error::BufferTooShort);
+    }
+    let vendor_id = read_u16_le(cfg, 0);
+    if vendor_id == 0xFFFF {
+        return Err(Error::DeviceNotPresent);
+    }
+    Ok(PciHeader {
+        vendor_id,
+        device_id: read_u16_le(cfg, 2),
+        command: read_u16_le(cfg, 4),
+        status: read_u16_le(cfg, 6),
+        revision_id: cfg[8],
+        prog_if: cfg[9],
+        subclass: cfg[10],
+        class_code: cfg[11],
+        header_type: cfg[14] & 0x7F,
+        cap_ptr: cfg[52] & 0xFC,
+        irq_line: cfg[60],
+    })
+}
+
+/// Decode a 32-bit PCI BAR (I/O or 32-bit MMIO) given its programmed value and size probe mask.
+#[total]
+#[inline(always)]
+pub fn decode_bar32(raw: u32, size_mask: u32) -> BarInfo
+    ensures { result.base_addr < 2 ^ 32 }
+{
+    if (raw & 1) != 0 {
+        let base = (raw & !0x3u32) as u64;
+        let masked = size_mask & !0x3u32;
+        let size = if masked == 0 { 0 } else { ((!masked).wrapping_add(1)) as u64 };
+        BarInfo { kind: BarKind::Io, base_addr: base, size, prefetchable: false }
+    } else {
+        let base = (raw & !0xFu32) as u64;
+        let masked = size_mask & !0xFu32;
+        let size = if masked == 0 { 0 } else { ((!masked).wrapping_add(1)) as u64 };
+        let prefetchable = (raw & 0x8) != 0;
+        BarInfo { kind: BarKind::Memory32, base_addr: base, size, prefetchable }
+    }
+}
+
+/// Decode a 64-bit PCI MMIO BAR pair `(raw_lo, raw_hi)` given its 64-bit size probe masks.
+#[total]
+#[inline(always)]
+pub fn decode_bar64(raw_lo: u32, raw_hi: u32, mask_lo: u32, mask_hi: u32) -> BarInfo
+    ensures { result.base_addr % 16 ≡ 0 }
+{
+    let lo_aligned = (raw_lo - (raw_lo % 16)) as u64;
+    let base = (raw_hi as u64) * 4_294_967_296 + lo_aligned;
+    let mask64 = ((mask_hi as u64) << 32) | ((mask_lo & !0xFu32) as u64);
+    let size = if mask64 == 0 { 0 } else { (!mask64).wrapping_add(1) };
+    let prefetchable = (raw_lo & 0x8) != 0;
+    BarInfo { kind: BarKind::Memory64, base_addr: base, size, prefetchable }
+}
+
+/// Walk the PCI capability linked list in the 256-byte standard configuration space (`cfg.len() >= 256`).
+/// Proved cycle-safe and bounded by at most 48 capabilities (all 4-byte aligned offsets in `0x40..0xFE`).
+#[total]
+#[inline]
+pub fn walk_capabilities(cfg: &[u8]) -> Result<Vec<PciCap>, Error>
+    ensures { (caps : List PciCap) → result ≡ Ok caps → length caps ≤ MaxPciCaps }
+{
+    if cfg.len() < 256 {
+        return Err(Error::BufferTooShort);
+    }
+    let status = read_u16_le(cfg, 6);
+    if (status & 0x0010) == 0 {
+        return Ok(Vec::new());
+    }
+    let mut caps: Vec<PciCap> = Vec::with_capacity(8);
+    let mut visited: [u8; 64] = [0; 64]; // 64 dword slots covering 0..256
+    let mut ptr = cfg[52] & 0xFC;
+    for _ in 0..48usize {
+        if ptr == 0 {
+            if caps.len() > 48 { return Err(Error::CapabilityCycle); }
+            return Ok(caps);
+        }
+        if ptr < 0x40 || ptr > 0xFC {
+            return Err(Error::InvalidCapabilityOffset);
+        }
+        let slot = (ptr as usize) >> 2;
+        if visited[slot] != 0 {
+            return Err(Error::CapabilityCycle);
+        }
+        visited[slot] = 1;
+        let off = ptr as usize;
+        let id = cfg[off];
+        let next = cfg[off + 1] & 0xFC;
+        caps.push(PciCap { id, offset: ptr, next });
+        ptr = next;
+    }
+    if ptr != 0 {
+        return Err(Error::CapabilityCycle);
+    }
+    if caps.len() > 48 { return Err(Error::CapabilityCycle); }
+    Ok(caps)
+}
+
+#[test]
+pub fn test_pci_ecam_bars_and_caps() {
+    assert_eq!(ecam_offset(0, 31, 7, 0x10), Some((31 << 15) | (7 << 12) | 0x10));
+    assert_eq!(ecam_offset(0, 32, 0, 0), None);
+    assert_eq!(ecam_offset(0, 0, 0, 3), None);
+
+    let bar = decode_bar64(0xFE00_0004, 0x0000_0001, 0xFFE0_0000, 0xFFFF_FFFF);
+    assert_eq!(bar.base_addr, 0x0000_0001_FE00_0000);
+    assert_eq!(bar.size, 0x20_0000); // 2 MiB MMIO BAR
+
+    let mut cfg = [0u8; 256];
+    cfg[0] = 0x86; cfg[1] = 0x80; // Intel 0x8086
+    cfg[2] = 0x34; cfg[3] = 0x12;
+    cfg[6] = 0x10; // Capabilities List bit
+    cfg[52] = 0x40; // First cap at 0x40
+    cfg[0x40] = 0x05; cfg[0x41] = 0x60; // MSI -> 0x60
+    cfg[0x60] = 0x10; cfg[0x61] = 0x00; // PCIe -> end
+    let hdr = parse_header(&cfg).unwrap();
+    assert_eq!(hdr.vendor_id, 0x8086);
+    let caps = walk_capabilities(&cfg).unwrap();
+    assert_eq!(caps.len(), 2);
+    assert_eq!(caps[0].id, 0x05);
+    assert_eq!(caps[1].id, 0x10);
+}

@@ -49,10 +49,18 @@ pub enum Error {
 #[total]
 #[inline(always)]
 fn get_byte(s: &str, i: usize) -> u8 {
-    match s.as_bytes().get(i) {
-        Some(&b) => b,
-        None => 0,
+    let bs = s.as_bytes();
+    if i < bs.len() { bs[i] } else { 0 }
+}
+
+#[total]
+#[inline(always)]
+fn slice_to_string(input: &str, start: usize, end: usize) -> String {
+    let mut s = String::with_capacity(end.saturating_sub(start));
+    if let Some(sub) = input.get(start..end) {
+        s.push_str(sub);
     }
+    s
 }
 
 #[total]
@@ -73,29 +81,31 @@ fn is_digit_byte(b: u8) -> bool {
     b >= b'0' && b <= b'9'
 }
 
-/// Skip whitespace (spaces, tabs, CR) and `#` comments starting at `pos`.
+/// Skip whitespace (spaces, tabs, CR, LF) and `#` comments starting at `pos`.
 #[total]
+#[inline]
 fn skip_blanks(input: &str, mut pos: usize) -> usize {
-    let limit = input.len().saturating_add(1);
-    for _ in 0..limit {
-        if pos >= input.len() {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    for _ in 0..n {
+        if pos >= n {
             return pos;
         }
-        let b = get_byte(input, pos);
-        if is_ws_byte(b) || b == b'\n' {
-            pos = pos.wrapping_add(1);
+        let b = bs[pos];
+        if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+            pos += 1;
         } else if b == b'#' {
-            let mut p2 = pos.wrapping_add(1);
-            for _ in 0..limit {
-                if p2 >= input.len() {
-                    return input.len();
+            pos += 1;
+            for _ in 0..n {
+                if pos >= n {
+                    return n;
                 }
-                if get_byte(input, p2) == b'\n' {
+                if bs[pos] == b'\n' {
+                    pos += 1;
                     break;
                 }
-                p2 = p2.wrapping_add(1);
+                pos += 1;
             }
-            pos = p2;
         } else {
             return pos;
         }
@@ -103,165 +113,170 @@ fn skip_blanks(input: &str, mut pos: usize) -> usize {
     pos
 }
 
-/// Parse a basic string `"..."` starting at the opening quote.
-/// `pos` is the index of the opening `"` on entry; returns the index just
-/// past the closing quote, or `usize::MAX` on error.
+/// Fast single-pass basic string `"..."` parser: slices directly when unescaped (zero extra allocs).
 #[total]
-fn parse_basic_string(input: &str, mut pos: usize) -> Result<usize, Error> {
-    pos = pos.wrapping_add(1);
-    let mut out = String::new();
-    let limit = input.len().saturating_add(1);
-    for _ in 0..limit {
-        if pos >= input.len() {
-            return Err(Error::UnterminatedString);
-        }
-        let b = get_byte(input, pos);
+#[inline]
+fn parse_basic_string_val(input: &str, pos: usize) -> Result<(usize, String), Error> {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    if pos >= n {
+        return Err(Error::UnterminatedString);
+    }
+    let start = pos + 1;
+
+    let mut esc_at = start;
+    let mut has_esc = false;
+    for i in start..n {
+        let b = bs[i];
         if b == b'"' {
-            return Ok(pos.wrapping_add(1));
+            return Ok((i + 1, slice_to_string(input, start, i)));
         }
         if b == b'\\' {
-            if pos.wrapping_add(1) >= input.len() {
+            esc_at = i;
+            has_esc = true;
+            break;
+        }
+    }
+    if !has_esc {
+        return Err(Error::UnterminatedString);
+    }
+
+    let mut out = Vec::with_capacity((esc_at - start) + 16);
+    if esc_at > start {
+        out.extend_from_slice(bs.split_at(esc_at).0.split_at(start).1);
+    }
+    let mut i = esc_at;
+    for _ in 0..n {
+        if i >= n {
+            return Err(Error::UnterminatedString);
+        }
+        let b = bs[i];
+        if b == b'"' {
+            let s = String::from_utf8(out).unwrap_or_else(|_| String::new());
+            return Ok((i + 1, s));
+        }
+        if b == b'\\' {
+            if i + 1 >= n {
                 return Err(Error::UnterminatedString);
             }
-            let e = get_byte(input, pos.wrapping_add(1));
+            let e = bs[i + 1];
             if e == b'n' {
-                out.push('\n');
-                pos = pos.wrapping_add(2);
+                out.push(b'\n');
+                i += 2;
             } else if e == b't' {
-                out.push('\t');
-                pos = pos.wrapping_add(2);
+                out.push(b'\t');
+                i += 2;
             } else if e == b'r' {
-                out.push('\r');
-                pos = pos.wrapping_add(2);
+                out.push(b'\r');
+                i += 2;
             } else if e == b'\\' {
-                out.push('\\');
-                pos = pos.wrapping_add(2);
+                out.push(b'\\');
+                i += 2;
             } else if e == b'"' {
-                out.push('"');
-                pos = pos.wrapping_add(2);
+                out.push(b'"');
+                i += 2;
             } else if e == b'0' {
-                out.push('\0');
-                pos = pos.wrapping_add(2);
+                out.push(0);
+                i += 2;
             } else {
                 return Err(Error::InvalidEscape);
             }
         } else {
-            out.push(b as char);
-            pos = pos.wrapping_add(1);
+            out.push(b);
+            i += 1;
         }
     }
     Err(Error::UnterminatedString)
 }
 
-/// Parse a literal string `'...'` starting at the opening quote.
+/// Fast single-pass literal string `'...'` parser (direct slice copy).
 #[total]
-fn parse_literal_string(input: &str, mut pos: usize) -> Result<(usize, String), Error> {
-    pos = pos.wrapping_add(1);
-    let mut out = String::new();
-    let limit = input.len().saturating_add(1);
-    for _ in 0..limit {
-        if pos >= input.len() {
-            return Err(Error::UnterminatedString);
+#[inline]
+fn parse_literal_string(input: &str, pos: usize) -> Result<(usize, String), Error> {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    if pos >= n {
+        return Err(Error::UnterminatedString);
+    }
+    let start = pos + 1;
+    for i in start..n {
+        if bs[i] == b'\'' {
+            return Ok((i + 1, slice_to_string(input, start, i)));
         }
-        let b = get_byte(input, pos);
-        if b == b'\'' {
-            return Ok((pos.wrapping_add(1), out));
-        }
-        out.push(b as char);
-        pos = pos.wrapping_add(1);
     }
     Err(Error::UnterminatedString)
 }
 
-/// Parse a bare (unquoted) key. Returns the new position, or `usize::MAX`
-/// if no valid key character was found.
+/// Parse a bare (unquoted) key directly on `&[u8]`.
 #[total]
-fn parse_bare_key(input: &str, mut pos: usize) -> Result<usize, Error> {
-    if pos < input.len() && is_bare_char(get_byte(input, pos)) {
-        pos = pos.wrapping_add(1);
-    } else {
+#[inline]
+fn parse_bare_key(input: &str, pos: usize) -> Result<usize, Error> {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    if pos >= n || !is_bare_char(bs[pos]) {
         return Err(Error::InvalidSyntax);
     }
-    let limit = input.len().saturating_add(1);
-    for _ in 0..limit {
-        if pos >= input.len() {
-            break;
-        }
-        if is_bare_char(get_byte(input, pos)) {
-            pos = pos.wrapping_add(1);
+    let mut end = pos + 1;
+    for i in (pos + 1)..n {
+        if is_bare_char(bs[i]) {
+            end = i + 1;
         } else {
             break;
         }
     }
-    Ok(pos)
+    Ok(end)
 }
 
-/// Parse a key (quoted or bare). Returns the new position, or `usize::MAX`
-/// on syntax error.
+/// Parse a key (quoted or bare) with zero redundant allocations.
 #[total]
+#[inline]
 fn parse_key(input: &str, mut pos: usize) -> Result<(usize, String), Error> {
     pos = skip_blanks(input, pos);
-    if pos >= input.len() {
+    let bs = input.as_bytes();
+    if pos >= bs.len() {
         return Err(Error::InvalidSyntax);
     }
-    let b = get_byte(input, pos);
+    let b = bs[pos];
     if b == b'"' {
-        let end = parse_basic_string(input, pos)?;
-        let raw = match input.as_bytes().get(pos..end) {
-            Some(by) => String::from_utf8(Vec::from(by)).unwrap_or(String::new()),
-            None => return Err(Error::InvalidSyntax),
-        };
-        return Ok((end, raw));
+        return parse_basic_string_val(input, pos);
     } else if b == b'\'' {
         return parse_literal_string(input, pos);
     } else if is_bare_char(b) {
         let end = parse_bare_key(input, pos)?;
-        let raw = match input.as_bytes().get(pos..end) {
-            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
-            None => return Err(Error::InvalidSyntax),
-        };
-        Ok((end, raw))
+        Ok((end, slice_to_string(input, pos, end)))
     } else {
         Err(Error::InvalidSyntax)
     }
 }
 
-/// Parse a signed or unsigned decimal integer starting at `pos`.
+/// Parse a signed or unsigned decimal integer directly from `&[u8]` (ZERO allocations!).
 #[total]
+#[inline]
 fn parse_integer(input: &str, mut pos: usize) -> Result<(usize, i64), Error> {
+    let bs = input.as_bytes();
+    let n = bs.len();
     let mut neg = false;
-    if pos < input.len() && get_byte(input, pos) == b'-' {
-        neg = true;
-        pos = pos.wrapping_add(1);
+    if pos < n {
+        if bs[pos] == b'-' {
+            neg = true;
+            pos += 1;
+        } else if bs[pos] == b'+' {
+            pos += 1;
+        }
     }
     let start = pos;
-    let limit = input.len().saturating_add(1);
-    for _ in 0..limit {
-        if pos >= input.len() {
-            break;
-        }
-        if is_digit_byte(get_byte(input, pos)) {
-            pos = pos.wrapping_add(1);
+    let mut acc: i64 = 0;
+    for i in start..n {
+        let b = bs[i];
+        if b >= b'0' && b <= b'9' {
+            acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as i64);
+            pos = i + 1;
         } else {
             break;
         }
     }
     if pos == start {
         return Err(Error::InvalidNumber);
-    }
-    let raw = match input.as_bytes().get(start..pos) {
-        Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
-        None => return Err(Error::InvalidNumber),
-    };
-    let bytes = raw.as_bytes();
-    let n = bytes.len();
-    let mut acc: i64 = 0;
-    for i in 0..n {
-        let d = match bytes.get(i) {
-            Some(&x) => x.wrapping_sub(b'0') as i64,
-            None => 0,
-        };
-        acc = acc.wrapping_mul(10).wrapping_add(d);
     }
     if neg {
         acc = acc.wrapping_neg();
@@ -273,17 +288,13 @@ fn parse_integer(input: &str, mut pos: usize) -> Result<(usize, i64), Error> {
 /// starting at `pos` (which points at the first value byte).
 #[partial]
 fn parse_value(input: &str, mut pos: usize) -> Result<(usize, TomlValue), Error> {
-    if pos >= input.len() {
+    let bs = input.as_bytes();
+    if pos >= bs.len() {
         return Err(Error::InvalidSyntax);
     }
-    let b = get_byte(input, pos);
+    let b = bs[pos];
     if b == b'"' {
-        let end = parse_basic_string(input, pos)?;
-        let raw = match input.as_bytes().get(pos..end) {
-            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
-            None => return Err(Error::InvalidSyntax),
-        };
-        let s = unquote_basic(raw)?;
+        let (end, s) = parse_basic_string_val(input, pos)?;
         return Ok((end, TomlValue::Str(s)));
     }
     if b == b'\'' {
@@ -412,12 +423,8 @@ fn parse_header(input: &str, mut pos: usize) -> Result<(usize, String, bool), Er
     let b = get_byte(input, pos);
     let mut name = String::new();
     if b == b'"' {
-        let end = parse_basic_string(input, pos)?;
-        let raw = match input.as_bytes().get(pos..end) {
-            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
-            None => return Err(Error::InvalidSyntax),
-        };
-        name = unquote_basic(raw)?;
+        let (end, s) = parse_basic_string_val(input, pos)?;
+        name = s;
         pos = end;
     } else if b == b'\'' {
         let (end, s) = parse_literal_string(input, pos)?;
@@ -425,11 +432,7 @@ fn parse_header(input: &str, mut pos: usize) -> Result<(usize, String, bool), Er
         pos = end;
     } else if is_bare_char(b) {
         let end = parse_bare_key(input, pos)?;
-        let raw = match input.as_bytes().get(pos..end) {
-            Some(b) => String::from_utf8(Vec::from(b)).unwrap_or(String::new()),
-            None => return Err(Error::InvalidSyntax),
-        };
-        name = raw;
+        name = slice_to_string(input, pos, end);
         pos = end;
     } else {
         return Err(Error::InvalidHeader);

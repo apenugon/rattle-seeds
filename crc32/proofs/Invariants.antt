@@ -13,4 +13,7 @@ crc32_fold = record {
   loop-rest = λ now.
       fold_spec now.state now.rest.now ≡ fold_spec now.args.state now.args.rest.now;
   loop-rest-measure = λ now. length now.rest;
+  loop-rest-2 = λ now.
+      fold_spec now.state now.rest.now ≡ fold_spec now.args.state now.args.rest.now;
+  loop-rest-2-measure = λ now. length now.rest;
 }

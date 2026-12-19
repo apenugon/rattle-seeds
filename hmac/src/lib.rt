@@ -98,35 +98,24 @@ pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
 
 /// RFC 2104 HMAC-SHA256.
 #[total]
+#[inline]
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32]
     ensures { HashLen (length result) }
 {
     let mut k_block: [u8; 64] = [0; 64];
     if key.len() > 64 {
         let kh = digest(key);
-        for i in 0..32usize {
-            if let Some(slot) = k_block.get_mut(i) {
-                *slot = kh.get(i).copied().unwrap_or(0);
-            }
-        }
+        k_block.as_mut_slice().split_at_mut(32).0.copy_from_slice(kh.as_slice());
     } else {
-        for i in 0..key.len() {
-            if let Some(slot) = k_block.get_mut(i) {
-                *slot = key.get(i).copied().unwrap_or(0);
-            }
-        }
+        k_block.as_mut_slice().split_at_mut(key.len()).0.copy_from_slice(key);
     }
 
     let mut ipad: [u8; 64] = [0; 64];
     let mut opad: [u8; 64] = [0; 64];
     for i in 0..64usize {
-        let kb = k_block.get(i).copied().unwrap_or(0);
-        if let Some(s) = ipad.get_mut(i) {
-            *s = xor_ipad_byte(kb);
-        }
-        if let Some(s) = opad.get_mut(i) {
-            *s = xor_opad_byte(kb);
-        }
+        let kb = k_block[i];
+        ipad[i] = kb ^ 0x36;
+        opad[i] = kb ^ 0x5c;
     }
 
     let mut inner = Sha256::new();

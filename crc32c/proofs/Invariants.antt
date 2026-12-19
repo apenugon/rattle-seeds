@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.crc32c.crate.given {𝓁} use crc32c_fold-given
+from Rattle.crc32c.specs use crc32c_fold as fold_spec
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub crc32c_fold : crc32c_fold-given
+crc32c_fold = record {
+  loop-rest = λ now.
+      fold_spec now.state now.rest.now ≡ fold_spec now.args.state now.args.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+  loop-rest-2 = λ now.
+      fold_spec now.state now.rest.now ≡ fold_spec now.args.state now.args.rest.now;
+  loop-rest-2-measure = λ now. length now.rest;
+}

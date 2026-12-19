@@ -97,26 +97,16 @@ const OID_SAN: [u8; 3] = [0x55, 0x1d, 0x11];
 const OID_BASIC_CONSTRAINTS: [u8; 3] = [0x55, 0x1d, 0x13];
 
 #[total]
+#[inline(always)]
 fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    for i in 0..a.len() {
-        let ba = a.get(i).copied().unwrap_or(0);
-        let bb = b.get(i).copied().unwrap_or(0);
-        if ba != bb {
-            return false;
-        }
-    }
-    true
+    a == b
 }
 
 #[total]
+#[inline(always)]
 fn copy_slice(src: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    for i in 0..src.len() {
-        out.push(src.get(i).copied().unwrap_or(0));
-    }
+    let mut out = vec![0u8; src.len()];
+    out.as_mut_slice().copy_from_slice(src);
     out
 }
 

@@ -1,0 +1,53 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical Castagnoli CRC-32C specification in AnTT (RFC 3720 / NVMe / ext4 / Btrfs).
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Numbers.Bits use little_endian
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub poly_castagnoli : ℕ
+poly_castagnoli = 0x82F63B78
+
+abbrev pub crc_bit_step : ℕ → ℕ
+crc_bit_step c = cond (eqb (bit_and c 1) 1) (bit_xor (c / 2) poly_castagnoli) (c / 2)
+
+abbrev pub crc_byte_bits : ℕ → ℕ
+crc_byte_bits c =
+  let b1 = crc_bit_step c in
+  let b2 = crc_bit_step b1 in
+  let b3 = crc_bit_step b2 in
+  let b4 = crc_bit_step b3 in
+  let b5 = crc_bit_step b4 in
+  let b6 = crc_bit_step b5 in
+  let b7 = crc_bit_step b6 in
+  crc_bit_step b7
+
+abbrev pub crc_step_byte : ℕ → ℕ → ℕ
+crc_step_byte crc byte = crc_byte_bits (bit_xor crc byte)
+
+abbrev pub crc_init : ℕ
+crc_init = 0xFFFFFFFF
+
+abbrev pub crc_finalize : ℕ → ℕ
+crc_finalize crc = bit_xor crc 0xFFFFFFFF
+
+unfoldable pub crc32c_fold : ℕ → List ℕ → ℕ
+crc32c_fold state [] = state
+crc32c_fold state (b ∷ rest) = crc32c_fold (crc_step_byte state b) rest
+
+abbrev pub crc32c_update_spec : ℕ → List ℕ → ℕ
+crc32c_update_spec running bytes = crc_finalize (crc32c_fold (crc_finalize running) bytes)
+
+abbrev pub crc32c_spec : List ℕ → ℕ
+crc32c_spec bytes = crc_finalize (crc32c_fold crc_init bytes)
+
+abbrev pub crc32c_bytes_le_spec : List ℕ → List ℕ
+crc32c_bytes_le_spec bytes = little_endian 4 (crc32c_spec bytes)
+
+abbrev pub ValidCrc32c : ℕ → Type 0
+ValidCrc32c c = c < 2 ^ 32

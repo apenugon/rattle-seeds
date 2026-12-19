@@ -38,124 +38,120 @@ pub enum Error {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// Parse an unsigned decimal integer from `s`, accumulating with checked
-/// arithmetic. Returns `None` on overflow or empty digit run.
+/// Single-pass zero-bounds-check SemVer `MAJOR.MINOR.PATCH` parser (with optional leading `v`).
 #[total]
-fn parse_u64(s: &[u8]) -> Option<u64> {
-    if s.len() == 0 {
-        return None;
-    }
-    let mut acc: u64 = 0;
-    for i in 0..s.len() {
-        let b = s.get(i).copied().unwrap_or(0);
-        if b < b'0' || b > b'9' {
-            return None;
-        }
-        let d = (b.wrapping_sub(b'0')) as u64;
-        acc = acc.checked_mul(10)?.checked_add(d)?;
-    }
-    Some(acc)
-}
-
-/// Check that `s` is a valid numeric component: one or more ASCII digits
-/// with no leading zeros unless the component is exactly `"0"`.
-#[total]
-fn is_valid_numeric(s: &[u8]) -> bool {
-    if s.len() == 0 {
-        return false;
-    }
-    for i in 0..s.len() {
-        let b = s.get(i).copied().unwrap_or(0);
-        if b < b'0' || b > b'9' {
-            return false;
-        }
-    }
-    // No leading zeros unless single "0".
-    if s.len() > 1 && s.get(0).copied().unwrap_or(b'1') == b'0' {
-        return false;
-    }
-    true
-}
-
-/// Parse a `MAJOR.MINOR.PATCH` version from a byte slice.
-///
-/// Accepts optional leading `=` or `^` (stripped by the caller for
-/// requirements; `parse_version` itself accepts an optional leading `v`).
-#[total]
+#[inline]
 fn parse_version_inner(s: &[u8]) -> Result<Version, Error>
     ensures { length s.now ≡ 0 → result ≡ Err Error.Empty }
     ensures { elim result [ | Err _ ↦ ⊤ | Ok _ ↦ 5 ≤ length s.now ] }
 {
-    if s.len() == 0 {
+    let n = s.len();
+    if n == 0 {
         return Err(Error::Empty);
     }
-    if s.len() < 5 {
+    if n < 5 {
         return Err(Error::InvalidFormat);
     }
-    // Skip optional leading 'v'.
-    let start = if s.get(0).copied().unwrap_or(0) == b'v' { 1 } else { 0 };
-    let body = match s.get(start..) {
-        Some(b) => b,
-        None => return Err(Error::Empty),
-    };
+    let mut i: usize = if s[0] == b'v' { 1 } else { 0 };
+    if i >= n {
+        return Err(Error::InvalidFormat);
+    }
 
-    // Find the two dot separators.
-    let mut dot1: Option<usize> = None;
-    let mut dot2: Option<usize> = None;
-    for i in 0..body.len() {
-        if body.get(i).copied().unwrap_or(0) == b'.' {
-            if dot1.is_none() {
-                dot1 = Some(i);
-            } else if dot2.is_none() {
-                dot2 = Some(i);
-            } else {
-                return Err(Error::InvalidFormat);
-            }
+    // Parse major
+    let m0 = s[i];
+    if m0 < b'0' || m0 > b'9' {
+        return Err(Error::InvalidFormat);
+    }
+    let mut major: u64 = (m0 - b'0') as u64;
+    i += 1;
+    let mut dot1_found = false;
+    for _ in 0..n {
+        if i >= n {
+            return Err(Error::InvalidFormat);
         }
+        let b = s[i];
+        if b == b'.' {
+            dot1_found = true;
+            i += 1;
+            break;
+        }
+        if m0 == b'0' || b < b'0' || b > b'9' {
+            return Err(Error::InvalidFormat);
+        }
+        let d = (b - b'0') as u64;
+        major = match major.checked_mul(10) {
+            Some(v) => match v.checked_add(d) {
+                Some(v2) => v2,
+                None => return Err(Error::Overflow),
+            },
+            None => return Err(Error::Overflow),
+        };
+        i += 1;
     }
-
-    let (d1, d2) = match (dot1, dot2) {
-        (Some(a), Some(b)) if a < b => (a, b),
-        _ => return Err(Error::InvalidFormat),
-    };
-
-    let major_s = match body.get(0..d1) {
-        Some(sl) => sl,
-        None => return Err(Error::InvalidFormat),
-    };
-    let d1_next = match d1.checked_add(1) {
-        Some(v) => v,
-        None => return Err(Error::InvalidFormat),
-    };
-    let minor_s = match body.get(d1_next..d2) {
-        Some(sl) => sl,
-        None => return Err(Error::InvalidFormat),
-    };
-    let d2_next = match d2.checked_add(1) {
-        Some(v) => v,
-        None => return Err(Error::InvalidFormat),
-    };
-    let patch_s = match body.get(d2_next..) {
-        Some(sl) => sl,
-        None => return Err(Error::InvalidFormat),
-    };
-
-    if !is_valid_numeric(major_s) || !is_valid_numeric(minor_s) || !is_valid_numeric(patch_s) {
+    if !dot1_found || i >= n {
         return Err(Error::InvalidFormat);
     }
 
-    let major = match parse_u64(major_s) {
-        Some(v) => v,
-        None => return Err(Error::Overflow),
-    };
-    let minor = match parse_u64(minor_s) {
-        Some(v) => v,
-        None => return Err(Error::Overflow),
-    };
-    let patch = match parse_u64(patch_s) {
-        Some(v) => v,
-        None => return Err(Error::Overflow),
-    };
+    // Parse minor
+    let n0 = s[i];
+    if n0 < b'0' || n0 > b'9' {
+        return Err(Error::InvalidFormat);
+    }
+    let mut minor: u64 = (n0 - b'0') as u64;
+    i += 1;
+    let mut dot2_found = false;
+    for _ in 0..n {
+        if i >= n {
+            return Err(Error::InvalidFormat);
+        }
+        let b = s[i];
+        if b == b'.' {
+            dot2_found = true;
+            i += 1;
+            break;
+        }
+        if n0 == b'0' || b < b'0' || b > b'9' {
+            return Err(Error::InvalidFormat);
+        }
+        let d = (b - b'0') as u64;
+        minor = match minor.checked_mul(10) {
+            Some(v) => match v.checked_add(d) {
+                Some(v2) => v2,
+                None => return Err(Error::Overflow),
+            },
+            None => return Err(Error::Overflow),
+        };
+        i += 1;
+    }
+    if !dot2_found || i >= n {
+        return Err(Error::InvalidFormat);
+    }
+
+    // Parse patch
+    let p0 = s[i];
+    if p0 < b'0' || p0 > b'9' {
+        return Err(Error::InvalidFormat);
+    }
+    let mut patch: u64 = (p0 - b'0') as u64;
+    i += 1;
+    for _ in 0..n {
+        if i >= n {
+            break;
+        }
+        let b = s[i];
+        if p0 == b'0' || b < b'0' || b > b'9' {
+            return Err(Error::InvalidFormat);
+        }
+        let d = (b - b'0') as u64;
+        patch = match patch.checked_mul(10) {
+            Some(v) => match v.checked_add(d) {
+                Some(v2) => v2,
+                None => return Err(Error::Overflow),
+            },
+            None => return Err(Error::Overflow),
+        };
+        i += 1;
+    }
 
     Ok(Version { major, minor, patch })
 }

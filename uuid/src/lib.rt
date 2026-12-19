@@ -228,13 +228,22 @@ impl Uuid {
             × (get_elem? result 23 ≡ some 45)
         }
     {
-        let h = self.format_simple();
+        let lut = u8x16::from_array(*b"0123456789abcdef");
+        let v = u8x16::from_array(self.bytes);
+        let mask0f = u8x16::splat(0x0f);
+        let hi_n = (u32x4::from_le_bytes(v) >> u32x4::splat(4)).to_le_bytes() & mask0f;
+        let lo_n = v & mask0f;
+        let hi = lut.swizzle_dyn(hi_n);
+        let lo = lut.swizzle_dyn(lo_n);
+        let (a, b) = hi.interleave(lo);
+        let aa = a.to_array();
+        let bb = b.to_array();
         [
-            h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], b'-',
-            h[8], h[9], h[10], h[11], b'-',
-            h[12], h[13], h[14], h[15], b'-',
-            h[16], h[17], h[18], h[19], b'-',
-            h[20], h[21], h[22], h[23], h[24], h[25], h[26], h[27], h[28], h[29], h[30], h[31],
+            aa[0], aa[1], aa[2], aa[3], aa[4], aa[5], aa[6], aa[7], b'-',
+            aa[8], aa[9], aa[10], aa[11], b'-',
+            aa[12], aa[13], aa[14], aa[15], b'-',
+            bb[0], bb[1], bb[2], bb[3], b'-',
+            bb[4], bb[5], bb[6], bb[7], bb[8], bb[9], bb[10], bb[11], bb[12], bb[13], bb[14], bb[15],
         ]
     }
 

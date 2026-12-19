@@ -98,10 +98,38 @@ fn encode_to_slice_impl(src: &[u8], dst: &mut [u8], upper: bool) -> Result<usize
     let v_zero = u8x32::splat(b'0');
     let v_alpha = u8x32::splat(if upper { b'A' - 10 } else { b'a' - 10 });
 
-    // 32 raw bytes -> 64 hex bytes per AVX2 iteration via u32x8 VPSRLD + u8x32 interleave
-    let chunks = n / 32;
+    // 64 raw bytes -> 128 hex bytes per 2x-unrolled AVX2 iteration via u32x8 VPSRLD + u8x32 interleave
+    let chunks64 = n / 64;
+    for c in 0..chunks64 {
+        let i = c * 64;
+        let base = src.split_at(i).1;
+        let (s0, s1) = base.split_at(32);
+        let v0 = u8x32::from_slice(s0);
+        let v1 = u8x32::from_slice(s1);
+
+        let hi0_n = (u32x8::from_le_bytes(v0) >> shift4).to_le_bytes() & mask0f;
+        let lo0_n = v0 & mask0f;
+        let hi1_n = (u32x8::from_le_bytes(v1) >> shift4).to_le_bytes() & mask0f;
+        let lo1_n = v1 & mask0f;
+
+        let hi0 = hi0_n + hi0_n.simd_ge(v10).select(v_alpha, v_zero);
+        let lo0 = lo0_n + lo0_n.simd_ge(v10).select(v_alpha, v_zero);
+        let hi1 = hi1_n + hi1_n.simd_ge(v10).select(v_alpha, v_zero);
+        let lo1 = lo1_n + lo1_n.simd_ge(v10).select(v_alpha, v_zero);
+
+        let (out0, out1) = hi0.interleave(lo0);
+        let (out2, out3) = hi1.interleave(lo1);
+        let d_off = i * 2;
+        *chunk_at_mut(dst, d_off) = out0.to_array();
+        *chunk_at_mut(dst, d_off + 32) = out1.to_array();
+        *chunk_at_mut(dst, d_off + 64) = out2.to_array();
+        *chunk_at_mut(dst, d_off + 96) = out3.to_array();
+    }
+
+    let base32 = chunks64 * 64;
+    let chunks = (n - base32) / 32;
     for c in 0..chunks {
-        let i = c * 32;
+        let i = base32 + c * 32;
         let v = u8x32::from_slice(src.split_at(i).1);
         let hi_n = (u32x8::from_le_bytes(v) >> shift4).to_le_bytes() & mask0f;
         let lo_n = v & mask0f;
@@ -114,7 +142,7 @@ fn encode_to_slice_impl(src: &[u8], dst: &mut [u8], upper: bool) -> Result<usize
     }
 
     // Scalar tail (< 32 bytes)
-    let tail = chunks * 32;
+    let tail = base32 + chunks * 32;
     for i in tail..n {
         let b = src[i];
         let d_off = i * 2;

@@ -1,0 +1,20 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub IsPow2 : ℕ → Type 0
+IsPow2 a = (0 < a) × (bit_and a (a - 1) ≡ 0)
+
+abbrev pub IsAligned : ℕ → ℕ → Type 0
+IsAligned addr align = (0 < align) × (addr % align ≡ 0)
+
+abbrev pub AlignedDown : ℕ → ℕ → ℕ → Type 0
+AlignedDown addr align res = (res ≤ addr) × (res % align ≡ 0) × (addr < res + align)
+
+abbrev pub AlignedUp : ℕ → ℕ → ℕ → Type 0
+AlignedUp addr align res = (addr ≤ res) × (res % align ≡ 0) × (res < addr + align)
+
+abbrev pub ValidRange : ℕ → ℕ → Type 0
+ValidRange start len = start + len < 2 ^ 64

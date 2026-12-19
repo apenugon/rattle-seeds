@@ -1,0 +1,17 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub MaxOrder : ℕ
+MaxOrder = 20
+
+abbrev pub ValidOrder : ℕ → Type 0
+ValidOrder o = o ≤ MaxOrder
+
+abbrev pub ValidBlock : ℕ → ℕ → ℕ → Type 0
+ValidBlock total pfn order = (pfn % 2 ^ order ≡ 0) × (pfn + 2 ^ order ≤ total)
+
+abbrev pub buddy_spec : ℕ → ℕ → ℕ
+buddy_spec pfn order = bit_xor pfn (2 ^ order)

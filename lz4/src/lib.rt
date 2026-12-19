@@ -10,6 +10,8 @@
 
 #![targets("x86_64-linux")]
 
+use core::simd::{u8x4, u8x8};
+
 ghost { from Rattle.lz4.specs use Lz4MaxCompressed };
 
 const HASH_BITS: u32 = 12;
@@ -23,10 +25,7 @@ const MFLIMIT: usize = 12;
 fn read_le_u32(s: &[u8], off: usize) -> u32
     requires { off + 4 ≤ length s.now }
 {
-    (s[off] as u32)
-        | ((s[off + 1] as u32) << 8)
-        | ((s[off + 2] as u32) << 16)
-        | ((s[off + 3] as u32) << 24)
+    u32::from_le_bytes(u8x4::from_slice(s.split_at(off).1).to_array())
 }
 
 #[total]
@@ -34,14 +33,7 @@ fn read_le_u32(s: &[u8], off: usize) -> u32
 fn read_le_u64(s: &[u8], off: usize) -> u64
     requires { off + 8 ≤ length s.now }
 {
-    (s[off] as u64)
-        | ((s[off + 1] as u64) << 8)
-        | ((s[off + 2] as u64) << 16)
-        | ((s[off + 3] as u64) << 24)
-        | ((s[off + 4] as u64) << 32)
-        | ((s[off + 5] as u64) << 40)
-        | ((s[off + 6] as u64) << 48)
-        | ((s[off + 7] as u64) << 56)
+    u64::from_le_bytes(u8x8::from_slice(s.split_at(off).1).to_array())
 }
 
 #[total]
@@ -194,9 +186,9 @@ pub fn compress_block_into(src: &[u8], dst: &mut [u8]) -> Option<usize>
             if op + lit_len > dlen || anchor + lit_len > slen {
                 return None;
             }
-            for i in 0..lit_len {
-                dst[op + i] = src[anchor + i];
-            }
+            dst.split_at_mut(op).1.split_at_mut(lit_len).0.copy_from_slice(
+                src.split_at(anchor).1.split_at(lit_len).0,
+            );
             op += lit_len;
 
             // Emit 16-bit little-endian offset

@@ -10,6 +10,7 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
+use core::simd::u8x32;
 use std::string::String;
 use std::vec::Vec;
 
@@ -140,7 +141,15 @@ fn parse_octal(field: &[u8]) -> Result<u64, Error> {
 }
 
 #[total]
+#[inline]
 fn is_zero_block(block: &[u8]) -> bool {
+    if block.len() == 512 {
+        let mut acc = u8x32::splat(0);
+        for k in 0..16usize {
+            acc = acc | u8x32::from_slice(block.split_at(k * 32).1);
+        }
+        return acc == u8x32::splat(0);
+    }
     for &b in block {
         if b != 0 {
             return false;
@@ -150,7 +159,18 @@ fn is_zero_block(block: &[u8]) -> bool {
 }
 
 #[total]
+#[inline]
 fn header_checksum(hdr: &[u8]) -> u64 {
+    if hdr.len() >= 512 {
+        let mut sum: u64 = 256; // 8 * b' ' (32) for bytes 148..156
+        for i in 0..148usize {
+            sum = sum.wrapping_add(hdr[i] as u64);
+        }
+        for i in 156..512usize {
+            sum = sum.wrapping_add(hdr[i] as u64);
+        }
+        return sum;
+    }
     let mut sum: u64 = 0;
     for i in 0..512usize {
         let b: u64 = if i >= 148 && i < 156 {

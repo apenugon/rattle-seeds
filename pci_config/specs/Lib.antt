@@ -1,0 +1,11 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub ValidEcamOffset : ℕ → Type 0
+ValidEcamOffset off = (off < 256 * 1024 * 1024) × (off % 4 ≡ 0)
+
+abbrev pub MaxPciCaps : ℕ
+MaxPciCaps = 48

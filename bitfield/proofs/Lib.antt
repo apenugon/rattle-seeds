@@ -1,0 +1,57 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bitfield.crate.needs {𝓁} use
+    field_mask-returns-goal, flags_remove-returns-goal, get_bits-returns-goal,
+    mask_bits-overflow_sub-result-goal, mask_bits-returns-goal, toggle_bit-returns-goal
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from native.Bits use
+    bit_and-bit_not-add, bit_and-two-pow-sub-one, bit_and_assoc, bit_and_comm, bit_and_self,
+    bit_not, bit_not_of_lt, mul-two-pow-lt-two-pow, two-pow-lt-two-pow, two-pow-pos
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub mask_bits-overflow_sub-result : mask_bits-overflow_sub-result-goal
+mask_bits-overflow_sub-result known =
+    let lt = two-pow-lt-two-pow known.args.width 64 omega in
+    let pos = two-pow-pos known.args.width in
+    grind (default_tactic, lt, pos)
+
+pub mask_bits-returns : mask_bits-returns-goal
+mask_bits-returns known =
+    let lt = two-pow-lt-two-pow known.args.width 64 in
+    grind (default_tactic, lt)
+
+pub field_mask-returns : field_mask-returns-goal
+field_mask-returns known =
+    let bound : (2 ^ known.args.width - 1) * 2 ^ known.args.lsb < 2 ^ 64 =
+        mul-two-pow-lt-two-pow known.args.width known.args.lsb 64 (2 ^ known.args.width - 1)
+            (let p = two-pow-pos known.args.width in omega) omega in
+    grind (default_tactic, bound)
+
+pub get_bits-returns : get_bits-returns-goal
+get_bits-returns known =
+    let h = bit_and-two-pow-sub-one known.args.width (known.args.reg / 2 ^ known.args.lsb) in
+    grind (default_tactic, h)
+
+pub toggle_bit-returns : toggle_bit-returns-goal
+toggle_bit-returns known =
+    let lt = two-pow-lt-two-pow known.args.bit 64 omega in
+    grind (default_tactic, lt)
+
+pub flags_remove-returns : flags_remove-returns-goal
+flags_remove-returns known =
+    let f = known.args.flags in
+    let m = known.args.mask in
+    let hnot : 2 ^ 64 - 1 - m ≡ bit_not 64 m = sym (bit_not_of_lt 64 m known.ranges.mask) in
+    let hsum : bit_and m (bit_not 64 m) + bit_and m m % 2 ^ 64 ≡ m % 2 ^ 64 =
+        bit_and-bit_not-add 64 m m in
+    let hcancel : bit_and (bit_not 64 m) m ≡ 0 =
+        bit_and_comm (bit_not 64 m) m ∙ grind (default_tactic, hsum, bit_and_self m) in
+    let step : bit_and (bit_and f (2 ^ 64 - 1 - m)) m ≡ 0 =
+        bit_and_assoc f (2 ^ 64 - 1 - m) m
+        ∙ ap (bit_and f) (ap (λ x. bit_and x m) hnot ∙ hcancel)
+        ∙ grind default_tactic in
+    step

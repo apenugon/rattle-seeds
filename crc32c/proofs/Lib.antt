@@ -1,0 +1,499 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete zero-axiom proof that Slicing-by-16 CRC-32 (`step1`, `step16`, `crc32c_fold`)
+-- using lookup tables `T0`..`T15` with a balanced XOR reduction tree is mathematically
+-- identical to RFC 3720 bit-by-bit Castagnoli CRC-32C (`crc32c_fold` in `specs/Lib.antt`)
+-- for all inputs of arbitrary length.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.crc32c.crate.contracts {𝓁} use
+    T0-value, T1-value, T2-value, T3-value, T4-value, T5-value, T6-value, T7-value,
+    T8-value, T9-value, T10-value, T11-value, T12-value, T13-value, T14-value, T15-value
+from Rattle.crc32c.crate.needs {𝓁} use
+    crc32c_fold-loop-rest-2-preserved-goal, crc32c_fold-loop-rest-preserved-goal,
+    crc32c_fold-returns-goal, step1-returns-goal, step16-returns-goal
+from Rattle.crc32c.specs use
+    crc32c_fold as fold_spec, crc_bit_step, crc_byte_bits, crc_step_byte, poly_castagnoli
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-zero,
+    bit_xor_assoc, bit_xor_comm, bit_xor_left_comm, bit_xor_self,
+    mul-two-pow-bit_xor, zero-bit_xor
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------------------
+-- 1. Iterated 8-bit CRC shift operator: `crc_bytes k c = crc_byte_bits^k(c)`
+-- ---------------------------------------------------------------------------
+
+crc_bytes : ℕ → ℕ → ℕ
+crc_bytes zero c = c
+crc_bytes (suc k) c = crc_bytes k (crc_byte_bits c)
+
+-- ---------------------------------------------------------------------------
+-- 2. GF(2) linearity of `crc_bit_step`, `crc_byte_bits`, and `crc_bytes`
+-- ---------------------------------------------------------------------------
+
+xor_four : (a b c d : ℕ) → bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
+xor_four a b c d =
+    bit_xor_assoc a b (bit_xor c d)
+    ∙ ap (bit_xor a) (bit_xor_left_comm b c d)
+    ∙ sym (bit_xor_assoc a c (bit_xor b d))
+
+xor_cancel_p : (a b p : ℕ) → bit_xor (bit_xor a p) (bit_xor b p) ≡ bit_xor a b
+xor_cancel_p a b p =
+    xor_four a p b p
+    ∙ ap (bit_xor (bit_xor a b)) (bit_xor_self p)
+    ∙ bit_xor-zero (bit_xor a b)
+
+bit_step_cases : (a b : ℕ) (pa pb : ℕ) → a % 2 ≡ pa → b % 2 ≡ pb → pa < 2 → pb < 2
+    → crc_bit_step (bit_xor a b) ≡ bit_xor (crc_bit_step a) (crc_bit_step b)
+bit_step_cases a b zero zero ha hb _ _ =
+    let hab : bit_xor a b % 2 ≡ 0 =
+        bit_xor-mod-two-pow 1 a b ∙ rw (ha, hb) refl in
+    let hdiv : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let lhs : crc_bit_step (bit_xor a b) ≡ bit_xor (a / 2) (b / 2) =
+        rw (bit_and-two-pow-sub-one 1 (bit_xor a b), hab, hdiv) refl in
+    let ra : crc_bit_step a ≡ a / 2 =
+        rw (bit_and-two-pow-sub-one 1 a, ha) refl in
+    let rb : crc_bit_step b ≡ b / 2 =
+        rw (bit_and-two-pow-sub-one 1 b, hb) refl in
+    lhs ∙ sym (rw (ra, rb) refl)
+bit_step_cases a b (suc zero) zero ha hb _ _ =
+    let hab : bit_xor a b % 2 ≡ 1 =
+        bit_xor-mod-two-pow 1 a b ∙ rw (ha, hb) refl in
+    let hdiv : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let lhs : crc_bit_step (bit_xor a b) ≡ bit_xor (bit_xor (a / 2) (b / 2)) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 (bit_xor a b), hab, hdiv) refl in
+    let ra : crc_bit_step a ≡ bit_xor (a / 2) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 a, ha) refl in
+    let rb : crc_bit_step b ≡ b / 2 =
+        rw (bit_and-two-pow-sub-one 1 b, hb) refl in
+    lhs
+    ∙ bit_xor_assoc (a / 2) (b / 2) poly_castagnoli
+    ∙ ap (bit_xor (a / 2)) (bit_xor_comm (b / 2) poly_castagnoli)
+    ∙ sym (bit_xor_assoc (a / 2) poly_castagnoli (b / 2))
+    ∙ sym (rw (ra, rb) refl)
+bit_step_cases a b zero (suc zero) ha hb _ _ =
+    let hab : bit_xor a b % 2 ≡ 1 =
+        bit_xor-mod-two-pow 1 a b ∙ rw (ha, hb) refl in
+    let hdiv : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let lhs : crc_bit_step (bit_xor a b) ≡ bit_xor (bit_xor (a / 2) (b / 2)) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 (bit_xor a b), hab, hdiv) refl in
+    let ra : crc_bit_step a ≡ a / 2 =
+        rw (bit_and-two-pow-sub-one 1 a, ha) refl in
+    let rb : crc_bit_step b ≡ bit_xor (b / 2) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 b, hb) refl in
+    lhs
+    ∙ bit_xor_assoc (a / 2) (b / 2) poly_castagnoli
+    ∙ sym (rw (ra, rb) refl)
+bit_step_cases a b (suc zero) (suc zero) ha hb _ _ =
+    let hab : bit_xor a b % 2 ≡ 0 =
+        bit_xor-mod-two-pow 1 a b ∙ rw (ha, hb) refl in
+    let hdiv : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let lhs : crc_bit_step (bit_xor a b) ≡ bit_xor (a / 2) (b / 2) =
+        rw (bit_and-two-pow-sub-one 1 (bit_xor a b), hab, hdiv) refl in
+    let ra : crc_bit_step a ≡ bit_xor (a / 2) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 a, ha) refl in
+    let rb : crc_bit_step b ≡ bit_xor (b / 2) poly_castagnoli =
+        rw (bit_and-two-pow-sub-one 1 b, hb) refl in
+    lhs
+    ∙ sym (xor_cancel_p (a / 2) (b / 2) poly_castagnoli)
+    ∙ sym (rw (ra, rb) refl)
+bit_step_cases _ _ (suc (suc _)) _ _ _ p _ = absurd omega
+bit_step_cases _ _ _ (suc (suc _)) _ _ _ q = absurd omega
+
+crc_bit_step_linear : (a b : ℕ)
+    → crc_bit_step (bit_xor a b) ≡ bit_xor (crc_bit_step a) (crc_bit_step b)
+crc_bit_step_linear a b = bit_step_cases a b (a % 2) (b % 2) refl refl omega omega
+
+crc_byte_bits_linear : (a b : ℕ)
+    → crc_byte_bits (bit_xor a b) ≡ bit_xor (crc_byte_bits a) (crc_byte_bits b)
+crc_byte_bits_linear a b =
+    let s1 = crc_bit_step_linear a b in
+    let s2 = ap crc_bit_step s1 ∙ crc_bit_step_linear _ _ in
+    let s3 = ap crc_bit_step s2 ∙ crc_bit_step_linear _ _ in
+    let s4 = ap crc_bit_step s3 ∙ crc_bit_step_linear _ _ in
+    let s5 = ap crc_bit_step s4 ∙ crc_bit_step_linear _ _ in
+    let s6 = ap crc_bit_step s5 ∙ crc_bit_step_linear _ _ in
+    let s7 = ap crc_bit_step s6 ∙ crc_bit_step_linear _ _ in
+    ap crc_bit_step s7 ∙ crc_bit_step_linear _ _
+
+crc_bytes_linear : (k a b : ℕ)
+    → crc_bytes k (bit_xor a b) ≡ bit_xor (crc_bytes k a) (crc_bytes k b)
+unfolding crc_bytes
+crc_bytes_linear zero a b = refl
+crc_bytes_linear (suc k) a b =
+    ap (crc_bytes k) (crc_byte_bits_linear a b)
+    ∙ crc_bytes_linear k (crc_byte_bits a) (crc_byte_bits b)
+
+-- ---------------------------------------------------------------------------
+-- 3. Shifting an aligned multiple of 256 through `crc_byte_bits`
+-- ---------------------------------------------------------------------------
+
+crc_bit_step_even : (x : ℕ) → crc_bit_step (x * 2) ≡ x
+crc_bit_step_even x =
+    let hm : (x * 2) % 2 ≡ 0 = omega in
+    let hd : (x * 2) / 2 ≡ x = omega in
+    rw (bit_and-two-pow-sub-one 1 (x * 2), hm, hd) refl
+
+crc_byte_bits_shift : (x : ℕ) → crc_byte_bits (x * 256) ≡ x
+crc_byte_bits_shift x =
+    let e0 : x * 256 ≡ (((((((x * 2) * 2) * 2) * 2) * 2) * 2) * 2) * 2 = omega in
+    let s1 : crc_bit_step (x * 256) ≡ ((((((x * 2) * 2) * 2) * 2) * 2) * 2) * 2 =
+        ap crc_bit_step e0 ∙ crc_bit_step_even _ in
+    let s2 = ap crc_bit_step s1 ∙ crc_bit_step_even _ in
+    let s3 = ap crc_bit_step s2 ∙ crc_bit_step_even _ in
+    let s4 = ap crc_bit_step s3 ∙ crc_bit_step_even _ in
+    let s5 = ap crc_bit_step s4 ∙ crc_bit_step_even _ in
+    let s6 = ap crc_bit_step s5 ∙ crc_bit_step_even _ in
+    let s7 = ap crc_bit_step s6 ∙ crc_bit_step_even _ in
+    ap crc_bit_step s7 ∙ crc_bit_step_even x
+
+crc_bytes_shift : (k x : ℕ) → crc_bytes (suc k) (x * 256) ≡ crc_bytes k x
+unfolding crc_bytes
+crc_bytes_shift k x = ap (crc_bytes k) (crc_byte_bits_shift x)
+
+split_byte : (x : ℕ) → x ≡ bit_xor (x / 256 * 256) (x % 256)
+split_byte x =
+    let eq : x ≡ x / 256 * 256 + x % 256 = omega in
+    eq ∙ sym (mul-two-pow-bit_xor 8 (x / 256) (x % 256) omega)
+
+crc_step_byte_table : (s b : ℕ)
+    → crc_step_byte s b ≡ bit_xor (s / 256) (crc_bytes 1 (bit_xor (s % 256) b))
+unfolding crc_bytes
+crc_step_byte_table s b =
+    ap (λ x. crc_byte_bits (bit_xor x b)) (split_byte s)
+    ∙ ap crc_byte_bits (bit_xor_assoc (s / 256 * 256) (s % 256) b)
+    ∙ crc_byte_bits_linear (s / 256 * 256) (bit_xor (s % 256) b)
+    ∙ ap (λ y. bit_xor y (crc_byte_bits (bit_xor (s % 256) b))) (crc_byte_bits_shift (s / 256))
+
+crc_bytes_split : (k x : ℕ)
+    → crc_bytes (suc k) x ≡ bit_xor (crc_bytes k (x / 256)) (crc_bytes (suc k) (x % 256))
+crc_bytes_split k x =
+    ap (crc_bytes (suc k)) (split_byte x)
+    ∙ crc_bytes_linear (suc k) (x / 256 * 256) (x % 256)
+    ∙ ap (λ y. bit_xor y (crc_bytes (suc k) (x % 256))) (crc_bytes_shift k (x / 256))
+
+crc_bytes_zero : (k : ℕ) → crc_bytes k 0 ≡ 0
+unfolding crc_bytes
+crc_bytes_zero zero = refl
+crc_bytes_zero (suc k) = crc_bytes_zero k
+
+-- General 4-byte fold lemma: `crc_bytes k (fold_spec s [x0, x1, x2, x3])`
+-- splits into `crc_bytes (k+4) s ^ ((crc_bytes (k+4) x0 ^ crc_bytes (k+3) x1) ^ (crc_bytes (k+2) x2 ^ crc_bytes (k+1) x3))`
+crc_fold4_tree : (k s x0 x1 x2 x3 : ℕ)
+    → crc_bytes k (fold_spec s [ x0, x1, x2, x3 ])
+      ≡ bit_xor (crc_bytes (suc (suc (suc (suc k)))) s)
+          (bit_xor (bit_xor (crc_bytes (suc (suc (suc (suc k)))) x0) (crc_bytes (suc (suc (suc k))) x1))
+                   (bit_xor (crc_bytes (suc (suc k)) x2) (crc_bytes (suc k) x3)))
+unfolding fold_spec crc_bytes
+crc_fold4_tree k s x0 x1 x2 x3 =
+    let s3 : crc_bytes k (crc_step_byte (fold_spec s [ x0, x1, x2 ]) x3)
+        ≡ bit_xor (crc_bytes (suc k) (fold_spec s [ x0, x1, x2 ])) (crc_bytes (suc k) x3) =
+        crc_bytes_linear (suc k) _ x3 in
+    let s2 : crc_bytes (suc k) (crc_step_byte (fold_spec s [ x0, x1 ]) x2)
+        ≡ bit_xor (crc_bytes (suc (suc k)) (fold_spec s [ x0, x1 ])) (crc_bytes (suc (suc k)) x2) =
+        crc_bytes_linear (suc (suc k)) _ x2 in
+    let s1 : crc_bytes (suc (suc k)) (crc_step_byte (crc_step_byte s x0) x1)
+        ≡ bit_xor (crc_bytes (suc (suc (suc k))) (crc_step_byte s x0)) (crc_bytes (suc (suc (suc k))) x1) =
+        crc_bytes_linear (suc (suc (suc k))) _ x1 in
+    let s0 : crc_bytes (suc (suc (suc k))) (crc_step_byte s x0)
+        ≡ bit_xor (crc_bytes (suc (suc (suc (suc k)))) s) (crc_bytes (suc (suc (suc (suc k)))) x0) =
+        crc_bytes_linear (suc (suc (suc (suc k)))) s x0 in
+    let flat = s3
+        ∙ ap (λ t. bit_xor t (crc_bytes (suc k) x3))
+            (s2 ∙ ap (λ u. bit_xor u (crc_bytes (suc (suc k)) x2))
+                (s1 ∙ ap (λ v. bit_xor v (crc_bytes (suc (suc (suc k))) x1)) s0)) in
+    let A = crc_bytes (suc (suc (suc (suc k)))) s in
+    let B = crc_bytes (suc (suc (suc (suc k)))) x0 in
+    let C = crc_bytes (suc (suc (suc k))) x1 in
+    let D = crc_bytes (suc (suc k)) x2 in
+    let E = crc_bytes (suc k) x3 in
+    let re : bit_xor (bit_xor (bit_xor (bit_xor A B) C) D) E
+        ≡ bit_xor A (bit_xor (bit_xor B C) (bit_xor D E)) =
+        bit_xor_assoc (bit_xor (bit_xor A B) C) D E
+        ∙ bit_xor_assoc (bit_xor A B) C (bit_xor D E)
+        ∙ bit_xor_assoc A B (bit_xor C (bit_xor D E))
+        ∙ ap (bit_xor A) (sym (bit_xor_assoc B C (bit_xor D E))) in
+    flat ∙ re
+
+-- Split `crc_bytes 16 s` into `(crc_bytes 16 s0 ^ crc_bytes 15 s1) ^ (crc_bytes 14 s2 ^ crc_bytes 13 s3)`
+split_state16 : (s : ℕ) → s < 2 ^ 32
+    → crc_bytes 16 s
+      ≡ bit_xor
+          (bit_xor (crc_bytes 16 (s % 256)) (crc_bytes 15 (s / 256 % 256)))
+          (bit_xor (crc_bytes 14 (s / 65536 % 256)) (crc_bytes 13 (s / 16777216)))
+split_state16 s s_lt =
+    let s_hi3 : s / 256 / 256 / 256 / 256 ≡ 0 = omega in
+    let d1 : s / 256 / 256 ≡ s / 65536 = omega in
+    let d2 : s / 256 / 256 / 256 ≡ s / 16777216 = omega in
+    let d3 : s / 16777216 % 256 ≡ s / 16777216 = omega in
+    let p0 = crc_bytes_split 15 s in
+    let p1 = crc_bytes_split 14 (s / 256) in
+    let p2 = crc_bytes_split 13 (s / 256 / 256) in
+    let p3 = crc_bytes_split 12 (s / 256 / 256 / 256) in
+    let z12 : crc_bytes 12 (s / 256 / 256 / 256 / 256) ≡ 0 = rw s_hi3 (crc_bytes_zero 12) in
+    let s3_only : crc_bytes 13 (s / 256 / 256 / 256) ≡ crc_bytes 13 (s / 16777216) =
+        p3 ∙ rw (z12, zero-bit_xor _, d2, d3) refl in
+    let s23 : crc_bytes 14 (s / 256 / 256)
+        ≡ bit_xor (crc_bytes 13 (s / 16777216)) (crc_bytes 14 (s / 65536 % 256)) =
+        p2 ∙ rw (s3_only, d1) refl in
+    let s123 : crc_bytes 15 (s / 256)
+        ≡ bit_xor (bit_xor (crc_bytes 13 (s / 16777216)) (crc_bytes 14 (s / 65536 % 256)))
+            (crc_bytes 15 (s / 256 % 256)) =
+        p1 ∙ rw s23 refl in
+    let all4 = p0 ∙ rw s123 refl in
+    let w16 = crc_bytes 16 (s % 256) in
+    let w15 = crc_bytes 15 (s / 256 % 256) in
+    let w14 = crc_bytes 14 (s / 65536 % 256) in
+    let w13 = crc_bytes 13 (s / 16777216) in
+    all4
+    ∙ bit_xor_comm _ w16
+    ∙ ap (bit_xor w16) (bit_xor_comm _ w15)
+    ∙ sym (bit_xor_assoc w16 w15 _)
+    ∙ ap (bit_xor (bit_xor w16 w15)) (bit_xor_comm w13 w14)
+
+-- Complete 16-byte Slicing-by-16 algebraic identity matching `step16`'s exact balanced tree!
+crc_fold16_tree : (s b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 : ℕ) → s < 2 ^ 32
+    → fold_spec s [ b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 ]
+      ≡ bit_xor
+          (bit_xor (bit_xor (crc_bytes 16 (bit_xor (s % 256) b0)) (crc_bytes 15 (bit_xor (s / 256 % 256) b1)))
+                   (bit_xor (crc_bytes 14 (bit_xor (s / 65536 % 256) b2)) (crc_bytes 13 (bit_xor (s / 16777216) b3))))
+          (bit_xor
+            (bit_xor
+              (bit_xor (bit_xor (crc_bytes 12 b4) (crc_bytes 11 b5)) (bit_xor (crc_bytes 10 b6) (crc_bytes 9 b7)))
+              (bit_xor (bit_xor (crc_bytes 8 b8) (crc_bytes 7 b9)) (bit_xor (crc_bytes 6 b10) (crc_bytes 5 b11))))
+            (bit_xor (bit_xor (crc_bytes 4 b12) (crc_bytes 3 b13)) (bit_xor (crc_bytes 2 b14) (crc_bytes 1 b15))))
+unfolding fold_spec crc_bytes
+crc_fold16_tree s b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 s_lt =
+    let g3 = crc_fold4_tree 0 (fold_spec s [ b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11 ]) b12 b13 b14 b15 in
+    let g2 = crc_fold4_tree 4 (fold_spec s [ b0, b1, b2, b3, b4, b5, b6, b7 ]) b8 b9 b10 b11 in
+    let g1 = crc_fold4_tree 8 (fold_spec s [ b0, b1, b2, b3 ]) b4 b5 b6 b7 in
+    let g0 = crc_fold4_tree 12 s b0 b1 b2 b3 in
+    let q0 = bit_xor (bit_xor (crc_bytes 16 b0) (crc_bytes 15 b1)) (bit_xor (crc_bytes 14 b2) (crc_bytes 13 b3)) in
+    let q1 = bit_xor (bit_xor (crc_bytes 12 b4) (crc_bytes 11 b5)) (bit_xor (crc_bytes 10 b6) (crc_bytes 9 b7)) in
+    let q2 = bit_xor (bit_xor (crc_bytes 8 b8) (crc_bytes 7 b9)) (bit_xor (crc_bytes 6 b10) (crc_bytes 5 b11)) in
+    let q3 = bit_xor (bit_xor (crc_bytes 4 b12) (crc_bytes 3 b13)) (bit_xor (crc_bytes 2 b14) (crc_bytes 1 b15)) in
+    let chained : fold_spec s [ b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 ]
+        ≡ bit_xor (bit_xor (bit_xor (bit_xor (crc_bytes 16 s) q0) q1) q2) q3 =
+        g3
+        ∙ ap (λ t. bit_xor t q3)
+            (g2 ∙ ap (λ u. bit_xor u q2)
+                (g1 ∙ ap (λ v. bit_xor v q1) g0)) in
+    let lo_comb : bit_xor (crc_bytes 16 s) q0
+        ≡ bit_xor (bit_xor (crc_bytes 16 (bit_xor (s % 256) b0)) (crc_bytes 15 (bit_xor (s / 256 % 256) b1)))
+                  (bit_xor (crc_bytes 14 (bit_xor (s / 65536 % 256) b2)) (crc_bytes 13 (bit_xor (s / 16777216) b3))) =
+        let s16 = crc_bytes 16 (s % 256) in
+        let s15 = crc_bytes 15 (s / 256 % 256) in
+        let s14 = crc_bytes 14 (s / 65536 % 256) in
+        let s13 = crc_bytes 13 (s / 16777216) in
+        let c16 = crc_bytes 16 b0 in
+        let c15 = crc_bytes 15 b1 in
+        let c14 = crc_bytes 14 b2 in
+        let c13 = crc_bytes 13 b3 in
+        ap (λ x. bit_xor x q0) (split_state16 s s_lt)
+        ∙ xor_four (bit_xor s16 s15) (bit_xor s14 s13) (bit_xor c16 c15) (bit_xor c14 c13)
+        ∙ ap (λ x. bit_xor x (bit_xor (bit_xor s14 s13) (bit_xor c14 c13))) (xor_four s16 s15 c16 c15)
+        ∙ ap (bit_xor (bit_xor (bit_xor s16 c16) (bit_xor s15 c15))) (xor_four s14 s13 c14 c13)
+        ∙ rw (sym (crc_bytes_linear 16 (s % 256) b0),
+              sym (crc_bytes_linear 15 (s / 256 % 256) b1),
+              sym (crc_bytes_linear 14 (s / 65536 % 256) b2),
+              sym (crc_bytes_linear 13 (s / 16777216) b3)) refl in
+    let L = bit_xor (crc_bytes 16 s) q0 in
+    let re_outer : bit_xor (bit_xor (bit_xor L q1) q2) q3
+        ≡ bit_xor L (bit_xor (bit_xor q1 q2) q3) =
+        bit_xor_assoc (bit_xor L q1) q2 q3
+        ∙ bit_xor_assoc L q1 (bit_xor q2 q3)
+        ∙ ap (bit_xor L) (sym (bit_xor_assoc q1 q2 q3)) in
+    chained ∙ re_outer ∙ ap (λ x. bit_xor x (bit_xor (bit_xor q1 q2) q3)) lo_comb
+
+-- ---------------------------------------------------------------------------
+-- 4. Reflected table soundness: verify all 16 x 256 = 4,096 entries by `refl`
+-- ---------------------------------------------------------------------------
+
+check_table : (ℕ → ℕ) → List ℕ → ℕ → Bool
+check_table _ [] _ = true
+check_table f (x ∷ xs) i = eqb x (f i) && check_table f xs (suc i)
+
+and_left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and_left true _ _ = refl
+and_left false _ h = absurd (false≢true h)
+
+and_right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and_right true true _ = refl
+and_right true false h = absurd (false≢true h)
+and_right false _ h = absurd (false≢true h)
+
+some_inj : {A : Type 0} (a b : A) → Some a ≡ Some b → a ≡ b
+some_inj a _ h = ap (λ o. elim o [ Some x ↦ x | None ↦ a ]) h
+
+none_ne_some : {A : Type 0} {x : A} → None ≡ Some x → ⊥
+none_ne_some h = subst (λ o. elim o [ None ↦ Unit | Some _ ↦ ⊥ ]) h tt
+
+check_table_sound : (f : ℕ → ℕ) (xs : List ℕ) (base k v : ℕ)
+    → check_table f xs base ≡ true
+    → get_elem? xs k ≡ Some v
+    → v ≡ f (base + k)
+unfolding check_table
+check_table_sound _ [] _ _ _ _ got = absurd (none_ne_some got)
+check_table_sound f (x ∷ xs) base zero v ok got =
+    let hx : eqb x (f base) ≡ true = and_left _ _ ok in
+    let hv : x ≡ v = some_inj x v got in
+    sym hv ∙ (eqb-eq-true_iff x (f base)).0 hx ∙ ap f omega
+check_table_sound f (x ∷ xs) base (suc k) v ok got =
+    let hrest : check_table f xs (suc base) ≡ true = and_right _ _ ok in
+    check_table_sound f xs (suc base) k v hrest got ∙ ap f omega
+
+table_lookup : (f : ℕ → ℕ) (xs : List ℕ) (k v : ℕ)
+    → check_table f xs 0 ≡ true
+    → get_elem? xs k ≡ Some v
+    → v ≡ f k
+table_lookup f xs k v ok got = check_table_sound f xs 0 k v ok got ∙ ap f omega
+
+t0_ok  : check_table (crc_bytes 1)  T0-value  0 ≡ true
+unfolding check_table crc_bytes
+t0_ok  = refl
+
+t1_ok  : check_table (crc_bytes 2)  T1-value  0 ≡ true
+unfolding check_table crc_bytes
+t1_ok  = refl
+
+t2_ok  : check_table (crc_bytes 3)  T2-value  0 ≡ true
+unfolding check_table crc_bytes
+t2_ok  = refl
+
+t3_ok  : check_table (crc_bytes 4)  T3-value  0 ≡ true
+unfolding check_table crc_bytes
+t3_ok  = refl
+
+t4_ok  : check_table (crc_bytes 5)  T4-value  0 ≡ true
+unfolding check_table crc_bytes
+t4_ok  = refl
+
+t5_ok  : check_table (crc_bytes 6)  T5-value  0 ≡ true
+unfolding check_table crc_bytes
+t5_ok  = refl
+
+t6_ok  : check_table (crc_bytes 7)  T6-value  0 ≡ true
+unfolding check_table crc_bytes
+t6_ok  = refl
+
+t7_ok  : check_table (crc_bytes 8)  T7-value  0 ≡ true
+unfolding check_table crc_bytes
+t7_ok  = refl
+
+t8_ok  : check_table (crc_bytes 9)  T8-value  0 ≡ true
+unfolding check_table crc_bytes
+t8_ok  = refl
+
+t9_ok  : check_table (crc_bytes 10) T9-value  0 ≡ true
+unfolding check_table crc_bytes
+t9_ok  = refl
+
+t10_ok : check_table (crc_bytes 11) T10-value 0 ≡ true
+unfolding check_table crc_bytes
+t10_ok = refl
+
+t11_ok : check_table (crc_bytes 12) T11-value 0 ≡ true
+unfolding check_table crc_bytes
+t11_ok = refl
+
+t12_ok : check_table (crc_bytes 13) T12-value 0 ≡ true
+unfolding check_table crc_bytes
+t12_ok = refl
+
+t13_ok : check_table (crc_bytes 14) T13-value 0 ≡ true
+unfolding check_table crc_bytes
+t13_ok = refl
+
+t14_ok : check_table (crc_bytes 15) T14-value 0 ≡ true
+unfolding check_table crc_bytes
+t14_ok = refl
+
+t15_ok : check_table (crc_bytes 16) T15-value 0 ≡ true
+unfolding check_table crc_bytes
+t15_ok = refl
+
+-- ---------------------------------------------------------------------------
+-- 5. Exported proof obligations for `step1`, `step16`, and `crc32c_fold`
+-- ---------------------------------------------------------------------------
+
+pub step1-returns : step1-returns-goal
+step1-returns known =
+    let s = known.args.state in
+    let b = known.args.byte in
+    let idx = known.idx.result in
+    let val = known.element-value.value in
+    let h_idx : idx ≡ bit_xor (s % 256) b =
+        known.idx.is ∙ ap (λ x. bit_xor x b) (bit_and-two-pow-sub-one 8 s) in
+    let h_val : val ≡ crc_bytes 1 idx =
+        table_lookup (crc_bytes 1) T0-value idx val t0_ok known.element-value.is in
+    ap (bit_xor (s / 256)) (h_val ∙ ap (crc_bytes 1) h_idx)
+    ∙ sym (crc_step_byte_table s b)
+
+pub step16-returns : step16-returns-goal
+step16-returns known =
+    let s = known.args.state in
+    let b0 = known.args.b0 in
+    let b1 = known.args.b1 in
+    let b2 = known.args.b2 in
+    let b3 = known.args.b3 in
+    let b4 = known.args.b4 in
+    let b5 = known.args.b5 in
+    let b6 = known.args.b6 in
+    let b7 = known.args.b7 in
+    let b8 = known.args.b8 in
+    let b9 = known.args.b9 in
+    let b10 = known.args.b10 in
+    let b11 = known.args.b11 in
+    let b12 = known.args.b12 in
+    let b13 = known.args.b13 in
+    let b14 = known.args.b14 in
+    let b15 = known.args.b15 in
+    let hi0 : known.i0.result ≡ bit_xor (s % 256) b0 =
+        known.i0.is ∙ ap (λ x. bit_xor x b0) (bit_and-two-pow-sub-one 8 s) in
+    let hi1 : known.i1.result ≡ bit_xor (s / 256 % 256) b1 =
+        known.i1.is ∙ ap (λ x. bit_xor x b1) (bit_and-two-pow-sub-one 8 (s / 256)) in
+    let hi2 : known.i2.result ≡ bit_xor (s / 65536 % 256) b2 =
+        known.i2.is ∙ ap (λ x. bit_xor x b2) (bit_and-two-pow-sub-one 8 (s / 65536)) in
+    let hi3 : known.i3.result ≡ bit_xor (s / 16777216) b3 =
+        known.i3.is ∙ ap (λ x. bit_xor x b3) omega in
+    -- Order of table accesses in `step16`: T11..T0 (element-value..element-value-12), then T15..T12 (13..16)
+    let hv11 = table_lookup (crc_bytes 12) T11-value b4 known.element-value.value t11_ok known.element-value.is in
+    let hv10 = table_lookup (crc_bytes 11) T10-value b5 known.element-value-2.value t10_ok known.element-value-2.is in
+    let hv9  = table_lookup (crc_bytes 10) T9-value  b6 known.element-value-3.value t9_ok known.element-value-3.is in
+    let hv8  = table_lookup (crc_bytes 9)  T8-value  b7 known.element-value-4.value t8_ok known.element-value-4.is in
+    let hv7  = table_lookup (crc_bytes 8)  T7-value  b8 known.element-value-5.value t7_ok known.element-value-5.is in
+    let hv6  = table_lookup (crc_bytes 7)  T6-value  b9 known.element-value-6.value t6_ok known.element-value-6.is in
+    let hv5  = table_lookup (crc_bytes 6)  T5-value  b10 known.element-value-7.value t5_ok known.element-value-7.is in
+    let hv4  = table_lookup (crc_bytes 5)  T4-value  b11 known.element-value-8.value t4_ok known.element-value-8.is in
+    let hv3  = table_lookup (crc_bytes 4)  T3-value  b12 known.element-value-9.value t3_ok known.element-value-9.is in
+    let hv2  = table_lookup (crc_bytes 3)  T2-value  b13 known.element-value-10.value t2_ok known.element-value-10.is in
+    let hv1  = table_lookup (crc_bytes 2)  T1-value  b14 known.element-value-11.value t1_ok known.element-value-11.is in
+    let hv0  = table_lookup (crc_bytes 1)  T0-value  b15 known.element-value-12.value t0_ok known.element-value-12.is in
+    let hv15 = table_lookup (crc_bytes 16) T15-value known.i0.result known.element-value-13.value t15_ok known.element-value-13.is ∙ ap (crc_bytes 16) hi0 in
+    let hv14 = table_lookup (crc_bytes 15) T14-value known.i1.result known.element-value-14.value t14_ok known.element-value-14.is ∙ ap (crc_bytes 15) hi1 in
+    let hv13 = table_lookup (crc_bytes 14) T13-value known.i2.result known.element-value-15.value t13_ok known.element-value-15.is ∙ ap (crc_bytes 14) hi2 in
+    let hv12 = table_lookup (crc_bytes 13) T12-value known.i3.result known.element-value-16.value t12_ok known.element-value-16.is ∙ ap (crc_bytes 13) hi3 in
+    rw (known.lo.is, known.hi.is, hv15, hv14, hv13, hv12, hv11, hv10, hv9, hv8, hv7, hv6, hv5, hv4, hv3, hv2, hv1, hv0)
+        (sym (crc_fold16_tree s b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 known.ranges.state))
+
+pub crc32c_fold-loop-rest-preserved : crc32c_fold-loop-rest-preserved-goal
+unfolding fold_spec
+crc32c_fold-loop-rest-preserved known = grind default_tactic
+
+pub crc32c_fold-loop-rest-2-preserved : crc32c_fold-loop-rest-2-preserved-goal
+unfolding fold_spec
+crc32c_fold-loop-rest-2-preserved known = grind default_tactic
+
+pub crc32c_fold-returns : crc32c_fold-returns-goal
+unfolding fold_spec
+crc32c_fold-returns known = grind default_tactic

@@ -12,8 +12,11 @@
 
 ghost { from Rattle.x25519.specs use KeyBytes, clamp_byte0_spec, clamp_byte31_spec, or_fold, is_all_zero_spec };
 
-/// Field element in `GF(2^255 - 19)` represented in 16 signed 64-bit limbs (radix `2^16`).
-type Fe = [i64; 16];
+/// Field element in `GF(2^255 - 19)` represented in 5 unsigned 64-bit limbs (radix `2^51`,
+/// identical representation to `curve25519-dalek` / BoringSSL).
+type Fe = [u64; 5];
+
+const M51: u64 = 0x0007_FFFF_FFFF_FFFF;
 
 /// RFC 7748 Curve25519 basepoint (`u = 9`).
 pub const BASEPOINT: [u8; 32] = [
@@ -22,194 +25,250 @@ pub const BASEPOINT: [u8; 32] = [
 ];
 
 #[total]
+#[inline(always)]
+fn read_le_u64(n: &[u8; 32], off: usize) -> u64
+    requires { off + 8 ≤ 32 }
+{
+    (n[off] as u64)
+        | ((n[off + 1] as u64) << 8)
+        | ((n[off + 2] as u64) << 16)
+        | ((n[off + 3] as u64) << 24)
+        | ((n[off + 4] as u64) << 32)
+        | ((n[off + 5] as u64) << 40)
+        | ((n[off + 6] as u64) << 48)
+        | ((n[off + 7] as u64) << 56)
+}
+
+#[total]
+#[inline(always)]
 fn fe_zero() -> Fe {
-    [0; 16]
+    [0, 0, 0, 0, 0]
 }
 
 #[total]
+#[inline(always)]
 fn fe_one() -> Fe {
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [1, 0, 0, 0, 0]
 }
 
 #[total]
-fn fe_121665() -> Fe {
-    [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+#[inline(always)]
+fn fe_reduce(mut h0: u128, mut h1: u128, mut h2: u128, mut h3: u128, mut h4: u128) -> Fe {
+    let mut c: u128;
+    c = h0 >> 51; h0 &= M51 as u128; h1 = h1.wrapping_add(c);
+    c = h1 >> 51; h1 &= M51 as u128; h2 = h2.wrapping_add(c);
+    c = h2 >> 51; h2 &= M51 as u128; h3 = h3.wrapping_add(c);
+    c = h3 >> 51; h3 &= M51 as u128; h4 = h4.wrapping_add(c);
+    c = h4 >> 51; h4 &= M51 as u128; h0 = h0.wrapping_add(c.wrapping_mul(19));
+    c = h0 >> 51; h0 &= M51 as u128; h1 = h1.wrapping_add(c);
+    [h0 as u64, h1 as u64, h2 as u64, h3 as u64, h4 as u64]
 }
 
 #[total]
-fn car25519(o: &mut Fe) {
-    for i in 0..16usize {
-        let oi = o.get(i).copied().unwrap_or(0).wrapping_add(65536);
-        let c = oi >> 16;
-        let next_idx = if i == 15 { 0 } else { i + 1 };
-        let mul: i64 = if i == 15 { 38 } else { 1 };
-        let cur_next = o.get(next_idx).copied().unwrap_or(0);
-        let delta = c.wrapping_sub(1).wrapping_mul(mul);
-        if let Some(slot) = o.get_mut(next_idx) {
-            *slot = cur_next.wrapping_add(delta);
-        }
-        let cur_i = o.get(i).copied().unwrap_or(0);
-        if let Some(slot) = o.get_mut(i) {
-            *slot = cur_i.wrapping_add(65536).wrapping_sub(c.wrapping_mul(65536));
-        }
-    }
+#[inline(always)]
+fn cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
+    let mask = 0u64.wrapping_sub(swap);
+    let t0 = mask & (a[0] ^ b[0]); a[0] ^= t0; b[0] ^= t0;
+    let t1 = mask & (a[1] ^ b[1]); a[1] ^= t1; b[1] ^= t1;
+    let t2 = mask & (a[2] ^ b[2]); a[2] ^= t2; b[2] ^= t2;
+    let t3 = mask & (a[3] ^ b[3]); a[3] ^= t3; b[3] ^= t3;
+    let t4 = mask & (a[4] ^ b[4]); a[4] ^= t4; b[4] ^= t4;
 }
 
 #[total]
-fn sel25519(p: &mut Fe, q: &mut Fe, b: i64) {
-    let c = !(b.wrapping_sub(1));
-    for i in 0..16usize {
-        let pi = p.get(i).copied().unwrap_or(0);
-        let qi = q.get(i).copied().unwrap_or(0);
-        let t = c & (pi ^ qi);
-        if let Some(s) = p.get_mut(i) {
-            *s = pi ^ t;
-        }
-        if let Some(s) = q.get_mut(i) {
-            *s = qi ^ t;
-        }
-    }
-}
-
-#[total]
+#[inline(always)]
 fn unpack25519(n: &[u8; 32]) -> Fe {
-    let mut o = fe_zero();
-    for i in 0..16usize {
-        let lo = n.get(i * 2).copied().unwrap_or(0) as i64;
-        let hi = n.get(i * 2 + 1).copied().unwrap_or(0) as i64;
-        if let Some(s) = o.get_mut(i) {
-            *s = lo.wrapping_add(hi.wrapping_mul(256));
-        }
-    }
-    if let Some(s) = o.get_mut(15) {
-        *s &= 0x7fff;
-    }
-    o
+    let l0 = read_le_u64(n, 0);
+    let l1 = read_le_u64(n, 8);
+    let l2 = read_le_u64(n, 16);
+    let l3 = read_le_u64(n, 24);
+    let f0 = l0 & M51;
+    let f1 = ((l0 >> 51) | (l1 << 13)) & M51;
+    let f2 = ((l1 >> 38) | (l2 << 26)) & M51;
+    let f3 = ((l2 >> 25) | (l3 << 39)) & M51;
+    let f4 = (l3 >> 12) & M51;
+    [f0, f1, f2, f3, f4]
 }
 
 #[total]
+#[inline(always)]
 fn pack25519(n: &Fe) -> [u8; 32] {
-    let mut t = *n;
-    car25519(&mut t);
-    car25519(&mut t);
-    car25519(&mut t);
-    let mut m = fe_zero();
-    for _ in 0..2usize {
-        let t0 = t.get(0).copied().unwrap_or(0);
-        if let Some(s) = m.get_mut(0) {
-            *s = t0.wrapping_sub(0xffed);
-        }
-        for i in 1..15usize {
-            let ti = t.get(i).copied().unwrap_or(0);
-            let prev_m = m.get(i - 1).copied().unwrap_or(0);
-            let borrow = (prev_m >> 16) & 1;
-            if let Some(s) = m.get_mut(i) {
-                *s = ti.wrapping_sub(0xffff).wrapping_sub(borrow);
-            }
-            if let Some(s) = m.get_mut(i - 1) {
-                *s = prev_m & 0xffff;
-            }
-        }
-        let t15 = t.get(15).copied().unwrap_or(0);
-        let m14 = m.get(14).copied().unwrap_or(0);
-        let b15 = (m14 >> 16) & 1;
-        if let Some(s) = m.get_mut(15) {
-            *s = t15.wrapping_sub(0x7fff).wrapping_sub(b15);
-        }
-        let m15 = m.get(15).copied().unwrap_or(0);
-        let underflow = (m15 >> 16) & 1;
-        if let Some(s) = m.get_mut(14) {
-            *s = m14 & 0xffff;
-        }
-        sel25519(&mut t, &mut m, 1i64.wrapping_sub(underflow));
-    }
-    let mut out: [u8; 32] = [0; 32];
-    for i in 0..16usize {
-        let ti = t.get(i).copied().unwrap_or(0);
-        if let Some(s) = out.get_mut(i * 2) {
-            *s = (ti & 0xff) as u8;
-        }
-        if let Some(s) = out.get_mut(i * 2 + 1) {
-            *s = ((ti >> 8) & 0xff) as u8;
-        }
-    }
-    out
+    let r = fe_reduce(n[0] as u128, n[1] as u128, n[2] as u128, n[3] as u128, n[4] as u128);
+    let mut h0 = r[0];
+    let mut h1 = r[1];
+    let mut h2 = r[2];
+    let mut h3 = r[3];
+    let mut h4 = r[4];
+
+    // Constant-time canonical reduction modulo p = 2^255 - 19
+    let mut q = (h0.wrapping_add(19)) >> 51;
+    q = (h1.wrapping_add(q)) >> 51;
+    q = (h2.wrapping_add(q)) >> 51;
+    q = (h3.wrapping_add(q)) >> 51;
+    q = (h4.wrapping_add(q)) >> 51;
+
+    h0 = h0.wrapping_add(19u64.wrapping_mul(q));
+    let mut c = h0 >> 51; h0 &= M51;
+    h1 = h1.wrapping_add(c); c = h1 >> 51; h1 &= M51;
+    h2 = h2.wrapping_add(c); c = h2 >> 51; h2 &= M51;
+    h3 = h3.wrapping_add(c); c = h3 >> 51; h3 &= M51;
+    h4 = h4.wrapping_add(c); h4 &= M51;
+
+    let w0 = h0 | (h1 << 51);
+    let w1 = (h1 >> 13) | (h2 << 38);
+    let w2 = (h2 >> 26) | (h3 << 25);
+    let w3 = (h3 >> 39) | (h4 << 12);
+    let b0 = w0.to_le_bytes();
+    let b1 = w1.to_le_bytes();
+    let b2 = w2.to_le_bytes();
+    let b3 = w3.to_le_bytes();
+    [
+        b0[0], b0[1], b0[2], b0[3], b0[4], b0[5], b0[6], b0[7],
+        b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], b1[6], b1[7],
+        b2[0], b2[1], b2[2], b2[3], b2[4], b2[5], b2[6], b2[7],
+        b3[0], b3[1], b3[2], b3[3], b3[4], b3[5], b3[6], b3[7],
+    ]
 }
 
 #[total]
+#[inline(always)]
 fn fe_add(a: &Fe, b: &Fe) -> Fe {
-    let mut o = fe_zero();
-    for i in 0..16usize {
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        if let Some(s) = o.get_mut(i) {
-            *s = ai.wrapping_add(bi);
-        }
-    }
-    o
+    [
+        a[0].wrapping_add(b[0]),
+        a[1].wrapping_add(b[1]),
+        a[2].wrapping_add(b[2]),
+        a[3].wrapping_add(b[3]),
+        a[4].wrapping_add(b[4]),
+    ]
 }
 
 #[total]
+#[inline(always)]
 fn fe_sub(a: &Fe, b: &Fe) -> Fe {
-    let mut o = fe_zero();
-    for i in 0..16usize {
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        if let Some(s) = o.get_mut(i) {
-            *s = ai.wrapping_sub(bi);
-        }
-    }
-    o
+    // Add 4*p so subtraction never underflows even for unreduced limbs < 2^53
+    let t0 = (a[0].wrapping_add(0x001F_FFFF_FFFF_FFB4)).wrapping_sub(b[0]);
+    let t1 = (a[1].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[1]);
+    let t2 = (a[2].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[2]);
+    let t3 = (a[3].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[3]);
+    let t4 = (a[4].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[4]);
+    fe_reduce(t0 as u128, t1 as u128, t2 as u128, t3 as u128, t4 as u128)
 }
 
 #[total]
+#[inline(always)]
 fn fe_mul(a: &Fe, b: &Fe) -> Fe {
-    let mut t: [i64; 31] = [0; 31];
-    for i in 0..16usize {
-        let ai = a.get(i).copied().unwrap_or(0);
-        for j in 0..16usize {
-            let bj = b.get(j).copied().unwrap_or(0);
-            let idx = i + j;
-            let cur = t.get(idx).copied().unwrap_or(0);
-            if let Some(s) = t.get_mut(idx) {
-                *s = cur.wrapping_add(ai.wrapping_mul(bj));
-            }
-        }
-    }
-    for i in 0..15usize {
-        let lo = t.get(i).copied().unwrap_or(0);
-        let hi = t.get(i + 16).copied().unwrap_or(0);
-        if let Some(s) = t.get_mut(i) {
-            *s = lo.wrapping_add(hi.wrapping_mul(38));
-        }
-    }
-    let mut o = fe_zero();
-    for i in 0..16usize {
-        if let Some(s) = o.get_mut(i) {
-            *s = t.get(i).copied().unwrap_or(0);
-        }
-    }
-    car25519(&mut o);
-    car25519(&mut o);
-    o
+    let a0 = a[0] as u128; let a1 = a[1] as u128; let a2 = a[2] as u128; let a3 = a[3] as u128; let a4 = a[4] as u128;
+    let b0 = b[0] as u128; let b1 = b[1] as u128; let b2 = b[2] as u128; let b3 = b[3] as u128; let b4 = b[4] as u128;
+    let b1_19 = b1.wrapping_mul(19);
+    let b2_19 = b2.wrapping_mul(19);
+    let b3_19 = b3.wrapping_mul(19);
+    let b4_19 = b4.wrapping_mul(19);
+
+    let h0 = a0.wrapping_mul(b0)
+        .wrapping_add(a1.wrapping_mul(b4_19))
+        .wrapping_add(a2.wrapping_mul(b3_19))
+        .wrapping_add(a3.wrapping_mul(b2_19))
+        .wrapping_add(a4.wrapping_mul(b1_19));
+    let h1 = a0.wrapping_mul(b1)
+        .wrapping_add(a1.wrapping_mul(b0))
+        .wrapping_add(a2.wrapping_mul(b4_19))
+        .wrapping_add(a3.wrapping_mul(b3_19))
+        .wrapping_add(a4.wrapping_mul(b2_19));
+    let h2 = a0.wrapping_mul(b2)
+        .wrapping_add(a1.wrapping_mul(b1))
+        .wrapping_add(a2.wrapping_mul(b0))
+        .wrapping_add(a3.wrapping_mul(b4_19))
+        .wrapping_add(a4.wrapping_mul(b3_19));
+    let h3 = a0.wrapping_mul(b3)
+        .wrapping_add(a1.wrapping_mul(b2))
+        .wrapping_add(a2.wrapping_mul(b1))
+        .wrapping_add(a3.wrapping_mul(b0))
+        .wrapping_add(a4.wrapping_mul(b4_19));
+    let h4 = a0.wrapping_mul(b4)
+        .wrapping_add(a1.wrapping_mul(b3))
+        .wrapping_add(a2.wrapping_mul(b2))
+        .wrapping_add(a3.wrapping_mul(b1))
+        .wrapping_add(a4.wrapping_mul(b0));
+    fe_reduce(h0, h1, h2, h3, h4)
 }
 
 #[total]
+#[inline(always)]
 fn fe_sq(a: &Fe) -> Fe {
-    fe_mul(a, a)
+    let a0 = a[0] as u128; let a1 = a[1] as u128; let a2 = a[2] as u128; let a3 = a[3] as u128; let a4 = a[4] as u128;
+    let a0_2 = a0.wrapping_mul(2);
+    let a1_2 = a1.wrapping_mul(2);
+    let a1_38 = a1.wrapping_mul(38);
+    let a2_38 = a2.wrapping_mul(38);
+    let a3_19 = a3.wrapping_mul(19);
+    let a4_19 = a4.wrapping_mul(19);
+
+    let h0 = a0.wrapping_mul(a0)
+        .wrapping_add(a1_38.wrapping_mul(a4))
+        .wrapping_add(a2_38.wrapping_mul(a3));
+    let h1 = a0_2.wrapping_mul(a1)
+        .wrapping_add(a2_38.wrapping_mul(a4))
+        .wrapping_add(a3_19.wrapping_mul(a3));
+    let h2 = a0_2.wrapping_mul(a2)
+        .wrapping_add(a1.wrapping_mul(a1))
+        .wrapping_add(a3_19.wrapping_mul(2).wrapping_mul(a4));
+    let h3 = a0_2.wrapping_mul(a3)
+        .wrapping_add(a1_2.wrapping_mul(a2))
+        .wrapping_add(a4_19.wrapping_mul(a4));
+    let h4 = a0_2.wrapping_mul(a4)
+        .wrapping_add(a1_2.wrapping_mul(a3))
+        .wrapping_add(a2.wrapping_mul(a2));
+    fe_reduce(h0, h1, h2, h3, h4)
 }
 
 #[total]
-fn inv25519(i_val: &Fe) -> Fe {
-    let mut c = *i_val;
-    for step in 0..254usize {
-        let a = 253 - step;
-        c = fe_sq(&c);
-        if a != 2 && a != 4 {
-            c = fe_mul(&c, i_val);
-        }
+#[inline(always)]
+fn fe_mul_121665(a: &Fe) -> Fe {
+    let k: u128 = 121665;
+    fe_reduce(
+        (a[0] as u128).wrapping_mul(k),
+        (a[1] as u128).wrapping_mul(k),
+        (a[2] as u128).wrapping_mul(k),
+        (a[3] as u128).wrapping_mul(k),
+        (a[4] as u128).wrapping_mul(k),
+    )
+}
+
+#[total]
+#[inline(always)]
+fn fe_sq_n(mut a: Fe, n: usize) -> Fe {
+    for _ in 0..n {
+        a = fe_sq(&a);
     }
-    c
+    a
+}
+
+/// Bernstein's optimal 11-mul + 250-sq addition chain for `z^(2^255 - 21) mod p`.
+#[total]
+#[inline]
+fn inv25519(z: &Fe) -> Fe {
+    let t0 = fe_sq(z);                // 2
+    let t1 = fe_sq(&fe_sq(&t0));      // 8
+    let t1 = fe_mul(&t1, z);          // 9
+    let t0 = fe_mul(&t0, &t1);        // 11
+    let t2 = fe_sq(&t0);              // 22
+    let t1 = fe_mul(&t1, &t2);        // 2^5 - 1
+    let t2 = fe_sq_n(t1, 5);
+    let t1 = fe_mul(&t2, &t1);        // 2^10 - 1
+    let t2 = fe_sq_n(t1, 10);
+    let t2 = fe_mul(&t2, &t1);        // 2^20 - 1
+    let t3 = fe_sq_n(t2, 20);
+    let t2 = fe_mul(&t3, &t2);        // 2^40 - 1
+    let t2 = fe_sq_n(t2, 10);
+    let t1 = fe_mul(&t2, &t1);        // 2^50 - 1
+    let t2 = fe_sq_n(t1, 50);
+    let t2 = fe_mul(&t2, &t1);        // 2^100 - 1
+    let t3 = fe_sq_n(t2, 100);
+    let t2 = fe_mul(&t3, &t2);        // 2^200 - 1
+    let t2 = fe_sq_n(t2, 50);
+    let t1 = fe_mul(&t2, &t1);        // 2^250 - 1
+    let t1 = fe_sq_n(t1, 5);          // 2^255 - 32
+    fe_mul(&t1, &t0)                  // 2^255 - 21
 }
 
 /// RFC 7748 Section 5 clamping of scalar byte 0 (clears low 3 bits).
@@ -240,56 +299,50 @@ pub fn clamp_scalar(scalar: &[u8; 32]) -> [u8; 32]
 }
 
 /// RFC 7748 X25519 scalar multiplication: `X25519(scalar, u_coord) -> [u8; 32]`.
-/// Clamps `scalar` per RFC 7748 Section 5 before executing the constant-time Montgomery ladder.
+/// Clamps `scalar` per RFC 7748 Section 5 before executing the constant-time 5x51-bit Montgomery ladder.
 #[total]
+#[inline]
 pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32]
     ensures { KeyBytes (length result) }
 {
     let z = clamp_scalar(scalar);
 
-    let x = unpack25519(u_coord);
-    let mut a = fe_one();
-    let mut b = x;
-    let mut c = fe_zero();
-    let mut d = fe_one();
-    let k121665 = fe_121665();
+    let x_1 = unpack25519(u_coord);
+    let mut x_2 = fe_one();
+    let mut z_2 = fe_zero();
+    let mut x_3 = x_1;
+    let mut z_3 = fe_one();
+    let mut swap: u64 = 0;
 
     for step in 0..255usize {
-        let i = 254 - step;
-        let r: i64 = ((z.get(i >> 3).copied().unwrap_or(0) >> (i & 7)) & 1) as i64;
-        sel25519(&mut a, &mut b, r);
-        sel25519(&mut c, &mut d, r);
+        let t = 254 - step;
+        let k_t: u64 = ((z[t >> 3] >> (t & 7)) & 1) as u64;
+        swap ^= k_t;
+        cswap(&mut x_2, &mut x_3, swap);
+        cswap(&mut z_2, &mut z_3, swap);
+        swap = k_t;
 
-        let e = fe_add(&a, &c);
-        let a2 = fe_sub(&a, &c);
-        let c2 = fe_add(&b, &d);
-        let b2 = fe_sub(&b, &d);
-        let d2 = fe_sq(&e);
-        let f = fe_sq(&a2);
-        let a3 = fe_mul(&c2, &a2);
-        let c3 = fe_mul(&b2, &e);
-        let e2 = fe_add(&a3, &c3);
-        let a4 = fe_sub(&a3, &c3);
-        let b3 = fe_sq(&a4);
-        let c4 = fe_sub(&d2, &f);
-        let a5 = fe_mul(&c4, &k121665);
-        let a6 = fe_add(&a5, &d2);
-        let c5 = fe_mul(&c4, &a6);
-        let a7 = fe_mul(&d2, &f);
-        let d3 = fe_mul(&b3, &x);
-        let b4 = fe_sq(&e2);
+        let a = fe_add(&x_2, &z_2);
+        let aa = fe_sq(&a);
+        let b = fe_sub(&x_2, &z_2);
+        let bb = fe_sq(&b);
+        let e = fe_sub(&aa, &bb);
+        let c = fe_add(&x_3, &z_3);
+        let d = fe_sub(&x_3, &z_3);
+        let da = fe_mul(&d, &a);
+        let cb = fe_mul(&c, &b);
 
-        a = a7;
-        b = b4;
-        c = c5;
-        d = d3;
-
-        sel25519(&mut a, &mut b, r);
-        sel25519(&mut c, &mut d, r);
+        x_3 = fe_sq(&fe_add(&da, &cb));
+        z_3 = fe_mul(&x_1, &fe_sq(&fe_sub(&da, &cb)));
+        x_2 = fe_mul(&aa, &bb);
+        z_2 = fe_mul(&e, &fe_add(&aa, &fe_mul_121665(&e)));
     }
 
-    let inv_c = inv25519(&c);
-    let res = fe_mul(&a, &inv_c);
+    cswap(&mut x_2, &mut x_3, swap);
+    cswap(&mut z_2, &mut z_3, swap);
+
+    let inv_z = inv25519(&z_2);
+    let res = fe_mul(&x_2, &inv_z);
     pack25519(&res)
 }
 

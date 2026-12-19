@@ -10,8 +10,28 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
+use core::simd::{u8x4, u32x2, u32x4};
 use std::string::String;
 use std::vec::Vec;
+
+const K256: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+    0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
 
 ghost {
     from Rattle.sha256.specs use
@@ -196,68 +216,173 @@ pub fn state_to_bytes(h: [u32; 8]) -> [u8; 32]
     ]
 }
 
-/// Big-endian load of a u32 at byte offset `i` (zero when out of bounds).
 #[total]
-fn be_u32(data: &[u8], i: usize) -> u32 {
-    let b0 = data.get(i).copied().unwrap_or(0);
-    let b1 = data.get(i.saturating_add(1)).copied().unwrap_or(0);
-    let b2 = data.get(i.saturating_add(2)).copied().unwrap_or(0);
-    let b3 = data.get(i.saturating_add(3)).copied().unwrap_or(0);
-    be_u32_4(b0, b1, b2, b3)
+#[inline(always)]
+fn rotr4_32(v: u32x4, r: u32) -> u32x4
+    requires { 1 ≤ r }
+    requires { r < 32 }
+{
+    (v >> u32x4::splat(r)) | (v << u32x4::splat(32 - r))
 }
 
-/// The SHA-256 compression function on one 64-byte block.
 #[total]
+#[inline(always)]
+fn rotr2_32(v: u32x2, r: u32) -> u32x2
+    requires { 1 ≤ r }
+    requires { r < 32 }
+{
+    (v >> u32x2::splat(r)) | (v << u32x2::splat(32 - r))
+}
+
+/// Advance 4 words of the SHA-256 message schedule using SIMD `u32x4` (`σ0` all 4 lanes)
+/// + `u32x2` (`σ1` 2 lanes at a time).
+#[total]
+#[inline(always)]
+fn sched4_256(x0: u32x4, x1: u32x4, x2: u32x4, x3: u32x4) -> u32x4 {
+    let a0 = x0.to_array();
+    let a1 = x1.to_array();
+    let a2 = x2.to_array();
+    let a3 = x3.to_array();
+    let w15 = u32x4::from_array([a0[1], a0[2], a0[3], a1[0]]);
+    let w7 = u32x4::from_array([a2[1], a2[2], a2[3], a3[0]]);
+    let s0 = rotr4_32(w15, 7) ^ rotr4_32(w15, 18) ^ (w15 >> u32x4::splat(3));
+    let part = (x0 + s0 + w7).to_array();
+
+    let w2_lo = u32x2::from_array([a3[2], a3[3]]);
+    let s1_lo = rotr2_32(w2_lo, 17) ^ rotr2_32(w2_lo, 19) ^ (w2_lo >> u32x2::splat(10));
+    let lo = (u32x2::from_array([part[0], part[1]]) + s1_lo).to_array();
+
+    let w2_hi = u32x2::from_array([lo[0], lo[1]]);
+    let s1_hi = rotr2_32(w2_hi, 17) ^ rotr2_32(w2_hi, 19) ^ (w2_hi >> u32x2::splat(10));
+    let hi = (u32x2::from_array([part[2], part[3]]) + s1_hi).to_array();
+
+    u32x4::from_array([lo[0], lo[1], hi[0], hi[1]])
+}
+
+#[total]
+#[inline(always)]
+fn round_step_256(
+    a: u32, b: u32, c: u32, d: u32,
+    e: u32, f: u32, g: u32, hh: u32,
+    wk: u32,
+) -> (u32, u32) {
+    let t1 = hh
+        .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
+        .wrapping_add((e & f) ^ ((!e) & g))
+        .wrapping_add(wk);
+    let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
+        .wrapping_add((a & (b | c)) | (b & c));
+    (d.wrapping_add(t1), t1.wrapping_add(t2))
+}
+
+/// High-speed SIMD-interleaved SHA-256 block compression:
+/// computes `W[t] + K[t]` in `u32x4`/`u32x2` SIMD registers concurrently with scalar rounds
+/// (zero 256B stack array, zero bounds checks).
+#[total]
+#[inline]
 fn compress(h: &mut [u32; 8], block: &[u8]) {
-    let mut w: [u32; 64] = [0; 64];
-    for i in 0..16 {
-        if let Some(slot) = w.get_mut(i) {
-            *slot = be_u32(block, i * 4);
-        }
+    if block.len() < 64 {
+        return;
     }
-    for i in 16..64 {
-        let val = schedule_word(
-            w.get(i - 16).copied().unwrap_or(0),
-            w.get(i - 15).copied().unwrap_or(0),
-            w.get(i - 7).copied().unwrap_or(0),
-            w.get(i - 2).copied().unwrap_or(0),
-        );
-        if let Some(slot) = w.get_mut(i) {
-            *slot = val;
-        }
+    let mut x0 = u32x4::from_array([
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(0).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(4).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(8).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(12).1).to_array()),
+    ]);
+    let mut x1 = u32x4::from_array([
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(16).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(20).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(24).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(28).1).to_array()),
+    ]);
+    let mut x2 = u32x4::from_array([
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(32).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(36).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(40).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(44).1).to_array()),
+    ]);
+    let mut x3 = u32x4::from_array([
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(48).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(52).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(56).1).to_array()),
+        u32::from_be_bytes(u8x4::from_slice(block.split_at(60).1).to_array()),
+    ]);
+
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    let mut f = h[5];
+    let mut g = h[6];
+    let mut hh = h[7];
+
+    // Rounds 0..48: 3 iterations x 16 rounds interleaving SIMD schedule updates with scalar rounds
+    for r in 0..3usize {
+        let base = r * 16;
+        let wk0 = (x0 + u32x4::from_array([K256[base], K256[base + 1], K256[base + 2], K256[base + 3]])).to_array();
+        x0 = sched4_256(x0, x1, x2, x3);
+        let (nd, nh) = round_step_256(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
+        let (nc, ng) = round_step_256(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
+        let (nb, nf) = round_step_256(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
+        let (na, ne) = round_step_256(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
+
+        let wk1 = (x1 + u32x4::from_array([K256[base + 4], K256[base + 5], K256[base + 6], K256[base + 7]])).to_array();
+        x1 = sched4_256(x1, x2, x3, x0);
+        let (nh, nd) = round_step_256(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
+        let (ng, nc) = round_step_256(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
+        let (nf, nb) = round_step_256(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
+        let (ne, na) = round_step_256(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
+
+        let wk2 = (x2 + u32x4::from_array([K256[base + 8], K256[base + 9], K256[base + 10], K256[base + 11]])).to_array();
+        x2 = sched4_256(x2, x3, x0, x1);
+        let (nd, nh) = round_step_256(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
+        let (nc, ng) = round_step_256(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
+        let (nb, nf) = round_step_256(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
+        let (na, ne) = round_step_256(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
+
+        let wk3 = (x3 + u32x4::from_array([K256[base + 12], K256[base + 13], K256[base + 14], K256[base + 15]])).to_array();
+        x3 = sched4_256(x3, x0, x1, x2);
+        let (nh, nd) = round_step_256(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
+        let (ng, nc) = round_step_256(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
+        let (nf, nb) = round_step_256(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
+        let (ne, na) = round_step_256(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
     }
 
-    let mut st: [u32; 8] = *h;
-    for i in 0..64 {
-        let a = st.get(0).copied().unwrap_or(0);
-        let b = st.get(1).copied().unwrap_or(0);
-        let c = st.get(2).copied().unwrap_or(0);
-        let d = st.get(3).copied().unwrap_or(0);
-        let e = st.get(4).copied().unwrap_or(0);
-        let f = st.get(5).copied().unwrap_or(0);
-        let g = st.get(6).copied().unwrap_or(0);
-        let hh = st.get(7).copied().unwrap_or(0);
-        st = compress_round(a, b, c, d, e, f, g, hh, k(i), w.get(i).copied().unwrap_or(0));
-    }
+    // Final rounds 48..64
+    let wk0 = (x0 + u32x4::from_array([K256[48], K256[49], K256[50], K256[51]])).to_array();
+    let (nd, nh) = round_step_256(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
+    let (nc, ng) = round_step_256(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
+    let (nb, nf) = round_step_256(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
+    let (na, ne) = round_step_256(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
 
-    *h = feed_forward_state(
-        h.get(0).copied().unwrap_or(0),
-        h.get(1).copied().unwrap_or(0),
-        h.get(2).copied().unwrap_or(0),
-        h.get(3).copied().unwrap_or(0),
-        h.get(4).copied().unwrap_or(0),
-        h.get(5).copied().unwrap_or(0),
-        h.get(6).copied().unwrap_or(0),
-        h.get(7).copied().unwrap_or(0),
-        st.get(0).copied().unwrap_or(0),
-        st.get(1).copied().unwrap_or(0),
-        st.get(2).copied().unwrap_or(0),
-        st.get(3).copied().unwrap_or(0),
-        st.get(4).copied().unwrap_or(0),
-        st.get(5).copied().unwrap_or(0),
-        st.get(6).copied().unwrap_or(0),
-        st.get(7).copied().unwrap_or(0),
-    );
+    let wk1 = (x1 + u32x4::from_array([K256[52], K256[53], K256[54], K256[55]])).to_array();
+    let (nh, nd) = round_step_256(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
+    let (ng, nc) = round_step_256(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
+    let (nf, nb) = round_step_256(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
+    let (ne, na) = round_step_256(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
+
+    let wk2 = (x2 + u32x4::from_array([K256[56], K256[57], K256[58], K256[59]])).to_array();
+    let (nd, nh) = round_step_256(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
+    let (nc, ng) = round_step_256(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
+    let (nb, nf) = round_step_256(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
+    let (na, ne) = round_step_256(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
+
+    let wk3 = (x3 + u32x4::from_array([K256[60], K256[61], K256[62], K256[63]])).to_array();
+    let (nh, nd) = round_step_256(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
+    let (ng, nc) = round_step_256(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
+    let (nf, nb) = round_step_256(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
+    let (ne, na) = round_step_256(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
+
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
 }
 
 impl Sha256 {
@@ -285,22 +410,49 @@ impl Sha256 {
         }
     }
 
-    /// Absorb `data`, compressing every completed 64-byte block and updating `total_len` mod `2^64`.
+    /// Absorb `data`, compressing every completed 64-byte block directly without per-block allocation.
     #[total]
+    #[inline]
     pub fn update(&mut self, data: &[u8])
         ensures { self.new.total_len ≡ (self.old.total_len + length data.now) % 2 ^ 64 }
     {
         let new_total = self.total_len.wrapping_add(data.len() as u64);
-        for &byte in data {
-            self.buf.push(byte);
-            self.buflen = self.buflen.saturating_add(1);
+        let mut pos: usize = 0;
+        let dlen = data.len();
+
+        // Fill any partial buffered block first
+        if self.buflen > 0 && self.buflen < 64 {
+            let need = 64 - self.buflen;
+            let take = if dlen < need { dlen } else { need };
+            for i in 0..take {
+                self.buf.push(data[i]);
+            }
+            self.buflen += take;
+            pos = take;
             if self.buflen == 64 {
-                let mut h: [u32; 8] = self.h.clone();
+                let mut h = self.h;
                 compress(&mut h, self.buf.as_slice());
                 self.h = h;
-                self.buf = Vec::new();
+                self.buf.clear();
                 self.buflen = 0;
             }
+        }
+
+        // Compress all full 64-byte blocks directly from `data` (zero copies, zero allocations!)
+        let rem = dlen - pos;
+        let full_blocks = rem / 64;
+        let mut h = self.h;
+        for b in 0..full_blocks {
+            let off = pos + b * 64;
+            compress(&mut h, data.split_at(off).1);
+        }
+        self.h = h;
+        pos += full_blocks * 64;
+
+        // Buffer remaining < 64 tail bytes
+        for i in pos..dlen {
+            self.buf.push(data[i]);
+            self.buflen = self.buflen.saturating_add(1);
         }
         self.total_len = new_total;
     }
@@ -359,14 +511,40 @@ impl Sha256 {
     }
 }
 
-/// One-shot SHA-256 digest of `data` (always exactly 32 bytes).
+/// One-shot zero-allocation SHA-256 digest of `data` (always exactly 32 bytes).
 #[total]
+#[inline]
 pub fn digest(data: &[u8]) -> [u8; 32]
     ensures { Sha256DigestLen (length result) }
 {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize()
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let dlen = data.len();
+    let full_blocks = dlen / 64;
+    for b in 0..full_blocks {
+        compress(&mut h, data.split_at(b * 64).1);
+    }
+    let tail_off = full_blocks * 64;
+    let rem = dlen - tail_off;
+    let mut pad: [u8; 128] = [0; 128];
+    for i in 0..rem {
+        pad[i] = data[tail_off + i];
+    }
+    pad[rem] = 0x80;
+    let blocks: usize = if rem < 56 { 1 } else { 2 };
+    let len_pos: usize = if rem < 56 { 56 } else { 120 };
+    let bit_len = (dlen as u64).wrapping_mul(8);
+    let bl = bit_len.to_be_bytes();
+    for i in 0..8usize {
+        pad[len_pos + i] = bl[i];
+    }
+    compress(&mut h, pad.as_slice());
+    if blocks == 2 {
+        compress(&mut h, pad.as_slice().split_at(64).1);
+    }
+    state_to_bytes(h)
 }
 
 /// Lowercase ASCII hex digit for the low nibble of `nibble`, proved to match `specs.hex_digit`
