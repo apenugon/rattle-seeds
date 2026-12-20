@@ -1,30 +1,80 @@
 # maraca_core
 
-**100% mathematically spec-verified**, `#![total]`, zero-unsafe core of the **maraca** zero-Bazel build system and zero-trust package manager (`18/18 full_spec ★`, `0 axioms`, `0 proof holes`, `0 unsafe`, `100.0%` AnTT proof-level mutants killed).
+Formally verified core of the **maraca** zero-Bazel build system and zero-trust package manager: subcommand routing, deterministic build DAG & stale-cache purge planner, topological workspace waves, zero-trust `[policy]` evaluator, and contract-weakening diff. Zero dependencies, zero `unsafe`, zero axioms, zero proof holes.
 
-## Verification Certificate
+| | |
+|---|---|
+| Version | `0.2.0` |
+| Verification | **18/18 `full_spec`** — every public function carries a complete value-level mathematical spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
-- **Version:** `0.2.0` (zero dependencies)
-- **Spec compliance:** `18/18 full_spec ★` — every single public function carries a complete value-level mathematical specification in `specs/Lib.antt` (zero bounds-only contracts, zero vacuous clauses)
-- **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
-- **Trusted computing base:** `0 axioms`, `0 proof holes`, `0 unproved modules`, `0 unsafe`, `0 extern`
+## Install
 
-## What Is Mathematically Proved
-
-1. **All 27 CLI Subcommands (`parse_subcommand`, `subcommand_needs_toolchain`, `subcommand_enforces_policy`)** — Exact routing across all 27 `maraca` subcommands (the `Subcommand` enum; `help` is not routed and `shake` is an alias for `verify`/`Verify`; also covers `lock`, `doctor`, `mcp`, `plan`, `audit`, `diff`) plus exact toolchain and policy-gate classification.
-2. **Package Name, Path & Digest Safety (`is_valid_pkg_name`, `is_safe_rel_path`, `is_valid_sha256_hex`)** — Exact byte-level validators ruling out empty names, shell metacharacters, NUL bytes, backslashes, leading `/`, `..` traversal segments, and non-64-hex SHA-256 digests.
-3. **Zero-Bazel Build Planner (`step_rank`, `needs_cache_purge`, `canonical_std_count`, `plan_crate_steps`, `is_monotone_step_plan`)** — Exact step-for-step pipeline emission for all 32 build flag combinations, stale-cache purge soundness (`source_changed || compiler_changed → PurgeStaleCache`), canonical 7-crate stdlib ordering, and exact polymorphic strict monotonicity (`is_monotone_by`).
-4. **Topological Workspace DAG & Swarm Waves (`topo_order_dag`, `assign_parallel_waves`)** — Exact functional equivalence to deterministic smallest-index Kahn's topological sort (`kahn_topo_spec`) and Bellman-Ford parallel swarm wave assignment (`assign_waves_spec`) with cycle & out-of-bounds edge rejection.
-5. **Zero-Trust `[policy]` Evaluator & Proof-Checked SemVer (`evaluate_dep_trust`, `classify_contract_change`, `is_vacuous_ensures_bytes`)** — Exact biconditional soundness across all 6 trust tiers (`Strict`, `FullSpec`, `FullFunctional`, `UsedFunctional`, `Proved`, `Permissive`), vacuous-clause detection, and contract-weakening classification.
-6. **Proof-Pinned `maraca.lock` Verification (`evaluate_lock_entry`, `lock_drift_blocks_build`)** — Exact 6-variant drift & proof-regression priority (`VersionDrift`, `SourceDrift`, `ChecksumDrift`, `CompilerDrift`, `ProofRegression`, `Match`) and `--locked`/`--frozen` enforcement gate.
-
-## Usage
-
-Current version `0.2.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
+```sh
+maraca add maraca_core
+```
 
 ```toml
 [dependencies]
 maraca_core = "0.2.0"
 ```
 
-`maraca_planner` depends on this crate with an exact pin (`maraca_core = "0.2.0"`).
+## Proven API (`specs/Lib.antt`)
+
+| Function | Proven property |
+|---|---|
+| `parse_subcommand(cmd) -> Option<Subcommand>` | exact routing across all 27 subcommands incl. `shake → Verify` alias |
+| `subcommand_needs_toolchain(cmd) -> bool` | exhaustive per-variant `elim`: true exactly for `Build/Test/Run/Verify/Install/Bench/Fmt` |
+| `subcommand_enforces_policy(cmd) -> bool` | exhaustive per-variant `elim`: true exactly for the 9 policy-gated commands |
+| `is_valid_pkg_name(name) -> bool` | exact `is_valid_pkg_name_spec`: 1..=128 `[A-Za-z_][A-Za-z0-9_]*`, no traversal/metacharacters |
+| `is_safe_rel_path(path) -> bool` | exact spec: no leading `/`, no `..` segments, no NUL/backslash escapes |
+| `step_rank(step) -> u8` | exhaustive per-variant `elim`: exact monotone stage ranks 0..=9 |
+| `needs_cache_purge(source, compiler) -> bool` | exact `must_purge_cache = source ∨ compiler` |
+| `canonical_std_count() -> usize` | proved constant `7` (canonical stdlib crate count) |
+| `plan_crate_steps(is_bin, proved, tests, stale, recheck)` | step-for-step exact equality for **all 32 flag combinations** |
+| `is_monotone_step_plan(steps) -> bool` | exact biconditional strict monotonicity via `is_monotone_by step_rank` |
+| `topo_order_dag(n, deps, dependents) -> Option<Vec<usize>>` | equals `kahn_topo_spec`: deterministic smallest-index Kahn topological sort; `None` on cycle/OOB |
+| `assign_parallel_waves(n, deps, dependents) -> Option<Vec<usize>>` | equals `assign_waves_spec`: Bellman-Ford parallel wave assignment |
+| `evaluate_dep_trust(level, ...) -> bool` | exact biconditional across all 6 trust tiers (`Strict` … `Permissive`) |
+| `classify_contract_change(...) -> ContractVerdict` | exact `Weakened` iff any of removed-ensures / added-requires / lost-total / gained-unconfined / trust-risk |
+| `is_vacuous_ensures_bytes(clause) -> bool` | exact `is_vacuous_spec` for `""`, `"true"`, `"True"`, `"()"` |
+| `is_valid_sha256_hex(hex) -> bool` | exact 64-char hex validation |
+| `evaluate_lock_entry(...) -> LockVerdict` | exact priority classification across all 6 drift variants + `ProofRegression` |
+| `lock_drift_blocks_build(frozen, locked, drift, missing) -> bool` | exact `--locked`/`--frozen` halt gate `(frozen ∨ locked) ∧ (drift ∨ missing)` |
+
+## Usage
+
+In-crate `#[test]` vectors:
+
+```rust
+use maraca_core::*;
+
+assert_eq!(parse_subcommand(b"shake"), Some(Subcommand::Verify));
+assert_eq!(parse_subcommand(b"bogus"), None);
+assert!(subcommand_enforces_policy(Subcommand::Add));
+
+// Exact 32-combination build plan
+let steps = plan_crate_steps(true, true, true, true, true);
+assert_eq!(steps.len(), 10);
+assert!(is_monotone_step_plan(&steps));
+
+// Deterministic topological order & parallel waves
+let deps = [0, 0, 1, 2]; let dependents = [1, 2, 3, 3];
+assert_eq!(topo_order_dag(4, &deps, &dependents).unwrap()[0], 0);
+assert_eq!(assign_parallel_waves(4, &deps, &dependents).unwrap(),
+             vec![0, 1, 1, 2]);
+
+// Zero-trust policy gate
+assert!(!evaluate_dep_trust(TrustLevel::FullSpec, true, 0, 0, 0, 0, 0, 0, 1, 37, 37, 37, 0));
+
+// Lockfile drift verdicts
+assert_eq!(evaluate_lock_entry(false, true, true, true, true, 0, 0), LockVerdict::VersionDrift);
+assert!(lock_drift_blocks_build(true, false, true, false));
+```
+
+## Verify
+
+```sh
+maraca audit                    # 18/18 full_spec, PASSED ✓
+```

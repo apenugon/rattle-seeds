@@ -1,10 +1,11 @@
 # bigint
 
-Fast, formally verified fixed-width 256-bit unsigned integer (`U256 = [u64; 4]` little-endian limbs) with exact mathematical spec compliance for Ethereum EVM arithmetic, cryptography, and finance. Zero `unsafe`.
+Fast, formally verified fixed-width 256-bit unsigned integer (`U256 = [u64; 4]` little-endian limbs) with exact mathematical spec compliance for Ethereum EVM arithmetic, cryptography, and finance. Zero `unsafe`, zero axioms, zero proof holes.
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public method proved equal to the exact mathematical spec in `specs/Lib.antt` |
+| Version | `0.1.0` |
+| Verification | **17/17 `full_spec`** — every public method proved equal to the exact mathematical spec in `specs/Lib.antt` centered on `u256_val limbs = l0 + l1·2^64 + l2·2^128 + l3·2^192` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
 | Runtime | zero `unsafe`; every method `#[total]` |
 
@@ -21,66 +22,49 @@ bigint = "0.1.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Mathematical value: `u256_val [l0, l1, l2, l3] = l0 + l1 * 2^64 + l2 * 2^128 + l3 * 2^192`; exact overflow/borrow theorems; widening multiplication with 512-bit split.
-
-| Method | Proven property |
+| Function | Proven property |
 |---|---|
-| `U256::zero() -> U256` | exact `u256_val result.limbs ≡ 0` |
-| `U256::from_u64(v) -> U256` | exact `u256_val result.limbs ≡ v` |
-| `U256::from_u128(v) -> U256` | exact `u256_val result.limbs ≡ v` (128-bit value preserved) |
-| `is_zero() -> bool` | biconditional: `true` iff `u256_val self.limbs ≡ 0` |
-| `cmp_val(other) -> i8` | equals `cmp256`: exact trichotomy `-1`, `0`, `1` against `u256_val` |
-| `overflowing_add(other) -> (U256, bool)` | exact overflow theorem: `u256_val sum + cond carry (2^256) 0 ≡ a + b` |
-| `overflowing_sub(other) -> (U256, bool)` | exact borrow theorem: `u256_val diff + u256_val b ≡ u256_val a + cond borrow (2^256) 0` |
-| `wrapping_add(other) -> U256` | equals `wrap_add`: exact `(a + b) % 2^256` |
-| `wrapping_sub(other) -> U256` | equals `wrap_sub`: exact `(a + 2^256 - b) % 2^256` |
-| `saturating_add(other) -> U256` | equals `sat_add`: exact `min(a + b, 2^256 - 1)` |
-| `saturating_sub(other) -> U256` | equals `sat_sub`: exact `if a < b then 0 else a - b` |
-| `widening_mul_u64(rhs) -> (U256, u64)` | exact 512-bit split: `u256_val lo + hi * 2^256 ≡ u256_val self * rhs` |
-| `to_be_bytes() -> [u8; 32]` | equals `u256_be_bytes`: exact big-endian 32-byte serialization |
-| `from_be_bytes(bytes) -> U256` | equals `u256_of_be_bytes`: exact Horner accumulation `acc * 256 + byte` |
-| `bit_and(other) -> U256` | equals `and256`: exact per-limb bitwise AND |
-| `bit_or(other) -> U256` | equals `or256`: exact per-limb bitwise OR |
-| `bit_xor(other) -> U256` | equals `xor256`: exact per-limb bitwise XOR |
+| `zero() -> U256` | proved `u256_val = 0` |
+| `from_u64(v)` / `from_u128(v)` | exact value preservation into low limb(s) |
+| `is_zero() -> bool` | exact biconditional `u256_val self = 0` |
+| `cmp_val(other) -> i8` | equals `cmp256`: exact trichotomy on the mathematical value |
+| `overflowing_add(other) -> (U256, bool)` | exact overflow flag + `sum + flag·2^256 = a + b` theorem |
+| `overflowing_sub(other) -> (U256, bool)` | exact borrow flag + `result + b = a + flag·2^256` theorem |
+| `wrapping_add(other) -> U256` | exact `(a + b) mod 2^256` |
+| `wrapping_sub(other) -> U256` | exact `(a + 2^256 − b) mod 2^256` |
+| `saturating_add(other) -> U256` | exact `min(a + b, 2^256 − 1)` |
+| `saturating_sub(other) -> U256` | exact `if a < b then 0 else a − b` |
+| `widening_mul_u64(rhs) -> (U256, u64)` | exact 320-bit product split `lo + hi·2^256 = a·b` (`wide_mul_lo`/`wide_mul_hi`) |
+| `to_be_bytes() -> [u8; 32]` / `from_be_bytes(&[u8; 32])` | exact big-endian roundtrip (`u256_be_bytes`/`u256_of_be_bytes`) |
+| `bit_and` / `bit_or` / `bit_xor` | limb-wise exact bitwise equality with `and256`/`or256`/`xor256` |
 
 ## Usage
+
+In-crate `#[test]` vectors:
 
 ```rust
 use bigint::U256;
 
-// Exact constructors
-let z = U256::zero();
-assert!(z.is_zero());
+let max = U256 { limbs: [u64::MAX; 4] };
+let one = U256::from_u64(1);
 
-let a = U256::from_u64(42);
-assert_eq!(a.limbs, [42, 0, 0, 0]);
+// Exact overflow theorem
+assert_eq!(max.wrapping_add(&one).limbs, [0, 0, 0, 0]);   // mod 2^256
+assert_eq!(max.saturating_add(&one).limbs, max.limbs);    // saturates
 
-// Overflow detection
-let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
-let (sum, over) = max.overflowing_add(&U256::from_u64(1));
-assert!(over);
-assert_eq!(sum.limbs, [0, 0, 0, 0]);
+// Exact borrow theorem: 5 - 9 wraps
+assert!(U256::from_u64(5).overflowing_sub(&U256::from_u64(9)).1);
 
-// Exact widening multiply with 512-bit split
-let (lo, hi) = max.widening_mul_u64(2);
-assert_eq!(hi, 1);
-assert_eq!(lo.limbs, [u64::MAX - 1, u64::MAX, u64::MAX, u64::MAX]);
-
-// Big-endian round-trip
+// Big-endian roundtrip (EVM word format)
 let a = U256 { limbs: [1, 2, 3, 4] };
-let bytes = a.to_be_bytes();
-let back = U256::from_be_bytes(&bytes);
-assert_eq!(back.limbs, [1, 2, 3, 4]);
+assert_eq!(U256::from_be_bytes(&a.to_be_bytes()), a);
 
-// Trichotomy comparison
-let a = U256::from_u64(7);
-let b = U256::from_u64(9);
-assert_eq!(a.cmp_val(&b), -1);
+// Exact comparison on the mathematical value
+assert_eq!(U256::from_u64(42).cmp_val(&U256::from_u128(1u128 << 64)), -1);
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit                    # 17/17 full_spec, PASSED ✓
 ```
