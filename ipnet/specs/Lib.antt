@@ -1,46 +1,277 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for ipnet: a formally verified zero-allocation IPv4 &
--- IPv6 address / CIDR subnet parser, formatter, bitmask and containment library.
+-- Complete mathematical IPv4 & IPv6 CIDR specification for `ipnet`:
+--   * Exact big-endian u32 packing & unpacking (`ipv4_to_u32_spec`, `ipv4_from_u32_spec`)
+--   * Exact 32-bit netmask (`ipv4_netmask_spec`)
+--   * Exact IPv4 CIDR containment, network base, broadcast, RFC 1918 private, RFC 1122 loopback
+--   * Exact strict dotted-quad IPv4 parser & CIDR parser (`parse_ipv4_spec`, `parse_ipv4_net_spec`)
+--   * Exact 8-group uncompressed IPv6 parser (`parse_ipv6_full_spec`) & 128-bit CIDR containment
+--   * Exact ASCII dotted-quad formatter (`format_ipv4_spec`)
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌/◌, ◌≡◌, ◌≤◌, ◌<◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
-from native.Bool use eqb
-from std.Bool use cond
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 mod specs where
 
--- Well-formed IPv4 dotted-quad input framing length (at least 1 byte).
-abbrev pub ipv4_framing_len : ℕ → Type 0
-ipv4_framing_len n = 1 ≤ n
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
--- Valid IPv4 netmask prefix domain.
-abbrev pub ipv4_prefix_valid : ℕ → Type 0
-ipv4_prefix_valid p = p ≤ 32
+-- Exact big-endian u32 packing of four IPv4 octets.
+abbrev pub ipv4_to_u32_spec : List ℕ → ℕ
+ipv4_to_u32_spec o =
+  bit_or
+    (bit_or
+      (bit_or ((idx o 0 * 2 ^ 24) % 2 ^ 32) ((idx o 1 * 2 ^ 16) % 2 ^ 32))
+      ((idx o 2 * 2 ^ 8) % 2 ^ 32))
+    (idx o 3)
 
--- Valid IPv6 netmask prefix domain.
-abbrev pub ipv6_prefix_valid : ℕ → Type 0
-ipv6_prefix_valid p = p ≤ 128
+-- Exact unpacking of a u32 into four big-endian IPv4 octets.
+abbrev pub ipv4_from_u32_spec : ℕ → List ℕ
+ipv4_from_u32_spec v =
+  ((v / 2 ^ 24) % 256) ∷ ((v / 2 ^ 16) % 256) ∷ ((v / 2 ^ 8) % 256) ∷ (v % 256) ∷ []
 
--- Exact big-endian u32 bit packing of four IPv4 octet values.
-abbrev pub ipv4_pack_spec : ℕ → ℕ → ℕ → ℕ → ℕ
-ipv4_pack_spec o0 o1 o2 o3 = o0 * 16777216 + o1 * 65536 + o2 * 256 + o3
+-- Exact 32-bit netmask for prefix length `p` (None if p > 32).
+abbrev pub ipv4_netmask_spec : ℕ → Option ℕ
+ipv4_netmask_spec p =
+  cond (ltb 32 p) none
+    (cond (eqb p 0) (some 0)
+      (some ((4294967295 * 2 ^ (32 - p)) % 2 ^ 32)))
 
+-- Exact IPv4 CIDR containment.
+abbrev pub ipv4_net_contains_spec : List ℕ → ℕ → List ℕ → Bool
+ipv4_net_contains_spec net_o p ip_o =
+  cond (eqb p 0) true
+    (cond (eqb p 32) (eqb (ipv4_to_u32_spec net_o) (ipv4_to_u32_spec ip_o))
+      (elim (ipv4_netmask_spec p) [
+        | none ↦ false
+        | some m ↦ eqb (bit_and (ipv4_to_u32_spec net_o) m) (bit_and (ipv4_to_u32_spec ip_o) m)
+      ]))
 
--- Exact big-endian 32-bit netmask for a prefix length `p ≤ 32`.
-abbrev pub ipv4_netmask_spec : ℕ → ℕ
-ipv4_netmask_spec p = cond (eqb p 0) 0
-                     (cond (eqb p 32) 4294967295
-                       (2 ^ p * 2 ^ (32 - p) - 2 ^ (32 - p)))
+-- Exact IPv4 network base address (`addr & mask`, or `addr` if `p > 32`).
+abbrev pub ipv4_network_addr_spec : List ℕ → ℕ → List ℕ
+ipv4_network_addr_spec net_o p =
+  elim (ipv4_netmask_spec p) [
+    | none ↦ net_o
+    | some m ↦ ipv4_from_u32_spec (bit_and (ipv4_to_u32_spec net_o) m)
+  ]
 
--- Packed big-endian value of an IPv4 octet quadruple.
-abbrev pub ipv4_addr_spec : ℕ → ℕ → ℕ → ℕ → ℕ
-ipv4_addr_spec o0 o1 o2 o3 = ipv4_pack_spec o0 o1 o2 o3
+-- Exact IPv4 broadcast address (`addr | (0xFFFFFFFF - mask)`, or `addr` if `p > 32`).
+abbrev pub ipv4_broadcast_addr_spec : List ℕ → ℕ → List ℕ
+ipv4_broadcast_addr_spec net_o p =
+  elim (ipv4_netmask_spec p) [
+    | none ↦ net_o
+    | some m ↦ ipv4_from_u32_spec (bit_or (ipv4_to_u32_spec net_o) (4294967295 - m))
+  ]
 
+-- Exact RFC 1918 private-range membership (`10/8`, `172.16/12`, `192.168/16`).
+abbrev pub ipv4_is_private_spec : List ℕ → Bool
+ipv4_is_private_spec o =
+  let o0 = idx o 0 in
+  let o1 = idx o 1 in
+  cond (eqb o0 10) true
+    (cond (eqb o0 172 && leb 16 o1 && leb o1 31) true
+      (eqb o0 192 && eqb o1 168))
 
--- Exact dotted-quad ASCII framing byte bounds.
-abbrev pub ipv4_ascii_min : ℕ → Type 0
-ipv4_ascii_min n = 7 ≤ n
+-- Exact RFC 1122 loopback membership (`127/8`).
+abbrev pub ipv4_is_loopback_spec : List ℕ → Bool
+ipv4_is_loopback_spec o = eqb (idx o 0) 127
 
-abbrev pub ipv4_ascii_max : ℕ → Type 0
-ipv4_ascii_max n = n ≤ 15
+-- Error tag encoding for `IpError`:
+--   0 = Ok
+--   1 = EmptyInput, 2 = BadOctet, 3 = LeadingZero, 4 = OverlongInput,
+--   5 = MissingSeparator, 6 = TrailingJunk, 7 = BadPrefix, 8 = BadGroup, 9 = BadHexDigit
+abbrev pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && leb c 57
+
+-- Parse one strict decimal octet (0..=255, no leading zeros) at index `i`:
+-- returns `(err_tag, value, next_i)` where `err_tag = 0` on success.
+abbrev pub parse_octet_spec : List ℕ → ℕ → ℕ × ℕ × ℕ
+parse_octet_spec s i =
+  let n = length s in
+  cond (leb n i) (2, 0, i)
+    (let c0 = idx s i in
+     cond (is_digit c0)
+       (let d0 = c0 - 48 in
+        cond (ltb (i + 1) n && is_digit (idx s (i + 1)))
+          (cond (eqb c0 48) (3, 0, i)
+            (let d1 = idx s (i + 1) - 48 in
+             let v1 = d0 * 10 + d1 in
+             cond (ltb (i + 2) n && is_digit (idx s (i + 2)))
+               (let d2 = idx s (i + 2) - 48 in
+                let v2 = v1 * 10 + d2 in
+                cond (ltb 255 v2) (4, 0, i) (0, v2, i + 3))
+               (0, v1, i + 2)))
+          (0, d0, i + 1))
+       (2, 0, i))
+
+-- Exact strict dotted-quad IPv4 parser returning `(err_tag, octets)`.
+abbrev pub parse_ipv4_spec : List ℕ → ℕ × List ℕ
+parse_ipv4_spec s =
+  let n = length s in
+  cond (eqb n 0) (1, [])
+    (cond (ltb n 7) (2, [])
+      (cond (ltb 15 n) (4, [])
+        (let r0 = parse_octet_spec s 0 in
+         cond (eqb r0.0 0)
+           (cond (ltb r0.2 n && eqb (idx s r0.2) 46)
+             (let r1 = parse_octet_spec s (r0.2 + 1) in
+              cond (eqb r1.0 0)
+                (cond (ltb r1.2 n && eqb (idx s r1.2) 46)
+                  (let r2 = parse_octet_spec s (r1.2 + 1) in
+                   cond (eqb r2.0 0)
+                     (cond (ltb r2.2 n && eqb (idx s r2.2) 46)
+                       (let r3 = parse_octet_spec s (r2.2 + 1) in
+                        cond (eqb r3.0 0)
+                          (cond (eqb r3.2 n) (0, r0.1 ∷ r1.1 ∷ r2.1 ∷ r3.1 ∷ []) (6, []))
+                          (r3.0, []))
+                       (5, []))
+                     (r2.0, []))
+                  (5, []))
+                (r1.0, []))
+             (5, []))
+           (r0.0, []))))
+
+-- First index of '/' (47) in `s`, or `none`.
+unfoldable pub find_slash_spec : List ℕ → Option ℕ
+find_slash_spec [] = none
+find_slash_spec (b ∷ rest) =
+  cond (eqb b 47)
+    (some 0)
+    (elim (find_slash_spec rest) [ | none ↦ none | some k ↦ some (k + 1) ])
+
+-- Parse 1..=2 decimal digits for an IPv4 CIDR prefix `0..=32`.
+abbrev pub parse_prefix4_spec : List ℕ → Option ℕ
+parse_prefix4_spec bs =
+  let m = length bs in
+  cond (eqb m 1)
+    (let b0 = idx bs 0 in
+     cond (is_digit b0) (some (b0 - 48)) none)
+    (cond (eqb m 2)
+      (let b0 = idx bs 0 in
+       let b1 = idx bs 1 in
+       cond (is_digit b0 && is_digit b1)
+         (let v = (b0 - 48) * 10 + (b1 - 48) in
+          cond (leb v 32) (some v) none)
+         none)
+      none)
+
+-- Exact IPv4 CIDR `a.b.c.d/p` parser returning `(err_tag, octets, prefix_len)`.
+abbrev pub parse_ipv4_net_spec : List ℕ → ℕ × List ℕ × ℕ
+parse_ipv4_net_spec s =
+  cond (eqb (length s) 0) (1, [], 0)
+    (elim (find_slash_spec s) [
+      | none ↦ (5, [], 0)
+      | some sl ↦
+        let ipr = parse_ipv4_spec (take sl s) in
+        cond (eqb ipr.0 0)
+          (elim (parse_prefix4_spec (drop (sl + 1) s)) [
+            | none ↦ (7, [], 0)
+            | some p ↦ (0, ipr.1, p)
+          ])
+          (ipr.0, [], 0)
+    ])
+
+-- Exact ASCII hex digit decoder.
+abbrev pub hex_digit_spec : ℕ → Option ℕ
+hex_digit_spec b =
+  cond (leb 48 b && leb b 57) (some (b - 48))
+    (cond (leb 97 b && leb b 102) (some (b - 87))
+      (cond (leb 65 b && leb b 70) (some (b - 55)) none))
+
+-- Exact 4-hex-digit IPv6 group parser at offset `base`.
+abbrev pub hex_group_spec : List ℕ → ℕ → Option ℕ
+hex_group_spec s base =
+  elim (hex_digit_spec (idx s base)) [
+    | none ↦ none
+    | some d0 ↦
+      elim (hex_digit_spec (idx s (base + 1))) [
+        | none ↦ none
+        | some d1 ↦
+          elim (hex_digit_spec (idx s (base + 2))) [
+            | none ↦ none
+            | some d2 ↦
+              elim (hex_digit_spec (idx s (base + 3))) [
+                | none ↦ none
+                | some d3 ↦
+                  some (bit_or (bit_or (bit_or ((d0 * 2 ^ 12) % 2 ^ 16) ((d1 * 2 ^ 8) % 2 ^ 16)) ((d2 * 2 ^ 4) % 2 ^ 16)) d3)
+              ]
+          ]
+      ]
+  ]
+
+-- Exact full 39-byte uncompressed IPv6 parser returning `(err_tag, segments)`.
+abbrev pub parse_ipv6_full_spec : List ℕ → ℕ × List ℕ
+parse_ipv6_full_spec s =
+  cond (eqb (length s) 0) (1, [])
+    (cond (eqb (length s) 39)
+      (elim (hex_group_spec s 0) [ | none ↦ (9, []) | some g0 ↦
+       cond (eqb (idx s 4) 58)
+         (elim (hex_group_spec s 5) [ | none ↦ (9, []) | some g1 ↦
+          cond (eqb (idx s 9) 58)
+            (elim (hex_group_spec s 10) [ | none ↦ (9, []) | some g2 ↦
+             cond (eqb (idx s 14) 58)
+               (elim (hex_group_spec s 15) [ | none ↦ (9, []) | some g3 ↦
+                cond (eqb (idx s 19) 58)
+                  (elim (hex_group_spec s 20) [ | none ↦ (9, []) | some g4 ↦
+                   cond (eqb (idx s 24) 58)
+                     (elim (hex_group_spec s 25) [ | none ↦ (9, []) | some g5 ↦
+                      cond (eqb (idx s 29) 58)
+                        (elim (hex_group_spec s 30) [ | none ↦ (9, []) | some g6 ↦
+                         cond (eqb (idx s 34) 58)
+                           (elim (hex_group_spec s 35) [ | none ↦ (9, []) | some g7 ↦
+                            (0, g0 ∷ g1 ∷ g2 ∷ g3 ∷ g4 ∷ g5 ∷ g6 ∷ g7 ∷ []) ])
+                           (5, []) ])
+                        (5, []) ])
+                     (5, []) ])
+                  (5, []) ])
+               (5, []) ])
+            (5, []) ])
+         (5, []) ])
+      (4, []))
+
+-- Exact per-segment IPv6 CIDR prefix match (`k ∈ 0..7`).
+abbrev pub ipv6_seg_match : List ℕ → List ℕ → ℕ → ℕ → Bool
+ipv6_seg_match net_s ip_s p k =
+  let start_bit = k * 16 in
+  cond (leb p start_bit) true
+    (let rem = p - start_bit in
+     cond (leb 16 rem)
+       (eqb (idx net_s k) (idx ip_s k))
+       (let mask = (65535 * 2 ^ (16 - rem)) % 2 ^ 16 in
+        eqb (bit_and (idx net_s k) mask) (bit_and (idx ip_s k) mask)))
+
+-- Exact 128-bit IPv6 CIDR containment across all 8 16-bit segments.
+abbrev pub ipv6_net_contains_spec : List ℕ → ℕ → List ℕ → Bool
+ipv6_net_contains_spec net_s p ip_s =
+  ipv6_seg_match net_s ip_s p 0
+    && ipv6_seg_match net_s ip_s p 1
+    && ipv6_seg_match net_s ip_s p 2
+    && ipv6_seg_match net_s ip_s p 3
+    && ipv6_seg_match net_s ip_s p 4
+    && ipv6_seg_match net_s ip_s p 5
+    && ipv6_seg_match net_s ip_s p 6
+    && ipv6_seg_match net_s ip_s p 7
+
+-- Exact decimal ASCII bytes of an octet (0..=255).
+abbrev pub octet_bytes_spec : ℕ → List ℕ
+octet_bytes_spec o =
+  cond (eqb o 0) (48 ∷ [])
+    (cond (leb 100 o)
+      ((48 + o / 100) ∷ (48 + (o % 100) / 10) ∷ (48 + o % 10) ∷ [])
+      (cond (leb 10 o)
+        ((48 + o / 10) ∷ (48 + o % 10) ∷ [])
+        ((48 + o) ∷ [])))
+
+-- Exact ASCII dotted-quad IPv4 formatting specification.
+abbrev pub format_ipv4_spec : List ℕ → List ℕ
+format_ipv4_spec o =
+  octet_bytes_spec (idx o 0) ++ (46 ∷ [])
+    ++ octet_bytes_spec (idx o 1) ++ (46 ∷ [])
+    ++ octet_bytes_spec (idx o 2) ++ (46 ∷ [])
+    ++ octet_bytes_spec (idx o 3)

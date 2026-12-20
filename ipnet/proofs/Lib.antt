@@ -1,7 +1,98 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.ipnet.crate.needs {𝓁} use
+    find_slash-returns-then-s-eq47-goal,
+    find_slash-loop-i-preserved-goal,
+    find_slash-returns-goal,
+    parse_ipv4_net-returns-in_err-ip-goal,
+    push_octet-returns-goal
+from Rattle.ipnet.specs use find_slash_spec, parse_ipv4_spec, parse_prefix4_spec, parse_ipv4_net_spec
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from native.List use drop, get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+pub find_slash-returns-then-s-eq47 : find_slash-returns-then-s-eq47-goal
+unfolding find_slash_spec
+find_slash-returns-then-s-eq47 known =
+  let hd = drop_cons known.args.s.now known.loop-i.i known.element-s.value known.element-s.is in
+  grind (default_tactic, hd)
+
+pub find_slash-loop-i-preserved : find_slash-loop-i-preserved-goal
+unfolding find_slash_spec
+find_slash-loop-i-preserved known =
+  let hd = drop_cons known.args.s.now known.loop-i.i known.element-s.value known.element-s.is in
+  grind (default_tactic, hd)
+
+pub find_slash-returns : find_slash-returns-goal
+unfolding find_slash_spec
+find_slash-returns known =
+  let hd = drop_all_nil known.args.s.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- Abstract helper: `(parse_ipv4_net_spec s).0` equals `ipr.0` whenever `ipr.0 > 0`.
+net_err_tag : (len_s : ℕ) (sl : ℕ) (ipr : ℕ × List ℕ) (p : Option ℕ)
+  → 0 < len_s
+  → 0 < ipr.0
+  → (cond {A = ℕ × List ℕ × ℕ} (eqb len_s 0) (1, [], 0)
+      (cond {A = ℕ × List ℕ × ℕ} (eqb ipr.0 0)
+        (elim p [ | none ↦ (7, [], 0) | some pv ↦ (0, ipr.1, pv) ])
+        (ipr.0, [], 0))).0 ≡ ipr.0
+net_err_tag len_s _ ipr _ hl hg = grind only (hl, hg)
+
+pub parse_ipv4_net-returns-in_err-ip : parse_ipv4_net-returns-in_err-ip-goal
+parse_ipv4_net-returns-in_err-ip known =
+  let hr = known.parse_ipv4-ip.ensures.value in
+  let ipr = parse_ipv4_spec known.index.result.now in
+  let hle : ipr.0 ≤ 6 = hr.0 in
+  let hgt : 0 < ipr.0 = grind only (hr.1, known.in_err-ip.is) in
+  let htag : (parse_ipv4_net_spec known.args.s.now).0 ≡ ipr.0 =
+    let h1 = net_err_tag (length known.args.s.now) known.in-Some.field-0 ipr (parse_prefix4_spec (drop (known.in-Some.field-0 + 1) known.args.s.now)) (grind only (known.is_empty.ensures.value, known.if-is_empty.is)) hgt in
+    grind only (h1, known.find_slash.ensures.value, known.in-Some.is, known.index.ensures.value) in
+  (λ h0. absurd (omega only (htag, hgt, h0)),
+   λ h1. grind only (htag, h1, hr.1, known.in_err-ip.is),
+   λ h2. grind only (htag, h2, hr.1, known.in_err-ip.is),
+   λ h3. grind only (htag, h3, hr.1, known.in_err-ip.is),
+   λ h4. grind only (htag, h4, hr.1, known.in_err-ip.is),
+   λ h5. grind only (htag, h5, hr.1, known.in_err-ip.is),
+   λ h6. grind only (htag, h6, hr.1, known.in_err-ip.is),
+   λ h7. absurd (omega only (htag, hle, h7)))
+
+pub push_octet-returns : push_octet-returns-goal
+push_octet-returns known =
+  let o = known.args.octet in
+  let h1 = list_append_assoc known.args.out.old ((48 + o / 100) ∷ []) ((48 + (o % 100) / 10) ∷ (48 + o % 10) ∷ []) in
+  let h2 = list_append_assoc (known.args.out.old ++ ((48 + o / 100) ∷ [])) ((48 + (o % 100) / 10) ∷ []) ((48 + o % 10) ∷ []) in
+  let h3 = list_append_assoc known.args.out.old ((48 + o / 10) ∷ []) ((48 + o % 10) ∷ []) in
+  grind (default_tactic, h1, h2, h3)

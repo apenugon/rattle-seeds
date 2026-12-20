@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌
+from std.Option use none, some
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.ipnet.crate.given use find_slash-given
+from Rattle.ipnet.specs use find_slash_spec
+from native.List use drop
+
+abbrev pub find_slash : find_slash-given {𝓁, _}
+find_slash = record {
+  loop-i = λ now.
+    find_slash_spec now.args.s.now
+      ≡ elim (find_slash_spec (drop now.i now.args.s.now)) [
+          | none ↦ none
+          | some k ↦ some (now.i + k)
+        ];
+}
