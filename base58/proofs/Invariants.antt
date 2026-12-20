@@ -1,0 +1,84 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌++◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.base58.crate.given use
+    is_valid_base58-given,
+    count_leading_zeros-given,
+    count_leading_ones-given,
+    push_u64_b58-size-type,
+    decode_u64-given,
+    mul256_add_step-given,
+    encode-given,
+    mul58_add_step-given,
+    decode-given
+from Rattle.base58.specs use
+    all_valid_b58, leading_zeros_spec, leading_ones_spec,
+    decode_u64_loop, decode_u64_spec,
+    mul256_add_b58, encode_limbs_spec, rev_map_b58,
+    mul58_add_b256, decode_limbs_spec, rev_list
+from native.List use drop, length, replicate, take
+
+abbrev pub is_valid_base58 : is_valid_base58-given {𝓁, _}
+is_valid_base58 = record {
+  loop-i = λ now.
+    all_valid_b58 (drop now.i now.args.input.now) ≡ all_valid_b58 now.args.input.now;
+}
+
+abbrev pub count_leading_zeros : count_leading_zeros-given {𝓁, _}
+count_leading_zeros = record {
+  loop-i = λ now.
+    now.i + leading_zeros_spec (drop now.i now.args.input.now) ≡ leading_zeros_spec now.args.input.now;
+}
+
+abbrev pub count_leading_ones : count_leading_ones-given {𝓁, _}
+count_leading_ones = record {
+  loop-i = λ now.
+    now.i + leading_ones_spec (drop now.i now.args.input.now) ≡ leading_ones_spec now.args.input.now;
+}
+
+abbrev pub push_u64_b58-size : push_u64_b58-size-type {𝓁}
+push_u64_b58-size fuel _ _ = fuel
+
+abbrev pub decode_u64 : decode_u64-given {𝓁, _}
+decode_u64 = record {
+  loop-i = λ now.
+    decode_u64_loop now.acc (drop now.i now.args.input.now) ≡ decode_u64_spec now.args.input.now;
+}
+
+abbrev pub mul256_add_step : mul256_add_step-given {𝓁, _}
+mul256_add_step = record {
+  loop-i = λ now.
+    (now.carry < 2000)
+    × (now.out ++ mul256_add_b58 (drop now.i now.args.limbs.now) now.carry
+        ≡ mul256_add_b58 now.args.limbs.now now.args.byte);
+}
+
+abbrev pub encode : encode-given {𝓁, _}
+encode = record {
+  loop-i = λ now.
+    encode_limbs_spec (drop now.i now.rest.now) now.limbs
+      ≡ encode_limbs_spec now.rest.now [];
+  loop-k = λ now.
+    now.out ++ rev_map_b58 (take (now.m - now.k) now.limbs)
+      ≡ replicate now.zeros 49 ++ rev_map_b58 now.limbs;
+}
+
+abbrev pub mul58_add_step : mul58_add_step-given {𝓁, _}
+mul58_add_step = record {
+  loop-i = λ now.
+    (now.carry < 58)
+    × (now.out ++ mul58_add_b256 (drop now.i now.args.limbs.now) now.carry
+        ≡ mul58_add_b256 now.args.limbs.now now.args.digit);
+}
+
+abbrev pub decode : decode-given {𝓁, _}
+decode = record {
+  loop-i = λ now.
+    decode_limbs_spec (drop now.i now.rest.now) now.limbs
+      ≡ decode_limbs_spec now.rest.now [];
+  loop-k = λ now.
+    now.out ++ rev_list (take (now.m - now.k) now.limbs)
+      ≡ replicate now.ones 0 ++ rev_list now.limbs;
+}

@@ -1,0 +1,299 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base58.crate.needs {𝓁} use
+    is_valid_base58-returns-then-is_none-goal,
+    is_valid_base58-loop-i-preserved-goal,
+    is_valid_base58-returns-goal,
+    count_leading_zeros-returns-then-input-ne0-goal,
+    count_leading_zeros-loop-i-preserved-goal,
+    count_leading_zeros-returns-goal,
+    count_leading_ones-returns-then-input-ne49-goal,
+    count_leading_ones-loop-i-preserved-goal,
+    count_leading_ones-returns-goal,
+    push_u64_b58-returns-then-fuel-eq0-goal,
+    push_u64_b58-returns-goal,
+    decode_u64-returns-in-None-goal,
+    decode_u64-returns-then-acc-d-goal,
+    decode_u64-loop-i-preserved-goal,
+    decode_u64-returns-goal,
+    mul256_add_step-loop-i-preserved-goal,
+    mul256_add_step-returns-goal,
+    encode-loop-i-preserved-goal,
+    encode-loop-k-init-goal,
+    encode-loop-k-preserved-goal,
+    encode-returns-goal,
+    mul58_add_step-loop-i-preserved-goal,
+    mul58_add_step-returns-goal,
+    decode-returns-in-None-goal,
+    decode-loop-i-preserved-goal,
+    decode-loop-k-init-goal,
+    decode-loop-k-preserved-goal,
+    decode-returns-goal
+from Rattle.base58.specs use
+    b58_char_or_zero, all_valid_b58, leading_zeros_spec, leading_ones_spec,
+    u64_b58_loop, decode_u64_loop, mul256_add_b58, encode_limbs_spec,
+    rev_map_b58, mul58_add_b256, decode_limbs_spec, rev_list
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Structural list helpers
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+take_snoc_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (x ∷ xs) zero v h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+rev_map_snoc : (xs : List ℕ) (d : ℕ)
+  → rev_map_b58 (xs ++ (d ∷ [])) ≡ b58_char_or_zero d ∷ rev_map_b58 xs
+unfolding rev_map_b58
+rev_map_snoc [] _ = refl
+rev_map_snoc (x ∷ xs) d =
+  let ih = rev_map_snoc xs d in
+  grind only ih
+
+rev_list_snoc : (xs : List ℕ) (x : ℕ)
+  → rev_list (xs ++ (x ∷ [])) ≡ x ∷ rev_list xs
+unfolding rev_list
+rev_list_snoc [] _ = refl
+rev_list_snoc (y ∷ xs) x =
+  let ih = rev_list_snoc xs x in
+  grind only ih
+
+u64_b58_step : (fuel : ℕ) (v : ℕ)
+  → 0 < fuel
+  → u64_b58_loop fuel v ≡
+      cond (ltb v 58)
+        (b58_char_or_zero v ∷ [])
+        (u64_b58_loop (fuel - 1) (v / 58) ++ (b58_char_or_zero (v % 58) ∷ []))
+unfolding u64_b58_loop
+u64_b58_step zero _ h = absurd (omega only h)
+u64_b58_step (suc k) v _ = grind
+
+-- 1. is_valid_base58
+pub is_valid_base58-returns-then-is_none : is_valid_base58-returns-then-is_none-goal
+unfolding all_valid_b58
+is_valid_base58-returns-then-is_none known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub is_valid_base58-loop-i-preserved : is_valid_base58-loop-i-preserved-goal
+unfolding all_valid_b58
+is_valid_base58-loop-i-preserved known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub is_valid_base58-returns : is_valid_base58-returns-goal
+unfolding all_valid_b58
+is_valid_base58-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 2. count_leading_zeros & count_leading_ones
+pub count_leading_zeros-returns-then-input-ne0 : count_leading_zeros-returns-then-input-ne0-goal
+unfolding leading_zeros_spec
+count_leading_zeros-returns-then-input-ne0 known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub count_leading_zeros-loop-i-preserved : count_leading_zeros-loop-i-preserved-goal
+unfolding leading_zeros_spec
+count_leading_zeros-loop-i-preserved known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub count_leading_zeros-returns : count_leading_zeros-returns-goal
+unfolding leading_zeros_spec
+count_leading_zeros-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub count_leading_ones-returns-then-input-ne49 : count_leading_ones-returns-then-input-ne49-goal
+unfolding leading_ones_spec
+count_leading_ones-returns-then-input-ne49 known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub count_leading_ones-loop-i-preserved : count_leading_ones-loop-i-preserved-goal
+unfolding leading_ones_spec
+count_leading_ones-loop-i-preserved known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub count_leading_ones-returns : count_leading_ones-returns-goal
+unfolding leading_ones_spec
+count_leading_ones-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 3. encode_u64 & decode_u64
+pub push_u64_b58-returns-then-fuel-eq0 : push_u64_b58-returns-then-fuel-eq0-goal
+unfolding u64_b58_loop
+push_u64_b58-returns-then-fuel-eq0 known =
+  let hn = list_append_nil known.args.out.old in
+  grind (default_tactic, hn)
+
+pub push_u64_b58-returns : push_u64_b58-returns-goal
+push_u64_b58-returns known =
+  let hs = u64_b58_step known.args.fuel known.args.v (omega) in
+  let ha = list_append_assoc known.args.out.old (u64_b58_loop (known.args.fuel - 1) (known.args.v / 58)) (b58_char_or_zero (known.args.v % 58) ∷ []) in
+  grind (default_tactic, hs, ha)
+
+pub decode_u64-returns-in-None : decode_u64-returns-in-None-goal
+unfolding decode_u64_loop
+decode_u64-returns-in-None known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub decode_u64-returns-then-acc-d : decode_u64-returns-then-acc-d-goal
+unfolding decode_u64_loop
+decode_u64-returns-then-acc-d known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub decode_u64-loop-i-preserved : decode_u64-loop-i-preserved-goal
+unfolding decode_u64_loop
+decode_u64-loop-i-preserved known =
+  let hd = drop_cons known.args.input.now known.loop-i.i known.element-input.value known.element-input.is in
+  grind (default_tactic, hd)
+
+pub decode_u64-returns : decode_u64-returns-goal
+unfolding decode_u64_loop
+decode_u64-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 4. arbitrary-length encode & decode
+pub mul256_add_step-loop-i-preserved : mul256_add_step-loop-i-preserved-goal
+unfolding mul256_add_b58
+mul256_add_step-loop-i-preserved known =
+  let hd = drop_cons known.deref.result.now known.loop-i.i known.element-value.value known.element-value.is in
+  let ha = list_append_assoc known.loop-i.out (((known.element-value.value * 256 + known.loop-i.carry) % 58) ∷ []) (mul256_add_b58 (drop (known.loop-i.i + 1) known.args.limbs.now) ((known.element-value.value * 256 + known.loop-i.carry) / 58)) in
+  grind (default_tactic, hd, ha)
+
+pub mul256_add_step-returns : mul256_add_step-returns-goal
+unfolding mul256_add_b58
+mul256_add_step-returns known =
+  let hd = drop_all_nil known.args.limbs.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  let ha = list_append_assoc known.loop-i.out ((known.loop-i.carry % 58) ∷ []) (((known.loop-i.carry / 58) % 58) ∷ []) in
+  grind (default_tactic, hd, hn, ha)
+
+pub encode-loop-i-preserved : encode-loop-i-preserved-goal
+unfolding encode_limbs_spec
+encode-loop-i-preserved known =
+  let hd = drop_cons known.index-rest.result.now known.loop-i.i known.element-rest.value known.element-rest.is in
+  grind (default_tactic, hd)
+
+pub encode-loop-k-init : encode-loop-k-init-goal
+encode-loop-k-init known =
+  let ht = take_all known.loop-i.limbs in
+  grind (default_tactic, ht)
+
+pub encode-loop-k-preserved : encode-loop-k-preserved-goal
+encode-loop-k-preserved known =
+  let idx = known.len-m.result - 1 - known.loop-k.k in
+  let hs = take_snoc known.deref-d.result.now idx known.element-value.value known.element-value.is in
+  let hr = rev_map_snoc (take idx known.loop-i.limbs) known.element-value.value in
+  let ha = list_append_assoc known.loop-k.out (b58_char_or_zero known.element-value.value ∷ []) (rev_map_b58 (take idx known.loop-i.limbs)) in
+  grind (default_tactic, hs, hr, ha)
+
+pub encode-returns : encode-returns-goal
+unfolding encode_limbs_spec rev_map_b58
+encode-returns known =
+  let hd = drop_all_nil known.index-rest.result.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-k.out in
+  grind (default_tactic, hd, hn)
+
+pub mul58_add_step-loop-i-preserved : mul58_add_step-loop-i-preserved-goal
+unfolding mul58_add_b256
+mul58_add_step-loop-i-preserved known =
+  let hd = drop_cons known.deref.result.now known.loop-i.i known.element-value.value known.element-value.is in
+  let ha = list_append_assoc known.loop-i.out (((known.element-value.value * 58 + known.loop-i.carry) % 256) ∷ []) (mul58_add_b256 (drop (known.loop-i.i + 1) known.args.limbs.now) ((known.element-value.value * 58 + known.loop-i.carry) / 256)) in
+  grind (default_tactic, hd, ha)
+
+pub mul58_add_step-returns : mul58_add_step-returns-goal
+unfolding mul58_add_b256
+mul58_add_step-returns known =
+  let hd = drop_all_nil known.args.limbs.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  grind (default_tactic, hd, hn)
+
+pub decode-returns-in-None : decode-returns-in-None-goal
+unfolding decode_limbs_spec
+decode-returns-in-None known =
+  let hd = drop_cons known.index-rest.result.now known.loop-i.i known.element-rest.value known.element-rest.is in
+  grind (default_tactic, hd)
+
+pub decode-loop-i-preserved : decode-loop-i-preserved-goal
+unfolding decode_limbs_spec
+decode-loop-i-preserved known =
+  let hd = drop_cons known.index-rest.result.now known.loop-i.i known.element-rest.value known.element-rest.is in
+  grind (default_tactic, hd)
+
+pub decode-loop-k-init : decode-loop-k-init-goal
+decode-loop-k-init known =
+  let ht = take_all known.loop-i.limbs in
+  grind (default_tactic, ht)
+
+pub decode-loop-k-preserved : decode-loop-k-preserved-goal
+decode-loop-k-preserved known =
+  let idx = known.len-m.result - 1 - known.loop-k.k in
+  let hs = take_snoc known.deref.result.now idx known.element-value.value known.element-value.is in
+  let hr = rev_list_snoc (take idx known.loop-i.limbs) known.element-value.value in
+  let ha = list_append_assoc known.loop-k.out (known.element-value.value ∷ []) (rev_list (take idx known.loop-i.limbs)) in
+  grind (default_tactic, hs, hr, ha)
+
+pub decode-returns : decode-returns-goal
+unfolding decode_limbs_spec rev_list
+decode-returns known =
+  let hd = drop_all_nil known.index-rest.result.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-k.out in
+  grind (default_tactic, hd, hn)

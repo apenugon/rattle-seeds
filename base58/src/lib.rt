@@ -1,0 +1,323 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `base58` — formally verified Bitcoin/Solana Base58 encoder & decoder.
+//!
+//! Alphabet: `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`
+//! (58 unambiguous ASCII characters excluding `0`, `O`, `I`, `l`).
+//! Pure `#[total]`, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.base58.specs use
+        b58_digit_char, b58_char_digit, b58_char_or_zero,
+        all_valid_b58, leading_zeros_spec, leading_ones_spec,
+        u64_b58_loop, encode_u64_spec, decode_u64_loop, decode_u64_spec,
+        mul256_add_b58, encode_limbs_spec, rev_map_b58, b58_encode_spec,
+        mul58_add_b256, decode_limbs_spec, rev_list, b58_decode_spec
+};
+
+/// Map a Base58 digit (`0..=57`) to its Bitcoin/Solana ASCII character (`None` for `>= 58`).
+#[total]
+#[inline(always)]
+pub fn digit_to_char(d: u8) -> Option<u8>
+    ensures { result ≡ b58_digit_char d }
+{
+    if d < 9 {
+        Some(d + 49)
+    } else if d < 17 {
+        Some(d + 56)
+    } else if d < 22 {
+        Some(d + 57)
+    } else if d < 33 {
+        Some(d + 58)
+    } else if d < 44 {
+        Some(d + 64)
+    } else if d < 58 {
+        Some(d + 65)
+    } else {
+        None
+    }
+}
+
+/// Inverse map: Bitcoin/Solana ASCII byte to its digit (`0..=57`), rejecting `0`, `O`, `I`, `l`.
+#[total]
+#[inline(always)]
+pub fn char_to_digit(b: u8) -> Option<u8>
+    ensures { result ≡ b58_char_digit b }
+{
+    if b >= 49 && b <= 57 {
+        Some(b - 49)
+    } else if b >= 65 && b <= 72 {
+        Some(b - 56)
+    } else if b >= 74 && b <= 78 {
+        Some(b - 57)
+    } else if b >= 80 && b <= 90 {
+        Some(b - 58)
+    } else if b >= 97 && b <= 107 {
+        Some(b - 64)
+    } else if b >= 109 && b <= 122 {
+        Some(b - 65)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` iff every byte in `input` belongs to the Bitcoin/Solana Base58 alphabet.
+#[total]
+pub fn is_valid_base58(input: &[u8]) -> bool
+    ensures { result ≡ all_valid_b58 input.now }
+{
+    for i in 0..input.len() {
+        if char_to_digit(input[i]).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Count leading `0x00` bytes in a raw byte slice.
+#[total]
+pub fn count_leading_zeros(input: &[u8]) -> usize
+    ensures { result ≡ leading_zeros_spec input.now }
+    ensures { result ≤ length input.now }
+{
+    let n = input.len();
+    for i in 0..n {
+        if input[i] != 0 {
+            return i;
+        }
+    }
+    n
+}
+
+/// Count leading `'1'` (ASCII 49) bytes in a Base58 string.
+#[total]
+pub fn count_leading_ones(input: &[u8]) -> usize
+    ensures { result ≡ leading_ones_spec input.now }
+    ensures { result ≤ length input.now }
+{
+    let n = input.len();
+    for i in 0..n {
+        if input[i] != b'1' {
+            return i;
+        }
+    }
+    n
+}
+
+#[total]
+fn push_u64_b58(fuel: u8, v: u64, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ u64_b58_loop fuel v }
+{
+    if fuel == 0 {
+        return;
+    }
+    if v < 58 {
+        let c = digit_to_char(v as u8).unwrap_or(0);
+        out.push(c);
+    } else {
+        push_u64_b58(fuel - 1, v / 58, out);
+        let c = digit_to_char((v % 58) as u8).unwrap_or(0);
+        out.push(c);
+    }
+}
+
+/// Encode a `u64` into minimal big-endian Bitcoin Base58 ASCII (`0` -> `b"1"`).
+#[total]
+pub fn encode_u64(v: u64) -> Vec<u8>
+    ensures { result ≡ encode_u64_spec v }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(11);
+    push_u64_b58(11, v, &mut out);
+    out
+}
+
+/// Strictly decode Bitcoin Base58 ASCII into a `u64` (rejecting empty input,
+/// invalid characters, and `u64` overflow).
+#[total]
+pub fn decode_u64(input: &[u8]) -> Option<u64>
+    ensures { result ≡ decode_u64_spec input.now }
+{
+    let n = input.len();
+    if n == 0 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for i in 0..n {
+        let d = match char_to_digit(input[i]) {
+            Some(v) => v as u64,
+            None => return None,
+        };
+        if acc > (u64::MAX - d) / 58 {
+            return None;
+        }
+        acc = acc * 58 + d;
+    }
+    Some(acc)
+}
+
+#[total]
+fn mul256_add_step(limbs: &Vec<u8>, byte: u8) -> Vec<u8>
+    ensures { result ≡ mul256_add_b58 limbs.now byte }
+{
+    let n = limbs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n + 2);
+    let mut carry: u32 = byte as u32;
+    for i in 0..n {
+        let val: u32 = (limbs[i] as u32) * 256 + carry;
+        out.push((val % 58) as u8);
+        carry = val / 58;
+    }
+    if carry > 0 {
+        out.push((carry % 58) as u8);
+        let q1 = carry / 58;
+        if q1 > 0 {
+            out.push((q1 % 58) as u8);
+        }
+    }
+    out
+}
+
+/// Encode arbitrary-length bytes into Bitcoin/Solana Base58, preserving
+/// leading `0x00` bytes as leading `'1'` characters.
+#[total]
+pub fn encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ b58_encode_spec input.now }
+{
+    let zeros = count_leading_zeros(input);
+    let rest = &input[zeros..];
+    let mut limbs: Vec<u8> = Vec::new();
+    for i in 0..rest.len() {
+        limbs = mul256_add_step(&limbs, rest[i]);
+    }
+    let mut out: Vec<u8> = vec![b'1'; zeros];
+    let m = limbs.len();
+    for k in 0..m {
+        let d = limbs[m - 1 - k];
+        out.push(digit_to_char(d).unwrap_or(0));
+    }
+    out
+}
+
+#[total]
+fn mul58_add_step(limbs: &Vec<u8>, digit: u8) -> Vec<u8>
+    requires { digit < 58 }
+    ensures { result ≡ mul58_add_b256 limbs.now digit }
+{
+    let n = limbs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n + 1);
+    let mut carry: u32 = digit as u32;
+    for i in 0..n {
+        let val: u32 = (limbs[i] as u32) * 58 + carry;
+        out.push((val % 256) as u8);
+        carry = val / 256;
+    }
+    if carry > 0 {
+        out.push((carry % 256) as u8);
+    }
+    out
+}
+
+/// Strictly decode arbitrary-length Bitcoin/Solana Base58 into raw bytes,
+/// preserving leading `'1'` characters as leading `0x00` bytes.
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ b58_decode_spec input.now }
+{
+    let ones = count_leading_ones(input);
+    let rest = &input[ones..];
+    let mut limbs: Vec<u8> = Vec::new();
+    for i in 0..rest.len() {
+        let d = match char_to_digit(rest[i]) {
+            Some(v) => v,
+            None => return None,
+        };
+        limbs = mul58_add_step(&limbs, d);
+    }
+    let mut out: Vec<u8> = vec![0u8; ones];
+    let m = limbs.len();
+    for k in 0..m {
+        out.push(limbs[m - 1 - k]);
+    }
+    Some(out)
+}
+
+// ===========================================================================
+// Executable Unit Tests (official Bitcoin / Solana Base58 test vectors)
+// ===========================================================================
+
+#[test]
+fn test_alphabet_bijection() {
+    let alpha = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    assert_eq!(alpha.len(), 58);
+    for d in 0u8..58u8 {
+        let c = digit_to_char(d).unwrap();
+        assert_eq!(c, alpha[d as usize]);
+        assert_eq!(char_to_digit(c), Some(d));
+    }
+    assert_eq!(digit_to_char(58), None);
+    assert_eq!(digit_to_char(255), None);
+    // Look-alikes rejected:
+    assert_eq!(char_to_digit(b'0'), None);
+    assert_eq!(char_to_digit(b'O'), None);
+    assert_eq!(char_to_digit(b'I'), None);
+    assert_eq!(char_to_digit(b'l'), None);
+}
+
+#[test]
+fn test_validity_and_leading_counts() {
+    assert!(is_valid_base58(b""));
+    assert!(is_valid_base58(b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"));
+    assert!(!is_valid_base58(b"1230"));
+    assert!(!is_valid_base58(b"123O"));
+    assert!(!is_valid_base58(b"123I"));
+    assert!(!is_valid_base58(b"123l"));
+
+    assert_eq!(count_leading_zeros(b""), 0);
+    assert_eq!(count_leading_zeros(&[0, 0, 1, 0]), 2);
+    assert_eq!(count_leading_ones(b""), 0);
+    assert_eq!(count_leading_ones(b"111abc1"), 3);
+}
+
+#[test]
+fn test_u64_codec() {
+    assert_eq!(encode_u64(0).as_slice(), b"1");
+    assert_eq!(encode_u64(57).as_slice(), b"z");
+    assert_eq!(encode_u64(58).as_slice(), b"21");
+    assert_eq!(encode_u64(u64::MAX).as_slice(), b"jpXCZedGfVQ");
+
+    assert_eq!(decode_u64(b"1"), Some(0));
+    assert_eq!(decode_u64(b"z"), Some(57));
+    assert_eq!(decode_u64(b"21"), Some(58));
+    assert_eq!(decode_u64(b"jpXCZedGfVQ"), Some(u64::MAX));
+    assert_eq!(decode_u64(b"jpXCZedGfVR"), None); // u64::MAX + 1 overflow
+    assert_eq!(decode_u64(b""), None);
+    assert_eq!(decode_u64(b"0"), None);
+}
+
+#[test]
+fn test_official_bitcoin_vectors() {
+    assert_eq!(encode(b"").as_slice(), b"");
+    assert_eq!(encode(&[0]).as_slice(), b"1");
+    assert_eq!(encode(&[0, 0]).as_slice(), b"11");
+    assert_eq!(encode(b"Hello World!").as_slice(), b"2NEpo7TZRRrLZSi2U");
+    assert_eq!(
+        encode(b"The quick brown fox jumps over the lazy dog.").as_slice(),
+        b"USm3fpXnKG5EUBx2ndxBDMPVciP5hGey2Jh4NDv6gmeo1LkMeiKrLJUUBk6Z"
+    );
+
+    assert_eq!(decode(b"").unwrap().as_slice(), b"");
+    assert_eq!(decode(b"1").unwrap().as_slice(), &[0]);
+    assert_eq!(decode(b"11").unwrap().as_slice(), &[0, 0]);
+    assert_eq!(decode(b"2NEpo7TZRRrLZSi2U").unwrap().as_slice(), b"Hello World!");
+    assert_eq!(
+        decode(b"USm3fpXnKG5EUBx2ndxBDMPVciP5hGey2Jh4NDv6gmeo1LkMeiKrLJUUBk6Z").unwrap().as_slice(),
+        b"The quick brown fox jumps over the lazy dog."
+    );
+    assert_eq!(decode(b"2NEpo7TZ0RrLZSi2U"), None);
+}

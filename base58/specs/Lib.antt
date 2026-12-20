@@ -1,0 +1,150 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical Bitcoin/Solana Base58 specification (`base58`):
+-- Alphabet: `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`
+--   0..=8   -> '1'..'9' (49..=57)   [+49]
+--   9..=16  -> 'A'..'H' (65..=72)   [+56]
+--   17..=21 -> 'J'..'N' (74..=78)   [+57]
+--   22..=32 -> 'P'..'Z' (80..=90)   [+58]
+--   33..=43 -> 'a'..'k' (97..=107)  [+64]
+--   44..=57 -> 'm'..'z' (109..=122) [+65]
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub U64_MAX : ℕ
+U64_MAX = 18446744073709551615
+
+-- Exact digit (0..=57) -> ASCII bijection.
+abbrev pub b58_digit_char : ℕ → Option ℕ
+b58_digit_char d =
+  cond (ltb d 9) (some (d + 49))
+    (cond (ltb d 17) (some (d + 56))
+      (cond (ltb d 22) (some (d + 57))
+        (cond (ltb d 33) (some (d + 58))
+          (cond (ltb d 44) (some (d + 64))
+            (cond (ltb d 58) (some (d + 65)) none)))))
+
+-- Exact ASCII -> digit (0..=57) inverse (rejects '0', 'O', 'I', 'l', etc.).
+abbrev pub b58_char_digit : ℕ → Option ℕ
+b58_char_digit c =
+  cond (leb 49 c && leb c 57) (some (c - 49))
+    (cond (leb 65 c && leb c 72) (some (c - 56))
+      (cond (leb 74 c && leb c 78) (some (c - 57))
+        (cond (leb 80 c && leb c 90) (some (c - 58))
+          (cond (leb 97 c && leb c 107) (some (c - 64))
+            (cond (leb 109 c && leb c 122) (some (c - 65)) none)))))
+
+abbrev pub b58_digit_or_zero : ℕ → ℕ
+b58_digit_or_zero c = elim (b58_char_digit c) [ | none ↦ 0 | some d ↦ d ]
+
+abbrev pub b58_char_or_zero : ℕ → ℕ
+b58_char_or_zero d = elim (b58_digit_char d) [ | none ↦ 0 | some c ↦ c ]
+
+abbrev pub b58_valid_char : ℕ → Bool
+b58_valid_char c = elim (b58_char_digit c) [ | none ↦ false | some _ ↦ true ]
+
+-- Exact recursive validity predicate.
+unfoldable pub all_valid_b58 : List ℕ → Bool
+all_valid_b58 [] = true
+all_valid_b58 (b ∷ rest) = cond (b58_valid_char b) (all_valid_b58 rest) false
+
+-- Exact leading 0x00 counter (for binary input).
+unfoldable pub leading_zeros_spec : List ℕ → ℕ
+leading_zeros_spec [] = 0
+leading_zeros_spec (b ∷ rest) = cond (eqb b 0) (1 + leading_zeros_spec rest) 0
+
+-- Exact leading '1' (ASCII 49) counter (for Base58 input).
+unfoldable pub leading_ones_spec : List ℕ → ℕ
+leading_ones_spec [] = 0
+leading_ones_spec (b ∷ rest) = cond (eqb b 49) (1 + leading_ones_spec rest) 0
+
+-- Exact u64 base-58 encoding (fuel 11 covers every u64: 58^11 > 2^64).
+unfoldable pub u64_b58_loop : ℕ → ℕ → List ℕ
+u64_b58_loop zero _ = []
+u64_b58_loop (suc fuel) v =
+  cond (ltb v 58)
+    (b58_char_or_zero v ∷ [])
+    (u64_b58_loop fuel (v / 58) ++ (b58_char_or_zero (v % 58) ∷ []))
+
+abbrev pub encode_u64_spec : ℕ → List ℕ
+encode_u64_spec v = u64_b58_loop 11 v
+
+-- Exact strict u64 base-58 decoding (rejects empty, invalid chars, and u64 overflow).
+unfoldable pub decode_u64_loop : ℕ → List ℕ → Option ℕ
+decode_u64_loop acc [] = some acc
+decode_u64_loop acc (b ∷ rest) =
+  elim (b58_char_digit b) [
+    | none ↦ none
+    | some d ↦
+      let next = acc * 58 + d in
+      cond (leb next U64_MAX) (decode_u64_loop next rest) none
+  ]
+
+abbrev pub decode_u64_spec : List ℕ → Option ℕ
+decode_u64_spec [] = none
+decode_u64_spec (b ∷ rest) = decode_u64_loop 0 (b ∷ rest)
+
+-- Arbitrary-length Base58 encode: LSB-first base-58 limb multiply-by-256-add-byte.
+abbrev pub carry_b58_tail : ℕ → List ℕ
+carry_b58_tail c =
+  cond (eqb c 0)
+    []
+    (let q1 = c / 58 in
+     cond (eqb q1 0)
+       ((c % 58) ∷ [])
+       ((c % 58) ∷ (q1 % 58) ∷ []))
+
+unfoldable pub mul256_add_b58 : List ℕ → ℕ → List ℕ
+mul256_add_b58 [] carry = carry_b58_tail carry
+mul256_add_b58 (d ∷ rest) carry =
+  let val = d * 256 + carry in
+  (val % 58) ∷ mul256_add_b58 rest (val / 58)
+
+unfoldable pub encode_limbs_spec : List ℕ → List ℕ → List ℕ
+encode_limbs_spec [] limbs = limbs
+encode_limbs_spec (b ∷ rest) limbs = encode_limbs_spec rest (mul256_add_b58 limbs b)
+
+unfoldable pub rev_map_b58 : List ℕ → List ℕ
+rev_map_b58 [] = []
+rev_map_b58 (d ∷ rest) = rev_map_b58 rest ++ (b58_char_or_zero d ∷ [])
+
+abbrev pub b58_encode_spec : List ℕ → List ℕ
+b58_encode_spec input =
+  let z = leading_zeros_spec input in
+  replicate z 49 ++ rev_map_b58 (encode_limbs_spec (drop z input) [])
+
+-- Arbitrary-length Base58 decode: LSB-first base-256 limb multiply-by-58-add-digit.
+unfoldable pub mul58_add_b256 : List ℕ → ℕ → List ℕ
+mul58_add_b256 [] carry = cond (eqb carry 0) [] (carry ∷ [])
+mul58_add_b256 (x ∷ rest) carry =
+  let val = x * 58 + carry in
+  (val % 256) ∷ mul58_add_b256 rest (val / 256)
+
+unfoldable pub decode_limbs_spec : List ℕ → List ℕ → Option (List ℕ)
+decode_limbs_spec [] limbs = some limbs
+decode_limbs_spec (c ∷ rest) limbs =
+  elim (b58_char_digit c) [
+    | none ↦ none
+    | some d ↦ decode_limbs_spec rest (mul58_add_b256 limbs d)
+  ]
+
+unfoldable pub rev_list : List ℕ → List ℕ
+rev_list [] = []
+rev_list (x ∷ rest) = rev_list rest ++ (x ∷ [])
+
+abbrev pub b58_decode_spec : List ℕ → Option (List ℕ)
+b58_decode_spec input =
+  let ones = leading_ones_spec input in
+  elim (decode_limbs_spec (drop ones input) []) [
+    | none ↦ none
+    | some limbs ↦ some (replicate ones 0 ++ rev_list limbs)
+  ]
