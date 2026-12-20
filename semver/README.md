@@ -1,44 +1,28 @@
 # semver
 
-Formally verified SemVer 2.0 parser, formatter, lexicographic comparator, and Cargo-style requirement matcher.
+**100% mathematically spec-verified** (`4/4 full_spec`, `0` axioms, `0` holes, `2/2` proof-level mutants killed = `100.0%`) SemVer 2.0 parser, canonical formatter, lexicographic comparator, and Cargo-style requirement matcher for Rattle.
 
-| | |
-|---|---|
-| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` (4/4) |
-| Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
-| Runtime | zero `unsafe` |
+## Highlights
 
-## Install
+- **Grammar Pinned Exactly:** `specs/Lib.antt` proves the parser accepts precisely `MAJOR.MINOR.PATCH` with an optional leading `v`, no leading zeros, and `u64` overflow rejection (`parse_comp_spec` / `parse_ver_range_spec`) — `01.2.3`, `1.2`, `1.2.3.4`, and `-1.2.3` are all proved `InvalidFormat`.
+- **Full Cargo Requirement Semantics:** `matches` is proved equal to `matches_spec` over clauses `*`, exact, `=`, `^` (including the `^0.1.0` and `^0.0.3` edge cases), `>=`, `<=`, `>`, `<`, and comma-separated AND — whitespace-tolerant, with `Err` exactly on empty/malformed/dangling requirements.
+- **Total & Zero-`unsafe`:** every public function is `#[total]` with a value-level `ensures` tying the compiled result (including every error variant) to the AnTT spec.
 
-```sh
-maraca add semver
-```
+## Quick Start
+
+Add to `maraca.toml`:
 
 ```toml
 [dependencies]
 semver = "0.3.0"
 ```
 
-## Proven API (`specs/Lib.antt`)
-
-Grammar pinned exactly: strict `MAJOR.MINOR.PATCH` with optional leading `v`, no leading zeros, `u64` overflow rejection; requirement clauses `*`, exact, `=`, `^` (full Cargo caret semantics), `>=`, `<=`, `>`, `<`, and comma-separated AND clauses.
-
-| Function | Proven property |
-|---|---|
-| `parse_version(s) -> Result<Version, Error>` | equals `parse_comp_spec`-backed parse: exact `MAJOR.MINOR.PATCH` (optional `v`), rejects empty, wrong arity, non-digits, leading zeros (`01.2.3`), `Overflow` |
-| `format_version(v) -> String` | equals `format_version_spec`: exact canonical decimal ASCII rendering (exact inverse of `parse_version` modulo `v`) |
-| `compare(a, b) -> Ordering` | equals `compare_spec`: exact lexicographic major → minor → patch ordering |
-| `matches(req, v) -> Result<bool, Error>` | equals `matches_spec`: exact wildcard / exact / caret / comparison / comma-clause evaluation; `Err` on empty, malformed, or dangling-operator requirements |
-
-## Usage
-
 ```rust
-use semver::{compare, matches, parse_version, format_version, Version};
+use semver::{compare, format_version, matches, parse_version, Error, Version};
 
 assert_eq!(parse_version("1.2.3"), Ok(Version { major: 1, minor: 2, patch: 3 }));
 assert_eq!(parse_version("v1.2.3").unwrap().major, 1);
-assert_eq!(parse_version("01.2.3").unwrap_err(), Error::InvalidFormat);
+assert_eq!(parse_version("01.2.3"), Err(Error::InvalidFormat));
 assert_eq!(format_version(Version { major: 1, minor: 2, patch: 3 }), "1.2.3");
 
 assert_eq!(compare(
@@ -46,21 +30,32 @@ assert_eq!(compare(
     Version { major: 1, minor: 1, patch: 0 },
 ), core::cmp::Ordering::Less);
 
-// Cargo-style requirements, incl. exact caret edge cases
+// Cargo-style requirements, incl. caret edge cases
 let v = Version { major: 1, minor: 5, patch: 0 };
-assert_eq!(matches("^1.2.3", v), Ok(true));    // >=1.2.3, <2.0.0
+assert_eq!(matches("^1.2.3", v), Ok(true));           // >=1.2.3, <2.0.0
 assert_eq!(matches("^2.0.0", v), Ok(false));
 assert_eq!(matches(">=1.0.0, <2.0.0", v), Ok(true));
-assert_eq!(matches(">=1.0.0, <1.5.0", v), Ok(false));
-
-// Caret on 0.x and 0.0.x
-assert_eq!(matches("^0.1.0", Version { major: 0, minor: 1, patch: 9 }), Ok(true));
 assert_eq!(matches("^0.0.3", Version { major: 0, minor: 0, patch: 4 }), Ok(false));
 ```
 
-## Verify
+## Proven API (`specs/Lib.antt`)
 
-```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
-```
+| Function | Proven property |
+|---|---|
+| `parse_version(s: &str) -> Result<Version, Error>` | `Ok` exactly when `parse_ver_range_spec` returns tag `0` with exact components; `Err(Empty)` / `Err(InvalidFormat)` / `Err(Overflow)` per tag |
+| `format_version(v: Version) -> String` | equals `format_version_spec`: exact canonical decimal ASCII, inverse of `parse_version` modulo leading `v` |
+| `compare(a: Version, b: Version) -> Ordering` | equals `compare_spec`: exact lexicographic major → minor → patch ordering |
+| `matches(req: &str, v: Version) -> Result<bool, Error>` | equals `matches_spec`: exact wildcard / exact / caret / comparison / comma-AND evaluation; `Err` on empty, malformed, or dangling-operator requirements |
+
+## Verification Summary
+
+| Metric | Result |
+|---|---|
+| Policy Level | `full_spec` (`4/4` public functions — **100% Fully Spec-Verified**) |
+| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
+| Proof Mutation Testing | `2/2` mutants killed (`100.0%`) via `maraca audit --mutate` |
+| Unit Tests | `11/11` passing |
+
+## License
+
+Apache-2.0 — see the workspace [LICENSE](../LICENSE).
