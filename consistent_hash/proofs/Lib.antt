@@ -1,0 +1,163 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.consistent_hash.crate.needs use
+    jump_hash-loop-j-preserved-goal,
+    jump_hash-loop-j-smaller-goal,
+    jump_hash-returns-goal,
+    rendezvous_select-loop-i-preserved-goal,
+    rendezvous_select-returns-goal,
+    rendezvous_top2-loop-i-preserved-goal,
+    rendezvous_top2-returns-goal,
+    ring_lookup-loop-lo-preserved-goal,
+    ring_lookup-returns-goal
+from Rattle.consistent_hash.specs use
+    POW2_31, POW2_33, idx, jump_step_spec, jump_next_j, jump_go, jump_hash_spec,
+    hrw_score_spec, hrw_best_go, hrw_top2_go, ring_scan_go
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Key progress lemma for Jump Consistent Hash:
+-- Because `k_next < 2^64`, `k_next / 2^33 < 2^31`, so `denom = k_next / 2^33 + 1 ≤ 2^31`,
+-- hence `((j + 1) * 2^31) / denom ≥ j + 1 > j`.
+jump_strict_inc : (j k_next : ℕ) → k_next < 18446744073709551616
+  → j + 1 ≤ jump_next_j j k_next
+jump_strict_inc j k_next hk =
+  let hd : k_next / POW2_33 + 1 ≤ POW2_31 = grind only hk in
+  let hm : (j + 1) * (k_next / POW2_33 + 1) ≤ (j + 1) * POW2_31 = grind only hd in
+  grind only (hd, hm)
+
+-- Fuel independence of `jump_go`: once `n - j ≤ fuel`, any larger fuel gives the identical result.
+jump_go_fuel_indep : (f1 f2 key n b j : ℕ)
+  → key < 18446744073709551616
+  → n - j ≤ f1 → n - j ≤ f2
+  → jump_go key n b j f1 ≡ jump_go key n b j f2
+unfolding jump_go
+jump_go_fuel_indep zero zero _ _ _ _ _ _ _ = grind
+jump_go_fuel_indep zero (suc _) _ n _ j _ h1 _ = grind only h1
+jump_go_fuel_indep (suc _) zero _ n _ j _ _ h2 = grind only h2
+jump_go_fuel_indep (suc f1) (suc f2) key n b j _ h1 h2 =
+  let k2 = jump_step_spec key in
+  let hk2 : k2 < 18446744073709551616 = grind in
+  let hinc = jump_strict_inc j k2 hk2 in
+  let ih = jump_go_fuel_indep f1 f2 k2 n j (jump_next_j j k2) hk2 (grind only (h1, hinc)) (grind only (h2, hinc)) in
+  grind only (h1, h2, hinc, ih)
+
+jump_go_step : (key n b j fuel : ℕ) → 0 < fuel
+  → jump_go key n b j fuel ≡
+      cond (ltb j n) (jump_go (jump_step_spec key) n j (jump_next_j j (jump_step_spec key)) (fuel - 1)) b
+unfolding jump_go
+jump_go_step _ _ _ _ zero h = absurd (grind only h)
+jump_go_step _ _ _ _ (suc _) _ = grind
+
+hrw_best_step : (key nodes : List ℕ) (i best_i best_s rem : ℕ) → 0 < rem
+  → hrw_best_go key nodes i best_i best_s rem ≡
+      let s = hrw_score_spec key (idx nodes i) in
+      cond (ltb best_s s)
+        (hrw_best_go key nodes (i + 1) i s (rem - 1))
+        (hrw_best_go key nodes (i + 1) best_i best_s (rem - 1))
+unfolding hrw_best_go
+hrw_best_step _ _ _ _ _ zero h = absurd (grind only h)
+hrw_best_step _ _ _ _ _ (suc _) _ = grind
+
+hrw_top2_step : (key nodes : List ℕ) (i p_i p_s s_i s_s rem : ℕ) → 0 < rem
+  → hrw_top2_go key nodes i p_i p_s s_i s_s rem ≡
+      let sc = hrw_score_spec key (idx nodes i) in
+      cond (ltb p_s sc)
+        (hrw_top2_go key nodes (i + 1) i sc p_i p_s (rem - 1))
+        (cond (ltb s_s sc)
+          (hrw_top2_go key nodes (i + 1) p_i p_s i sc (rem - 1))
+          (hrw_top2_go key nodes (i + 1) p_i p_s s_i s_s (rem - 1)))
+unfolding hrw_top2_go
+hrw_top2_step _ _ _ _ _ _ _ zero h = absurd (grind only h)
+hrw_top2_step _ _ _ _ _ _ _ (suc _) _ = grind
+
+-- Equivalence of linear clockwise ring scan with the binary-search boundary `lo`:
+-- Case 1: `lo < length xs`, all `k < lo` have `xs[k] < key_hash`, and `key_hash ≤ xs[lo]` -> scan returns `lo`.
+ring_scan_hits_aux : (xs : List ℕ) (key_hash lo i rem : ℕ) (lt : Bool)
+  → lt ≡ ltb i lo
+  → i ≤ lo → lo < i + rem
+  → ((k : ℕ) → k < lo → idx xs k < key_hash)
+  → key_hash ≤ idx xs lo
+  → ring_scan_go xs key_hash i rem ≡ lo
+unfolding ring_scan_go
+ring_scan_hits_aux _ _ _ _ zero _ _ hle hlt _ _ = absurd (grind only (hle, hlt))
+ring_scan_hits_aux xs key_hash lo i (suc rem) false heq hle hlt _ hhit =
+  grind only (heq, hle, hlt, hhit)
+ring_scan_hits_aux xs key_hash lo i (suc rem) true heq hle hlt hbelow hhit =
+  let hstep = hbelow i (grind only heq) in
+  let ih = ring_scan_hits_aux xs key_hash lo (i + 1) rem (ltb (i + 1) lo) refl (grind only heq) (grind only hlt) hbelow hhit in
+  grind only (heq, hle, hlt, hstep, ih)
+
+ring_scan_hits : (xs : List ℕ) (key_hash lo i rem : ℕ)
+  → i ≤ lo → lo < i + rem
+  → ((k : ℕ) → k < lo → idx xs k < key_hash)
+  → key_hash ≤ idx xs lo
+  → ring_scan_go xs key_hash i rem ≡ lo
+ring_scan_hits xs key_hash lo i rem =
+  ring_scan_hits_aux xs key_hash lo i rem (ltb i lo) refl
+
+-- Case 2: all `k < i + rem` have `xs[k] < key_hash` -> scan wraps around and returns `0`.
+ring_scan_wraps : (xs : List ℕ) (key_hash i rem : ℕ)
+  → ((k : ℕ) → k < i + rem → idx xs k < key_hash)
+  → ring_scan_go xs key_hash i rem ≡ 0
+unfolding ring_scan_go
+ring_scan_wraps _ _ _ zero _ = refl
+ring_scan_wraps xs key_hash i (suc rem) hbelow =
+  let hstep = hbelow i (grind) in
+  let ih = ring_scan_wraps xs key_hash (i + 1) rem (λ k hk. hbelow k (grind only hk)) in
+  grind only (hstep, ih)
+
+pub jump_hash-loop-j-smaller : jump_hash-loop-j-smaller-goal {𝓁}
+jump_hash-loop-j-smaller known =
+  let hinc = jump_strict_inc known.loop-j.j known.jump_step-k.result (grind) in
+  grind (hinc)
+
+pub jump_hash-loop-j-preserved : jump_hash-loop-j-preserved-goal {𝓁}
+jump_hash-loop-j-preserved known =
+  let hinc = jump_strict_inc known.loop-j.j known.jump_step-k.result (grind) in
+  let hs = jump_go_step known.loop-j.k known.n.result known.loop-j.b known.loop-j.j (known.n.result - known.loop-j.j) (grind) in
+  let hfi = jump_go_fuel_indep (known.n.result - known.j.result) (known.n.result - known.loop-j.j - 1)
+               known.jump_step-k.result known.n.result known.loop-j.j known.j.result
+               (grind) (grind) (grind (hinc)) in
+  grind (hinc, hs, hfi)
+
+pub jump_hash-returns : jump_hash-returns-goal {𝓁}
+unfolding jump_go
+jump_hash-returns known = grind
+
+pub rendezvous_select-loop-i-preserved : rendezvous_select-loop-i-preserved-goal {𝓁}
+rendezvous_select-loop-i-preserved known =
+  let hs = hrw_best_step known.args.key.now known.args.nodes.now known.loop-i.i known.loop-i.best_i known.loop-i.best_s (known.len-n.result - known.loop-i.i) (grind) in
+  grind (hs)
+
+pub rendezvous_select-returns : rendezvous_select-returns-goal {𝓁}
+unfolding hrw_best_go
+rendezvous_select-returns known = grind
+
+pub rendezvous_top2-loop-i-preserved : rendezvous_top2-loop-i-preserved-goal {𝓁}
+rendezvous_top2-loop-i-preserved known =
+  let hs = hrw_top2_step known.args.key.now known.args.nodes.now known.loop-i.i known.loop-i.p_i known.loop-i.p_s known.loop-i.s_i known.loop-i.s_s (known.len-n.result - known.loop-i.i) (grind) in
+  grind (hs)
+
+pub rendezvous_top2-returns : rendezvous_top2-returns-goal {𝓁}
+unfolding hrw_top2_go
+rendezvous_top2-returns known = grind
+
+pub ring_lookup-loop-lo-preserved : ring_lookup-loop-lo-preserved-goal {𝓁}
+ring_lookup-loop-lo-preserved known =
+  (grind, grind, (λ k hk. grind (known.requires k known.mid.result)), (λ hh. grind))
+
+pub ring_lookup-returns : ring_lookup-returns-goal {𝓁}
+ring_lookup-returns known =
+  let hhits = ring_scan_hits known.args.ring_tokens.now known.args.key_hash known.loop-lo.lo 0 known.len-n.result in
+  let hwraps = ring_scan_wraps known.args.ring_tokens.now known.args.key_hash 0 known.len-n.result in
+  grind (hhits, hwraps)

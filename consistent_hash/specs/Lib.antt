@@ -1,0 +1,123 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `consistent_hash`:
+--   1. Exact Lamping-Veach (2014) Jump Consistent Hash (64-bit LCG + exact integer step)
+--   2. Exact Rendezvous / Highest Random Weight (HRW) primary & top-2 replica selection
+--      composing verified `Rattle.xxhash.specs.xxh64_spec`
+--   3. Exact clockwise consistent hash ring lookup specification (linear reference scan)
+--      proved equivalent to the O(log N) binary search implementation
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.xxhash.specs use xxh64_spec
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub U64_MOD : ℕ
+U64_MOD = 18446744073709551616
+
+abbrev pub JUMP_MULT : ℕ
+JUMP_MULT = 2862933555777941757
+
+abbrev pub POW2_31 : ℕ
+POW2_31 = 2147483648
+
+abbrev pub POW2_33 : ℕ
+POW2_33 = 8589934592
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- ===========================================================================
+-- 1. Google Jump Consistent Hash (Lamping & Veach 2014)
+-- ===========================================================================
+
+abbrev pub jump_step_spec : ℕ → ℕ
+jump_step_spec k = (k * JUMP_MULT + 1) % U64_MOD
+
+abbrev pub jump_next_j : ℕ → ℕ → ℕ
+jump_next_j b k_next = ((b + 1) * POW2_31) / (k_next / POW2_33 + 1)
+
+unfoldable pub jump_go : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+jump_go _ _ b _ zero = b
+jump_go key num_buckets b j (suc fuel) =
+  cond (ltb j num_buckets)
+    (let k2 = jump_step_spec key in
+     let nj = jump_next_j j k2 in
+     jump_go k2 num_buckets j nj fuel)
+    b
+
+abbrev pub jump_hash_spec : ℕ → ℕ → ℕ
+jump_hash_spec key num_buckets = jump_go key num_buckets 0 0 num_buckets
+
+abbrev pub jump_hash_bytes_spec : List ℕ → ℕ → ℕ
+jump_hash_bytes_spec key num_buckets = jump_hash_spec (xxh64_spec key 0) num_buckets
+
+-- ===========================================================================
+-- 2. Rendezvous / Highest Random Weight (HRW) Hashing
+-- ===========================================================================
+
+abbrev pub hrw_score_spec : List ℕ → ℕ → ℕ
+hrw_score_spec key node_id = xxh64_spec key node_id
+
+unfoldable pub hrw_best_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+hrw_best_go _ _ _ best_i _ zero = best_i
+hrw_best_go key nodes i best_i best_s (suc rem) =
+  let s = hrw_score_spec key (idx nodes i) in
+  cond (ltb best_s s)
+    (hrw_best_go key nodes (i + 1) i s rem)
+    (hrw_best_go key nodes (i + 1) best_i best_s rem)
+
+abbrev pub hrw_select_spec : List ℕ → List ℕ → Option ℕ
+hrw_select_spec key nodes =
+  cond (eqb (length nodes) 0) none
+    (some (hrw_best_go key nodes 1 0 (hrw_score_spec key (idx nodes 0)) (length nodes - 1)))
+
+-- Top-2 distinct nodes: (primary_idx, secondary_idx) with highest & second-highest HRW scores
+unfoldable pub hrw_top2_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+hrw_top2_go _ _ _ p_i _ s_i _ zero = (p_i, s_i)
+hrw_top2_go key nodes i p_i p_s s_i s_s (suc rem) =
+  let sc = hrw_score_spec key (idx nodes i) in
+  cond (ltb p_s sc)
+    (hrw_top2_go key nodes (i + 1) i sc p_i p_s rem)
+    (cond (ltb s_s sc)
+      (hrw_top2_go key nodes (i + 1) p_i p_s i sc rem)
+      (hrw_top2_go key nodes (i + 1) p_i p_s s_i s_s rem))
+
+abbrev pub hrw_top2_spec : List ℕ → List ℕ → Option (ℕ × ℕ)
+hrw_top2_spec key nodes =
+  cond (ltb (length nodes) 2) none
+    (let s0 = hrw_score_spec key (idx nodes 0) in
+     let s1 = hrw_score_spec key (idx nodes 1) in
+     let init = cond (ltb s0 s1)
+                  (hrw_top2_go key nodes 2 1 s1 0 s0 (length nodes - 2))
+                  (hrw_top2_go key nodes 2 0 s0 1 s1 (length nodes - 2)) in
+     some init)
+
+-- ===========================================================================
+-- 3. Consistent Hash Ring Clockwise Lookup (sorted ring -> O(log N) binary search)
+-- ===========================================================================
+
+-- Sorted non-decreasing predicate on ring token positions
+abbrev pub ring_sorted : List ℕ → Type 0
+ring_sorted xs = (i j : ℕ) → i ≤ j → j < length xs → idx xs i ≤ idx xs j
+
+-- Reference linear clockwise scan: first index i in [start, length xs) with key_hash <= xs[i],
+-- or wrap around to 0 if none exists.
+unfoldable pub ring_scan_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+ring_scan_go _ _ _ zero = 0
+ring_scan_go xs key_hash i (suc rem) =
+  cond (leb key_hash (idx xs i)) i (ring_scan_go xs key_hash (i + 1) rem)
+
+abbrev pub ring_lookup_spec : List ℕ → ℕ → Option ℕ
+ring_lookup_spec xs key_hash =
+  cond (eqb (length xs) 0) none (some (ring_scan_go xs key_hash 0 (length xs)))
+
+abbrev pub ring_lookup_bytes_spec : List ℕ → List ℕ → Option ℕ
+ring_lookup_bytes_spec xs key = ring_lookup_spec xs (xxh64_spec key 0)

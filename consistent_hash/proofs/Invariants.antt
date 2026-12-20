@@ -1,0 +1,54 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.consistent_hash.crate.given use
+    jump_hash-given,
+    rendezvous_select-given,
+    rendezvous_top2-given,
+    ring_lookup-given
+from Rattle.consistent_hash.specs use
+    idx, jump_go, jump_hash_spec, hrw_score_spec, hrw_best_go, hrw_top2_go
+from std.Path use ◌≡◌
+
+abbrev pub jump_hash : jump_hash-given {𝓁, _}
+jump_hash = record {
+  loop-j = λ now.
+    (now.b < now.n)
+    × (jump_go now.k now.n now.b now.j (now.n - now.j) ≡ jump_hash_spec now.args.key now.n);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub rendezvous_select : rendezvous_select-given {𝓁, _}
+rendezvous_select = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.best_i < now.n)
+    × (hrw_best_go now.args.key.now now.args.nodes.now now.i now.best_i now.best_s (now.n - now.i)
+        ≡ hrw_best_go now.args.key.now now.args.nodes.now 1 0 (hrw_score_spec now.args.key.now (idx now.args.nodes.now 0)) (now.n - 1));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub rendezvous_top2 : rendezvous_top2-given {𝓁, _}
+rendezvous_top2 = record {
+  loop-i = λ now.
+    (2 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (hrw_top2_go now.args.key.now now.args.nodes.now now.i now.p_i now.p_s now.s_i now.s_s (now.n - now.i)
+        ≡ hrw_top2_go now.args.key.now now.args.nodes.now 2 now.p_i-initial now.p_s-initial now.s_i-initial now.s_s-initial (now.n - 2));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub ring_lookup : ring_lookup-given {𝓁, _}
+ring_lookup = record {
+  loop-lo = λ now.
+    (now.lo ≤ now.hi)
+    × (now.hi ≤ now.n)
+    × ((k : ℕ) → k < now.lo → idx now.args.ring_tokens.now k < now.args.key_hash)
+    × ((now.hi < now.n) → now.args.key_hash ≤ idx now.args.ring_tokens.now now.hi);
+  loop-lo-measure = λ now. now.hi - now.lo;
+}

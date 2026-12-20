@@ -1,0 +1,236 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** consistent hashing primitives composing
+//! verified [`xxhash`](https://maraca.dev/seeds/xxhash) (`^0.2.0`):
+//!
+//! - **Google Jump Consistent Hash** (Lamping & Veach 2014) in exact deterministic
+//!   64-bit integer arithmetic (`jump_step`, `jump_hash`, `jump_hash_bytes`)
+//! - **Rendezvous / Highest Random Weight (HRW) Hashing** (`rendezvous_score`,
+//!   `rendezvous_select`, `rendezvous_top2`) for primary + replica placement
+//! - **O(log N) Consistent Hash Ring Lookup** (`ring_lookup`, `ring_lookup_bytes`)
+//!   proved bit-for-bit equal to the exact clockwise linear ring scan specification
+//!
+//! **Verified Together (2):** `consistent_hash` + `xxhash` (`100% full_spec`).
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use xxhash::xxh64;
+
+ghost {
+    from Rattle.xxhash.specs use xxh64_spec
+};
+ghost {
+    from Rattle.consistent_hash.specs use
+        jump_step_spec, jump_hash_spec, jump_hash_bytes_spec,
+        hrw_score_spec, hrw_select_spec, hrw_top2_spec,
+        ring_sorted, ring_lookup_spec, ring_lookup_bytes_spec
+};
+
+const JUMP_MULT: u64 = 2_862_933_555_777_941_757;
+const POW2_31: u64 = 2_147_483_648;
+
+/// Single 64-bit LCG step from Lamping & Veach (2014): `key * 2862933555777941757 + 1 (mod 2^64)`.
+#[total]
+#[inline(always)]
+pub fn jump_step(key: u64) -> u64
+    ensures { result ≡ jump_step_spec key }
+{
+    key.wrapping_mul(JUMP_MULT).wrapping_add(1)
+}
+
+/// Google Jump Consistent Hash (Lamping & Veach 2014) in exact 64-bit integer arithmetic.
+/// Maps a 64-bit `key` uniformly onto `[0, num_buckets)` with O(ln N) iterations and O(1) space.
+/// Requires `1 <= num_buckets <= 2^31 - 1`.
+#[total]
+#[inline]
+pub fn jump_hash(key: u64, num_buckets: u32) -> u32
+    requires { 1 ≤ num_buckets }
+    requires { num_buckets ≤ 2147483647 }
+    ensures { (result ≡ jump_hash_spec key num_buckets) × (result < num_buckets) }
+{
+    let mut k: u64 = key;
+    let mut b: u64 = 0;
+    let mut j: u64 = 0;
+    let n: u64 = num_buckets as u64;
+    while j < n {
+        b = j;
+        k = jump_step(k);
+        let denom: u64 = (k >> 33) + 1;
+        j = ((b + 1) * POW2_31) / denom;
+    }
+    b as u32
+}
+
+/// Hash arbitrary `key` bytes with verified `xxhash::xxh64(key, 0)` and route to `[0, num_buckets)`
+/// via Google Jump Consistent Hash.
+#[total]
+#[inline]
+pub fn jump_hash_bytes(key: &[u8], num_buckets: u32) -> u32
+    requires { 1 ≤ num_buckets }
+    requires { num_buckets ≤ 2147483647 }
+    ensures { (result ≡ jump_hash_bytes_spec key.now num_buckets) × (result < num_buckets) }
+{
+    let h = xxh64(key, 0);
+    jump_hash(h, num_buckets)
+}
+
+/// Rendezvous / Highest Random Weight (HRW) weight for `(key, node_id)` using verified `xxh64`.
+#[total]
+#[inline(always)]
+pub fn rendezvous_score(key: &[u8], node_id: u64) -> u64
+    ensures { result ≡ hrw_score_spec key.now node_id }
+{
+    xxh64(key, node_id)
+}
+
+/// Rendezvous / HRW primary node selection: returns `Some(idx)` maximizing `xxh64(key, nodes[idx])`
+/// (lowest index breaks ties), or `None` if `nodes` is empty.
+#[total]
+#[inline]
+pub fn rendezvous_select(key: &[u8], nodes: &[u64]) -> Option<usize>
+    ensures { result ≡ hrw_select_spec key.now nodes.now }
+{
+    let n = nodes.len();
+    if n == 0 {
+        return None;
+    }
+    let mut best_i: usize = 0;
+    let mut best_s: u64 = rendezvous_score(key, nodes[0]);
+    let mut i: usize = 1;
+    while i < n {
+        let s = rendezvous_score(key, nodes[i]);
+        if s > best_s {
+            best_s = s;
+            best_i = i;
+        }
+        i = i + 1;
+    }
+    Some(best_i)
+}
+
+/// Rendezvous / HRW primary + secondary replica selection: returns `Some((primary, secondary))`
+/// with distinct indices (`primary != secondary`) maximizing `xxh64(key, nodes[idx])`, or `None`
+/// if fewer than 2 nodes are available.
+#[total]
+#[inline]
+pub fn rendezvous_top2(key: &[u8], nodes: &[u64]) -> Option<(usize, usize)>
+    ensures { result ≡ hrw_top2_spec key.now nodes.now }
+{
+    let n = nodes.len();
+    if n < 2 {
+        return None;
+    }
+    let s0 = rendezvous_score(key, nodes[0]);
+    let s1 = rendezvous_score(key, nodes[1]);
+    let mut p_i: usize = 0;
+    let mut p_s: u64 = s0;
+    let mut s_i: usize = 1;
+    let mut s_s: u64 = s1;
+    if s1 > s0 {
+        p_i = 1;
+        p_s = s1;
+        s_i = 0;
+        s_s = s0;
+    }
+    let mut i: usize = 2;
+    while i < n {
+        let sc = rendezvous_score(key, nodes[i]);
+        if sc > p_s {
+            s_i = p_i;
+            s_s = p_s;
+            p_i = i;
+            p_s = sc;
+        } else if sc > s_s {
+            s_i = i;
+            s_s = sc;
+        }
+        i = i + 1;
+    }
+    Some((p_i, s_i))
+}
+
+/// O(log N) binary-search clockwise lookup on a sorted consistent hash ring.
+/// Returns the first index `i` with `ring_tokens[i] >= key_hash`, wrapping around to `0`
+/// when `key_hash > ring_tokens[last]`, or `None` if `ring_tokens` is empty.
+/// Proved bit-for-bit identical to the linear clockwise scan specification `ring_lookup_spec`.
+#[total]
+#[inline]
+pub fn ring_lookup(ring_tokens: &[u64], key_hash: u64) -> Option<usize>
+    requires { ring_sorted ring_tokens.now }
+    ensures { result ≡ ring_lookup_spec ring_tokens.now key_hash }
+{
+    let n = ring_tokens.len();
+    if n == 0 {
+        return None;
+    }
+    let mut lo: usize = 0;
+    let mut hi: usize = n;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ring_tokens[mid] < key_hash {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo < n {
+        Some(lo)
+    } else {
+        Some(0)
+    }
+}
+
+/// Hash `key` via verified `xxhash::xxh64(key, 0)` and perform O(log N) clockwise ring lookup.
+#[total]
+#[inline]
+pub fn ring_lookup_bytes(ring_tokens: &[u64], key: &[u8]) -> Option<usize>
+    requires { ring_sorted ring_tokens.now }
+    ensures { result ≡ ring_lookup_bytes_spec ring_tokens.now key.now }
+{
+    let h = xxh64(key, 0);
+    ring_lookup(ring_tokens, h)
+}
+
+#[test]
+#[unconfined]
+pub fn test_consistent_hash_properties() {
+    // Jump Consistent Hash: deterministic, bounded, monotonic rebalancing
+    let b1 = jump_hash(0, 1);
+    assert_eq!(b1, 0);
+    let b10 = jump_hash(42, 10);
+    assert!(b10 < 10);
+    let b11 = jump_hash(42, 11);
+    // Key property of Jump Hash: adding bucket 10 either keeps old bucket or moves to 10!
+    assert!(b11 == b10 || b11 == 10);
+
+    // Byte-key jump hash composes verified xxhash
+    let jb = jump_hash_bytes(b"user:12345", 100);
+    assert!(jb < 100);
+    assert_eq!(jb, jump_hash(xxh64(b"user:12345", 0), 100));
+
+    // Rendezvous / HRW: empty -> None, single -> Some(0), top2 distinct & consistent with select
+    let empty: [u64; 0] = [];
+    assert_eq!(rendezvous_select(b"k", &empty), None);
+    assert_eq!(rendezvous_top2(b"k", &empty), None);
+    let nodes: [u64; 4] = [101, 202, 303, 404];
+    let p = rendezvous_select(b"session:abc", &nodes).unwrap();
+    let (p2, s2) = rendezvous_top2(b"session:abc", &nodes).unwrap();
+    assert_eq!(p, p2);
+    assert!(p2 != s2);
+    assert!(p2 < 4);
+    assert!(s2 < 4);
+    assert!(rendezvous_score(b"session:abc", nodes[p2]) >= rendezvous_score(b"session:abc", nodes[s2]));
+
+    // Ring lookup: binary search exact boundary & wrap-around
+    let ring: [u64; 4] = [100, 250, 500, 900];
+    assert_eq!(ring_lookup(&ring, 0), Some(0));
+    assert_eq!(ring_lookup(&ring, 100), Some(0));
+    assert_eq!(ring_lookup(&ring, 101), Some(1));
+    assert_eq!(ring_lookup(&ring, 500), Some(2));
+    assert_eq!(ring_lookup(&ring, 901), Some(0)); // wrap-around!
+    let rb = ring_lookup_bytes(&ring, b"shard-key");
+    assert!(rb.is_some());
+}
