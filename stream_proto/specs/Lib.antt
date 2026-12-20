@@ -1,56 +1,285 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for stream_proto.
+-- Complete mathematical specifications for `stream_proto v0.2.0` (11/11 full_spec):
+-- WebSocket (RFC 6455), SSE (WHATWG), gRPC 5-byte framing, and NDJSON.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌≤◌, ◌-◌, ◌<◌, zero, suc, max, min, bit_xor
-from std.Bool use Bool, cond, true, false, not
-from native.Bool use eqb
-from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use ◌⊎◌, ◌≢◌
-from std.Path use ◌≡◌
-from native.List use length, take
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor,
+    suc, zero
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.core.specs.Text.Utf8 use encode as utf8_encode
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, leb, ltb,
+    not, true, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌, ◌≢◌
+from native.List use drop, get_or, take
+from std.List use ◌++◌, ◌∷◌
 
--- Get element at index in a list.
-abbrev pub get_at : List ℕ → ℕ → ℕ
-get_at [] _ = 0
-get_at (k ∷ _) zero = k
-get_at (_ ∷ rest) (suc n) = get_at rest n
+-- ---------------------------------------------------------------------------
+-- Common list & byte helpers
+-- ---------------------------------------------------------------------------
 
--- The WS mask XOR: bytewise XOR of payload with the 4-byte mask key.
-abbrev pub ws_mask : List ℕ → List ℕ → List ℕ
-ws_mask [] _ = []
-ws_mask (b ∷ rest) keys =
-    cond (eqb (length keys) 4)
-        [ bit_xor b (get_at keys 0) ] []
-        ++ ws_mask rest keys
+abbrev pub list_eq_nat : List ℕ → List ℕ → Bool
+list_eq_nat [] [] = true
+list_eq_nat [] (_ ∷ _) = false
+list_eq_nat (_ ∷ _) [] = false
+list_eq_nat (a ∷ xs) (b ∷ ys) = eqb a b && list_eq_nat xs ys
 
--- Involution: masking twice gives back the original.
-abbrev pub ws_mask_involution : List ℕ → List ℕ → Type 0
-ws_mask_involution payload keys =
-    ws_mask (ws_mask payload keys) keys ≡ payload
+abbrev pub has_byte_spec : ℕ → List ℕ → Bool
+has_byte_spec _ [] = false
+has_byte_spec target (b ∷ rest) = eqb b target || has_byte_spec target rest
 
--- Length preservation.
-abbrev pub ws_mask_length : List ℕ → List ℕ → Type 0
-ws_mask_length payload keys = length (ws_mask payload keys) ≡ length payload
+abbrev pub has_crlf_spec : List ℕ → Bool
+has_crlf_spec [] = false
+has_crlf_spec (b ∷ rest) = eqb b 13 || eqb b 10 || has_crlf_spec rest
 
--- No CR or LF in a string.
-abbrev pub no_crlf : List ℕ → Type 0
-no_crlf bs = (i : ℕ) → i < length bs → get_at bs i ≢ 13 × get_at bs i ≢ 10
+abbrev pub find_byte_go : ℕ → ℕ → List ℕ → Option ℕ
+find_byte_go _ _ [] = None
+find_byte_go target idx (b ∷ rest) =
+  cond (eqb b target) (Some idx) (find_byte_go target (idx + 1) rest)
 
--- Valid compressed flag: 0 or 1 only.
-abbrev pub valid_compressed : ℕ → Type 0
-valid_compressed c = c ≤ 1
+abbrev pub find_byte_spec : ℕ → List ℕ → Option ℕ
+find_byte_spec target bs = find_byte_go target 0 bs
 
--- No embedded newline (LF = 10).
-abbrev pub no_newline : List ℕ → Type 0
-no_newline bs = (i : ℕ) → i < length bs → get_at bs i ≢ 10
+abbrev pub bytes_to_utf8_spec : List ℕ → List ℕ
+bytes_to_utf8_spec [] = []
+bytes_to_utf8_spec (b ∷ rest) = utf8_encode b ++ bytes_to_utf8_spec rest
 
--- Control opcodes: Close(8), Ping(9), Pong(10).
+-- ---------------------------------------------------------------------------
+-- WebSocket (RFC 6455)
+-- ---------------------------------------------------------------------------
+
 abbrev pub is_control : ℕ → Bool
-is_control op = cond (cond (cond (eqb op 8) true (eqb op 9)) true (eqb op 10)) true false
+is_control op = eqb op 8 || eqb op 9 || eqb op 10
 
--- Valid opcode check.
 abbrev pub valid_opcode : ℕ → Type 0
 valid_opcode op =
-    (op ≡ 0) ⊎ (op ≡ 1) ⊎ (op ≡ 2) ⊎ (op ≡ 8) ⊎ (op ≡ 9) ⊎ (op ≡ 10)
+  (op ≡ 0) ⊎ (op ≡ 1) ⊎ (op ≡ 2) ⊎ (op ≡ 8) ⊎ (op ≡ 9) ⊎ (op ≡ 10)
+
+abbrev pub ws_mask_go : ℕ → List ℕ → List ℕ → List ℕ
+ws_mask_go _ [] _ = []
+ws_mask_go idx (b ∷ rest) keys =
+  bit_xor b (get_or keys (idx % 4) 0) ∷ ws_mask_go (idx + 1) rest keys
+
+abbrev pub ws_mask_spec : List ℕ → List ℕ → List ℕ
+ws_mask_spec payload keys = ws_mask_go 0 payload keys
+
+abbrev pub be_u16_bytes : ℕ → List ℕ
+be_u16_bytes v = [ (v / 256) % 256, v % 256 ]
+
+abbrev pub be_u32_bytes : ℕ → List ℕ
+be_u32_bytes v =
+  [ (v / 16777216) % 256, (v / 65536) % 256, (v / 256) % 256, v % 256 ]
+
+abbrev pub be_u64_bytes : ℕ → List ℕ
+be_u64_bytes v =
+  [ (v / 2 ^ 56) % 256, (v / 2 ^ 48) % 256, (v / 2 ^ 40) % 256, (v / 2 ^ 32) % 256,
+    (v / 2 ^ 24) % 256, (v / 2 ^ 16) % 256, (v / 2 ^ 8) % 256, v % 256 ]
+
+abbrev pub read_be_u64_at : List ℕ → ℕ → ℕ
+read_be_u64_at buf off =
+  get_or buf off 0 * 2 ^ 56
+  + get_or buf (off + 1) 0 * 2 ^ 48
+  + get_or buf (off + 2) 0 * 2 ^ 40
+  + get_or buf (off + 3) 0 * 2 ^ 32
+  + get_or buf (off + 4) 0 * 2 ^ 24
+  + get_or buf (off + 5) 0 * 2 ^ 16
+  + get_or buf (off + 6) 0 * 2 ^ 8
+  + get_or buf (off + 7) 0
+
+abbrev pub encode_ws_frame_spec : Bool → ℕ → Option (List ℕ) → List ℕ → List ℕ
+encode_ws_frame_spec fin op_byte mask_key payload =
+  let b0 = cond fin (128 + op_byte) op_byte in
+  let mask_bit : ℕ = elim mask_key [ | Some _ ↦ 128 | None ↦ 0 ] in
+  let plen = length payload in
+  let len_hdr =
+    cond (ltb plen 126) [ mask_bit + plen ]
+      (cond (ltb plen 65536) ((mask_bit + 126) ∷ be_u16_bytes plen)
+        ((mask_bit + 127) ∷ be_u64_bytes plen)) in
+  let body : List ℕ = elim mask_key [
+    | Some k ↦ k ++ ws_mask_spec payload k
+    | None ↦ payload
+  ] in
+  (b0 ∷ len_hdr) ++ body
+
+abbrev pub decode_ws_frame_spec :
+    List ℕ → ℕ → Option (Bool × ℕ × Option (List ℕ) × List ℕ × ℕ)
+decode_ws_frame_spec buf max_payload =
+  let n = length buf in
+  cond (ltb n 2) None
+    (let b0 = get_or buf 0 0 in
+     let b1 = get_or buf 1 0 in
+     cond (not (eqb (bit_and b0 112) 0)) None
+       (let fin = not (eqb (bit_and b0 128) 0) in
+        let op = bit_and b0 15 in
+        let op_ok = eqb op 0 || eqb op 1 || eqb op 2 || eqb op 8 || eqb op 9 || eqb op 10 in
+        cond (not op_ok) None
+          (let ctrl = leb 8 op in
+           cond (ctrl && not fin) None
+             (let mask_bit = not (eqb (bit_and b1 128) 0) in
+              let len7 = bit_and b1 127 in
+              let len_pair : Option (ℕ × ℕ) =
+                cond (eqb len7 126)
+                  (cond (ltb n 4) None
+                    (Some (get_or buf 2 0 * 256 + get_or buf 3 0, 4)))
+                  (cond (eqb len7 127)
+                    (cond (ltb n 10) None
+                      (Some (read_be_u64_at buf 2, 10)))
+                    (Some (len7, 2))) in
+              elim len_pair [
+                | None ↦ None
+                | Some lp ↦
+                  let plen = lp.0 in
+                  let off0 = lp.1 in
+                  cond ((ctrl && ltb 125 plen) || ltb max_payload plen) None
+                    (let mk_pair : Option (Option (List ℕ) × ℕ) =
+                       cond mask_bit
+                         (cond (ltb n (off0 + 4)) None
+                           (Some (Some [ get_or buf off0 0, get_or buf (off0 + 1) 0,
+                                         get_or buf (off0 + 2) 0, get_or buf (off0 + 3) 0 ],
+                                  off0 + 4)))
+                         (Some (None, off0)) in
+                     elim mk_pair [
+                       | None ↦ None
+                       | Some mp ↦
+                         let mk = mp.0 in
+                         let off1 = mp.1 in
+                         cond (ltb (n - off1) plen) None
+                           (let raw = between buf off1 (off1 + plen) in
+                            let payload : List ℕ = elim mk [
+                              | Some k ↦ ws_mask_spec raw k
+                              | None ↦ raw
+                            ] in
+                            Some (fin, op, mk, payload, off1 + plen))
+                     ])
+              ]))))
+
+-- ---------------------------------------------------------------------------
+-- SSE (WHATWG Server-Sent Events)
+-- ---------------------------------------------------------------------------
+
+abbrev pub u64_dec_go : ℕ → ℕ → List ℕ → List ℕ
+u64_dec_go zero _ acc = acc
+u64_dec_go (suc k) v acc =
+  cond (eqb v 0) acc (u64_dec_go k (v / 10) ((48 + v % 10) ∷ acc))
+
+abbrev pub u64_dec_bytes : ℕ → List ℕ
+u64_dec_bytes v = cond (eqb v 0) [ 48 ] (u64_dec_go 20 v [])
+
+abbrev pub sse_data_spec : List ℕ → List ℕ
+sse_data_spec [] = []
+sse_data_spec (b ∷ rest) =
+  cond (eqb b 10)
+    ([ 10, 100, 97, 116, 97, 58, 32 ] ++ sse_data_spec rest)
+    (cond (eqb b 13) (sse_data_spec rest) (utf8_encode b ++ sse_data_spec rest))
+
+abbrev pub encode_sse_event_spec :
+    List ℕ → List ℕ → Option ℕ → List ℕ → Option (List ℕ)
+encode_sse_event_spec event id retry_ms body =
+  cond (has_crlf_spec event || has_crlf_spec id) None
+    (let ev_part = cond (eqb (length event) 0) [] ([ 101, 118, 101, 110, 116, 58, 32 ] ++ event ++ [ 10 ]) in
+     let id_part = cond (eqb (length id) 0) [] ([ 105, 100, 58, 32 ] ++ id ++ [ 10 ]) in
+     let rt_part : List ℕ = elim retry_ms [
+       | None ↦ []
+       | Some ms ↦ [ 114, 101, 116, 114, 121, 58, 32 ] ++ u64_dec_bytes ms ++ [ 10 ]
+     ] in
+     Some (ev_part ++ id_part ++ rt_part ++ [ 100, 97, 116, 97, 58, 32 ] ++ sse_data_spec body ++ [ 10, 10 ]))
+
+abbrev pub parse_retry_go : ℕ → List ℕ → Option ℕ
+parse_retry_go acc [] = Some acc
+parse_retry_go acc (b ∷ rest) =
+  cond (ltb b 48 || ltb 57 b) None
+    (parse_retry_go ((acc * 10 + (b - 48)) % 2 ^ 64) rest)
+
+abbrev pub parse_retry_spec : List ℕ → Option ℕ
+parse_retry_spec [] = None
+parse_retry_spec (b ∷ rest) = parse_retry_go 0 (b ∷ rest)
+
+pub record SseState : Type 0 where
+  pub ev : List ℕ
+  pub id : List ℕ
+  pub body : List ℕ
+  pub retry : Option ℕ
+  pub has_ev : Bool
+
+abbrev pub sse_apply_line : SseState → List ℕ → SseState
+sse_apply_line st line =
+  elim (find_byte_spec 58 line) [
+    | None ↦
+      cond (eqb (get_or line 0 0) 100)
+        (record { ev = st.ev; id = st.id; body = st.body; retry = st.retry; has_ev = true })
+        st
+    | Some cp ↦
+      let field = take cp line in
+      let raw_val = drop (cp + 1) line in
+      let val = cond (ltb 0 (length raw_val) && eqb (get_or raw_val 0 0) 32) (drop 1 raw_val) raw_val in
+      cond (list_eq_nat field [ 100, 97, 116, 97 ])
+        (let new_body = cond (eqb (length st.body) 0) val (st.body ++ [ 10 ] ++ val) in
+         record { ev = st.ev; id = st.id; body = new_body; retry = st.retry; has_ev = true })
+        (cond (list_eq_nat field [ 101, 118, 101, 110, 116 ])
+          (record { ev = bytes_to_utf8_spec val; id = st.id; body = st.body; retry = st.retry; has_ev = true })
+          (cond (list_eq_nat field [ 105, 100 ])
+            (record { ev = st.ev; id = bytes_to_utf8_spec val; body = st.body; retry = st.retry; has_ev = true })
+            (cond (list_eq_nat field [ 114, 101, 116, 114, 121 ])
+              (record { ev = st.ev; id = st.id; body = st.body; retry = parse_retry_spec val; has_ev = true })
+              st)))
+  ]
+
+pub data SseDecodeSpec : Type 0 where
+  SseComplete : List ℕ → List ℕ → List ℕ → Option ℕ → ℕ → SseDecodeSpec
+  SseIncomplete : SseDecodeSpec
+
+abbrev pub decode_sse_scan : List ℕ → ℕ → ℕ → SseState → List ℕ → SseDecodeSpec
+decode_sse_scan _ _ _ _ [] = SseDecodeSpec.SseIncomplete
+decode_sse_scan buf i line_start st (b ∷ rest) =
+  cond (eqb b 10)
+    (let line = between buf line_start i in
+     cond (eqb (length line) 0)
+       (cond (st.has_ev || not (eqb (length st.body) 0) || not (eqb (length st.ev) 0) || not (eqb (length st.id) 0))
+         (SseDecodeSpec.SseComplete st.ev st.id (bytes_to_utf8_spec st.body) st.retry (i + 1))
+         (decode_sse_scan buf (i + 1) (i + 1) st rest))
+       (decode_sse_scan buf (i + 1) (i + 1) (sse_apply_line st line) rest))
+    (decode_sse_scan buf (i + 1) line_start st rest)
+
+abbrev pub decode_sse_event_spec : List ℕ → SseDecodeSpec
+decode_sse_event_spec buf =
+  let init : SseState = record { ev = []; id = []; body = []; retry = None; has_ev = false } in
+  decode_sse_scan buf 0 0 init buf
+
+-- ---------------------------------------------------------------------------
+-- gRPC 5-byte binary framing
+-- ---------------------------------------------------------------------------
+
+abbrev pub encode_grpc_frame_spec : Bool → List ℕ → List ℕ
+encode_grpc_frame_spec compressed payload =
+  (cond compressed 1 0 ∷ be_u32_bytes (length payload)) ++ payload
+
+abbrev pub decode_grpc_frame_spec : List ℕ → ℕ → Option (Bool × List ℕ × ℕ)
+decode_grpc_frame_spec buf max_frame_len =
+  let n = length buf in
+  cond (ltb n 5) None
+    (let flag = get_or buf 0 0 in
+     cond (ltb 1 flag) None
+       (let plen =
+          get_or buf 1 0 * 16777216
+          + get_or buf 2 0 * 65536
+          + get_or buf 3 0 * 256
+          + get_or buf 4 0 in
+        cond (ltb max_frame_len plen || ltb (n - 5) plen) None
+          (Some (eqb flag 1, between buf 5 (5 + plen), 5 + plen))))
+
+-- ---------------------------------------------------------------------------
+-- NDJSON (newline-delimited JSON)
+-- ---------------------------------------------------------------------------
+
+abbrev pub encode_ndjson_line_spec : List ℕ → Option (List ℕ)
+encode_ndjson_line_spec payload =
+  cond (has_byte_spec 10 payload) None (Some (payload ++ [ 10 ]))
+
+abbrev pub decode_ndjson_line_spec : List ℕ → ℕ → Option (List ℕ × ℕ)
+decode_ndjson_line_spec buf max_line_len =
+  elim (find_byte_spec 10 buf) [
+    | None ↦ None
+    | Some i ↦
+      cond (ltb max_line_len i) None (Some (take i buf, i + 1))
+  ]

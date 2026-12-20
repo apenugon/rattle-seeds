@@ -1,24 +1,96 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, Bool, true, false, cond, ℕ
-mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌
-from Rattle.stream_proto.crate.given use
-    apply_mask_impl-given, decode_sse_event-given
-from native.List use length, elements, take
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stream_proto.specs use
+    SseState, bytes_to_utf8_spec, decode_sse_event_spec, decode_sse_scan,
+    find_byte_go, find_byte_spec, has_byte_spec, has_crlf_spec, list_eq_nat,
+    parse_retry_go, parse_retry_spec, sse_data_spec, u64_dec_bytes,
+    u64_dec_go, ws_mask_go, ws_mask_spec
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget, [], ◌≡◌
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use reverse, ◌++◌
 
--- apply_mask_impl: the for loop over payload builds out with length ≡ i.
--- At termination, i = length payload (the iterator is exhausted).
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.stream_proto.crate.given use
+    apply_mask_impl-given, bytes_eq-given, bytes_to_string-given,
+    decode_sse_event-given, find_byte-given, has_byte-given, has_crlf-given,
+    parse_retry-given, push_sse_data-given, u64_to_string-given
+
+abbrev pub bytes_eq : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-i = λ now.
+    list_eq_nat (drop now.i now.a.now) (drop now.i now.b.now)
+    ≡ list_eq_nat now.a.now now.b.now;
+}
+
+abbrev pub find_byte : find_byte-given {𝓁, _}
+find_byte = record {
+  loop-i = λ now.
+    find_byte_go now.target now.i (drop now.i now.bs.now)
+    ≡ find_byte_spec now.target now.bs.now;
+}
+
+abbrev pub has_byte : has_byte-given {𝓁, _}
+has_byte = record {
+  loop-i = λ now.
+    has_byte_spec now.target (drop now.i now.bs.now)
+    ≡ has_byte_spec now.target now.bs.now;
+}
+
+abbrev pub has_crlf : has_crlf-given {𝓁, _}
+has_crlf = record {
+  loop-i = λ now.
+    has_crlf_spec (drop now.i now.bs.now) ≡ has_crlf_spec now.bs.now;
+}
+
+abbrev pub bytes_to_string : bytes_to_string-given {𝓁, _}
+bytes_to_string = record {
+  loop-i = λ now.
+    now.s ++ bytes_to_utf8_spec (drop now.i now.bs.now)
+    ≡ bytes_to_utf8_spec now.bs.now;
+}
+
 abbrev pub apply_mask_impl : apply_mask_impl-given {𝓁, _}
 apply_mask_impl = record {
   loop-i = λ now.
-    length now.out ≡ now.i;
+    (length now.out ≡ now.i)
+    × (now.out ++ ws_mask_go now.i (drop now.i now.payload.now) now.mask_key.now
+       ≡ ws_mask_spec now.payload.now now.mask_key.now);
 }
 
--- decode_sse_event: line_start ≤ i in the outer loop.
+abbrev pub u64_to_string : u64_to_string-given {𝓁, _}
+u64_to_string = record {
+  loop-k = λ now.
+    (now.count ≡ now.k)
+    × ((m : ℕ) → m < now.k → get_or now.digits m 0 < 128)
+    × (u64_dec_go (20 - now.k) now.val (reverse (take now.k now.digits))
+       ≡ u64_dec_bytes now.v);
+  loop-j = λ now.
+    now.s ++ reverse (take (now.count - now.j) now.digits)
+    ≡ reverse (take now.count now.digits);
+}
+
+abbrev pub push_sse_data : push_sse_data-given {𝓁, _}
+push_sse_data = record {
+  loop-i = λ now.
+    now.out.old ++ sse_data_spec (drop now.i now.data.now)
+    ≡ now.args.out.old ++ sse_data_spec now.data.now;
+}
+
+abbrev pub parse_retry : parse_retry-given {𝓁, _}
+parse_retry = record {
+  loop-i = λ now.
+    parse_retry_go now.acc (drop now.i now.bytes.now)
+    ≡ parse_retry_spec now.bytes.now;
+}
+
 abbrev pub decode_sse_event : decode_sse_event-given {𝓁, _}
 decode_sse_event = record {
-  loop-i = λ now. now.line_start ≤ now.i;
-  loop-j = λ now. ⊤;
+  loop-i = λ now.
+    (now.line_start ≤ now.i)
+    × (decode_sse_scan now.buf.now now.i now.line_start
+         (record { ev = now.event_type; id = now.id; body = now.data_lines; retry = now.retry_ms; has_ev = now.has_event })
+         (drop now.i now.buf.now)
+       ≡ decode_sse_event_spec now.buf.now);
 }

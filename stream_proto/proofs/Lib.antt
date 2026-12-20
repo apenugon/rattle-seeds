@@ -1,30 +1,566 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Proofs for the stream_proto seed.
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor,
+    suc, zero
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.core.specs.Text.Utf8 use encode as utf8_encode
+from Rattle.stream_proto.specs use
+    SseDecodeSpec, SseState, be_u16_bytes, be_u32_bytes, be_u64_bytes,
+    bytes_to_utf8_spec, decode_grpc_frame_spec, decode_sse_event_spec,
+    decode_sse_scan, decode_ws_frame_spec, encode_grpc_frame_spec,
+    encode_sse_event_spec, encode_ws_frame_spec, find_byte_go,
+    find_byte_spec, has_byte_spec, has_crlf_spec, list_eq_nat,
+    parse_retry_go, parse_retry_spec, read_be_u64_at, sse_apply_line,
+    sse_data_spec, u64_dec_bytes, u64_dec_go, ws_mask_go, ws_mask_spec
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, ThisTarget, [], cond, eqb, false, inl,
+    inr, length, leb, ltb, not, true, ◌&&◌, ◌||◌, ◌≡◌
+from RattleLanguage.Target use address_space
+from native.Bits use
+    bit_and-eq-zero, bit_and-two-pow-sub-one, bit_or-eq-add
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne,
+    get_or-set_same, length-append, length-set, set, take, take-set_of_le,
+    take-suc
+from std.List use reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
-
 from Rattle.stream_proto.crate.needs use
-    decode_ws_frame-overflow_add-offset-goal,
-    decode_ws_frame-index-requires-goal,
-    decode_grpc_frame-overflow_add-plen-goal,
-    decode_grpc_frame-index-requires-goal
+    apply_mask_impl-loop-i-preserved-goal, apply_mask_impl-returns-goal,
+    bytes_eq-loop-i-preserved-goal, bytes_eq-returns-then-a-b-goal,
+    bytes_eq-returns-then-n-len-goal, bytes_to_string-loop-i-preserved-goal,
+    bytes_to_string-returns-goal, decode_grpc_frame-returns-goal,
+    decode_grpc_frame-returns-then-n-plen-goal,
+    decode_sse_event-loop-i-preserved-2-goal,
+    decode_sse_event-loop-i-preserved-goal,
+    decode_sse_event-returns-then-not-is_empty-goal,
+    decode_ws_frame-returns-goal,
+    decode_ws_frame-returns-then-n-plen-goal,
+    decode_ws_frame-returns-then-plen-max_payload-goal,
+    encode_grpc_frame-returns-goal, encode_sse_event-returns-goal,
+    encode_ws_frame-returns-goal, find_byte-loop-i-preserved-goal,
+    find_byte-returns-then-bs-target-goal, has_byte-loop-i-preserved-goal,
+    has_byte-returns-then-bs-target-goal, has_crlf-loop-i-preserved-goal,
+    has_crlf-returns-then-b-eq10-goal, parse_retry-loop-i-preserved-goal,
+    parse_retry-returns-then-b-gt57-goal,
+    push_sse_data-loop-i-preserved-goal, push_sse_data-returns-goal,
+    read_be_u64-returns-goal, u64_to_string-loop-j-preserved-goal,
+    u64_to_string-loop-k-preserved-goal, u64_to_string-returns-goal
 
--- decode_ws_frame: offset + plen doesn't overflow.
-pub decode_ws_frame-overflow_add-offset {𝓁} : decode_ws_frame-overflow_add-offset-goal {𝓁}
-decode_ws_frame-overflow_add-offset known = grind
+-- ---------------------------------------------------------------------------
+-- Reusable structural lemmas
+-- ---------------------------------------------------------------------------
 
--- decode_ws_frame: slice bounds for buf[offset..offset+plen].
-pub decode_ws_frame-index-requires {𝓁} : decode_ws_frame-index-requires-goal {𝓁}
-decode_ws_frame-index-requires known = grind
+drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A) →
+  get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_cons [] _ _ h = grind_qf
+drop_cons (_ ∷ _) zero _ h = grind_qf
+drop_cons (_ ∷ rest) (suc k) x h =
+  let ih = drop_cons rest k x h in grind_qf
 
--- decode_grpc_frame: plen + 5 doesn't overflow.
-pub decode_grpc_frame-overflow_add-plen {𝓁} : decode_grpc_frame-overflow_add-plen-goal {𝓁}
-decode_grpc_frame-overflow_add-plen known = grind
+drop_len_nil : {A : Type 0} (xs : List A) → drop (length xs) xs ≡ []
+drop_len_nil [] = refl
+drop_len_nil (_ ∷ rest) = drop_len_nil rest
 
--- decode_grpc_frame: slice bounds for buf[5..plen+5].
-pub decode_grpc_frame-index-requires {𝓁} : decode_grpc_frame-index-requires-goal {𝓁}
-decode_grpc_frame-index-requires known = grind
+append_nil_r : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+append_nil_r [] = refl
+append_nil_r (x ∷ xs) = ap (λ ys. x ∷ ys) (append_nil_r xs)
+
+append_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ w. x ∷ w) (append_assoc xs ys zs)
+
+get_elem_to_or : {A : Type 0} (l : List A) (i : ℕ) (d v : A) →
+  i < length l → get_elem? l i ≡ Some v → get_or l i d ≡ v
+get_elem_to_or l i d v hi heq =
+  let h = get_elem?-eq-get_or l d hi in
+  grind_qf
+
+list_len4 : (xs : List ℕ) (a b c d : ℕ) →
+  length xs ≡ 4 →
+  get_elem? xs 0 ≡ Some a →
+  get_elem? xs 1 ≡ Some b →
+  get_elem? xs 2 ≡ Some c →
+  get_elem? xs 3 ≡ Some d →
+  xs ≡ [ a, b, c, d ]
+list_len4 (x0 ∷ x1 ∷ x2 ∷ x3 ∷ []) a b c d hlen h0 h1 h2 h3 = grind_qf
+list_len4 [] _ _ _ _ hlen _ _ _ _ = grind_qf
+list_len4 (_ ∷ []) _ _ _ _ hlen _ _ _ _ = grind_qf
+list_len4 (_ ∷ _ ∷ []) _ _ _ _ hlen _ _ _ _ = grind_qf
+list_len4 (_ ∷ _ ∷ _ ∷ []) _ _ _ _ hlen _ _ _ _ = grind_qf
+list_len4 (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ hlen _ _ _ _ = grind_qf
+
+list_eq_nat_diff_len : (xs ys : List ℕ) → ¬ (length xs ≡ length ys) → list_eq_nat xs ys ≡ false
+list_eq_nat_diff_len [] [] h = grind_qf
+list_eq_nat_diff_len [] (_ ∷ _) _ = refl
+list_eq_nat_diff_len (_ ∷ _) [] _ = refl
+list_eq_nat_diff_len (_ ∷ xs) (_ ∷ ys) h =
+  let ih = list_eq_nat_diff_len xs ys grind_qf in grind_qf
+
+bit_or_shifted : (k a b : ℕ) → (a * 2 ^ k) % 2 ^ k ≡ 0 → b < 2 ^ k → bit_or (a * 2 ^ k) b ≡ a * 2 ^ k + b
+bit_or_shifted k a b hmod hb =
+  let ha : bit_and (a * 2 ^ k) b ≡ 0 = bit_and-eq-zero k (a * 2 ^ k) b hmod hb in
+  bit_or-eq-add (a * 2 ^ k) b ha
+
+bit_or_128 : (x : ℕ) → x < 128 → bit_or 128 x ≡ 128 + x
+bit_or_128 x hx =
+  let h : bit_or (1 * 2 ^ 7) x ≡ 1 * 2 ^ 7 + x = bit_or_shifted 7 1 x grind_qf grind_qf in
+  grind_qf
+
+bit_or_0_u8 : (x : ℕ) → x < 256 → bit_or 0 x ≡ x
+bit_or_0_u8 x hx =
+  let h : bit_and 0 x ≡ 0 = bit_and-eq-zero 8 0 x grind_qf hx in
+  let h2 = bit_or-eq-add 0 x h in
+  grind_qf
+
+bit_and_255 : (x : ℕ) → bit_and x 255 ≡ x % 256
+bit_and_255 x =
+  let h = bit_and-two-pow-sub-one 8 x in
+  grind_qf
+
+utf8_ascii : (c : ℕ) → c < 128 → utf8_encode c ≡ [ c ]
+utf8_ascii c hc = grind_qf
+
+reverse_take_suc : (l : List ℕ) (k : ℕ) (d : ℕ) → k < length l →
+  reverse (take (suc k) l) ≡ get_or l k d ∷ reverse (take k l)
+reverse_take_suc l k d hk =
+  let ht = take-suc l k d hk in
+  let hr = reverse-append (take k l) [ get_or l k d ] in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- Proof obligations
+-- ---------------------------------------------------------------------------
+
+-- bytes_eq
+
+pub bytes_eq-returns-then-n-len : bytes_eq-returns-then-n-len-goal {𝓁}
+bytes_eq-returns-then-n-len known =
+  let h = list_eq_nat_diff_len known.args.a.now known.args.b.now grind_qf in
+  grind_qf
+
+pub bytes_eq-returns-then-a-b : bytes_eq-returns-then-a-b-goal {𝓁}
+bytes_eq-returns-then-a-b known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind_qf
+
+pub bytes_eq-loop-i-preserved : bytes_eq-loop-i-preserved-goal {𝓁}
+bytes_eq-loop-i-preserved known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind_qf
+
+-- find_byte
+
+pub find_byte-returns-then-bs-target : find_byte-returns-then-bs-target-goal {𝓁}
+find_byte-returns-then-bs-target known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+pub find_byte-loop-i-preserved : find_byte-loop-i-preserved-goal {𝓁}
+find_byte-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+-- has_byte
+
+pub has_byte-returns-then-bs-target : has_byte-returns-then-bs-target-goal {𝓁}
+has_byte-returns-then-bs-target known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+pub has_byte-loop-i-preserved : has_byte-loop-i-preserved-goal {𝓁}
+has_byte-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+-- has_crlf
+
+pub has_crlf-returns-then-b-eq10 : has_crlf-returns-then-b-eq10-goal {𝓁}
+has_crlf-returns-then-b-eq10 known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+pub has_crlf-loop-i-preserved : has_crlf-loop-i-preserved-goal {𝓁}
+has_crlf-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind_qf
+
+-- bytes_to_string
+
+pub bytes_to_string-loop-i-preserved : bytes_to_string-loop-i-preserved-goal {𝓁}
+bytes_to_string-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  let ha = append_assoc known.loop-i.s (utf8_encode known.element-bs.value)
+             (bytes_to_utf8_spec (drop (known.loop-i.i + 1) known.args.bs.now)) in
+  grind_qf
+
+pub bytes_to_string-returns : bytes_to_string-returns-goal {𝓁}
+bytes_to_string-returns known =
+  let hd = drop_len_nil known.args.bs.now in
+  let hn = append_nil_r known.loop-i.s in
+  grind_qf
+
+-- read_be_u64
+
+pub read_be_u64-returns : read_be_u64-returns-goal {𝓁}
+read_be_u64-returns known =
+  let b0 = known.element-buf.value in
+  let b1 = known.element-buf-2.value in
+  let b2 = known.element-buf-3.value in
+  let b3 = known.element-buf-4.value in
+  let b4 = known.element-buf-5.value in
+  let b5 = known.element-buf-6.value in
+  let b6 = known.element-buf-7.value in
+  let b7 = known.element-buf-8.value in
+  let g0 = get_elem_to_or known.args.buf.now known.args.off 0 b0 grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now (known.args.off + 1) 0 b1 grind_qf known.element-buf-2.is in
+  let g2 = get_elem_to_or known.args.buf.now (known.args.off + 2) 0 b2 grind_qf known.element-buf-3.is in
+  let g3 = get_elem_to_or known.args.buf.now (known.args.off + 3) 0 b3 grind_qf known.element-buf-4.is in
+  let g4 = get_elem_to_or known.args.buf.now (known.args.off + 4) 0 b4 grind_qf known.element-buf-5.is in
+  let g5 = get_elem_to_or known.args.buf.now (known.args.off + 5) 0 b5 grind_qf known.element-buf-6.is in
+  let g6 = get_elem_to_or known.args.buf.now (known.args.off + 6) 0 b6 grind_qf known.element-buf-7.is in
+  let g7 = get_elem_to_or known.args.buf.now (known.args.off + 7) 0 b7 grind_qf known.element-buf-8.is in
+  let h0 = bit_or_shifted 56 b0 (b1 * 2 ^ 48) grind_qf grind_qf in
+  let h1 = bit_or_shifted 48 (b0 * 2 ^ 8 + b1) (b2 * 2 ^ 40) grind_qf grind_qf in
+  let h2 = bit_or_shifted 40 (b0 * 2 ^ 16 + b1 * 2 ^ 8 + b2) (b3 * 2 ^ 32) grind_qf grind_qf in
+  let h3 = bit_or_shifted 32 (b0 * 2 ^ 24 + b1 * 2 ^ 16 + b2 * 2 ^ 8 + b3) (b4 * 2 ^ 24) grind_qf grind_qf in
+  let h4 = bit_or_shifted 24 (b0 * 2 ^ 32 + b1 * 2 ^ 24 + b2 * 2 ^ 16 + b3 * 2 ^ 8 + b4) (b5 * 2 ^ 16) grind_qf grind_qf in
+  let h5 = bit_or_shifted 16 (b0 * 2 ^ 40 + b1 * 2 ^ 32 + b2 * 2 ^ 24 + b3 * 2 ^ 16 + b4 * 2 ^ 8 + b5) (b6 * 2 ^ 8) grind_qf grind_qf in
+  let h6 = bit_or_shifted 8 (b0 * 2 ^ 48 + b1 * 2 ^ 40 + b2 * 2 ^ 32 + b3 * 2 ^ 24 + b4 * 2 ^ 16 + b5 * 2 ^ 8 + b6) b7 grind_qf grind_qf in
+  grind_qf
+
+-- apply_mask_impl
+
+pub apply_mask_impl-loop-i-preserved : apply_mask_impl-loop-i-preserved-goal {𝓁}
+apply_mask_impl-loop-i-preserved known =
+  let hd = drop_cons known.args.payload.now known.loop-i.i known.element-payload.value known.element-payload.is in
+  let g0 = get_elem_to_or known.args.mask_key.now 0 0 known.element-mask_key.value grind_qf known.element-mask_key.is in
+  let g1 = get_elem_to_or known.args.mask_key.now 1 0 known.element-mask_key-2.value grind_qf known.element-mask_key-2.is in
+  let g2 = get_elem_to_or known.args.mask_key.now 2 0 known.element-mask_key-3.value grind_qf known.element-mask_key-3.is in
+  let g3 = get_elem_to_or known.args.mask_key.now 3 0 known.element-mask_key-4.value grind_qf known.element-mask_key-4.is in
+  let hband = bit_and-two-pow-sub-one 2 known.loop-i.i in
+  let x = bit_xor known.element-payload.value (get_or known.args.mask_key.now (known.loop-i.i % 4) 0) in
+  let hlen = length-append known.loop-i.out [ x ] in
+  let ha = append_assoc known.loop-i.out [ x ]
+             (ws_mask_go (known.loop-i.i + 1) (drop (known.loop-i.i + 1) known.args.payload.now) known.args.mask_key.now) in
+  grind_qf
+
+pub apply_mask_impl-returns : apply_mask_impl-returns-goal {𝓁}
+apply_mask_impl-returns known =
+  let hd = drop_len_nil known.args.payload.now in
+  let hn = append_nil_r known.loop-i.out in
+  grind_qf
+
+-- encode_ws_frame
+
+pub encode_ws_frame-returns : encode_ws_frame-returns-goal {𝓁}
+encode_ws_frame-returns known =
+  let opv = known.opcode_to_u8-opcode_val.result in
+  let h0a = bit_or_128 opv grind_qf in
+  let h0b = bit_or_0_u8 opv grind_qf in
+  let plen = known.len-plen.result in
+  let h126a = bit_or_128 126 grind_qf in
+  let h126b = bit_or_0_u8 126 grind_qf in
+  let h127a = bit_or_128 127 grind_qf in
+  let h127b = bit_or_0_u8 127 grind_qf in
+  let hpa = bit_or_128 (plen % 128) grind_qf in
+  let hpb = bit_or_0_u8 (plen % 128) grind_qf in
+  let hba0 = bit_and_255 plen in
+  let hba1 = bit_and_255 (plen / 2 ^ 8) in
+  let hba2 = bit_and_255 (plen / 2 ^ 16) in
+  let hba3 = bit_and_255 (plen / 2 ^ 24) in
+  let hba4 = bit_and_255 (plen / 2 ^ 32) in
+  let hba5 = bit_and_255 (plen / 2 ^ 40) in
+  let hba6 = bit_and_255 (plen / 2 ^ 48) in
+  let hba7 = bit_and_255 (plen / 2 ^ 56) in
+  let hbody : known.match-mask_key-2.out ≡ known.if-plen-lt126.out ++
+        elim known.args.mask_key [ | Some k ↦ k.now ++ ws_mask_spec known.args.payload.now k.now | None ↦ known.args.payload.now ] =
+    elim known.match-mask_key-2.branch [
+      | inl w ↦
+          let hk4 = list_len4 w.in-Some-mask_key.field-0.now
+                      w.element-key.value w.element-key-2.value w.element-key-3.value w.element-key-4.value
+                      w.ranges-key.key-length w.element-key.is w.element-key-2.is w.element-key-3.is w.element-key-4.is in
+          let he = equal_appends w.extend_from_slice.ensures.value in
+          let ha1 = append_assoc known.if-plen-lt126.out w.in-Some-mask_key.field-0.now (ws_mask_spec known.args.payload.now w.in-Some-mask_key.field-0.now) in
+          let ha2 = append_assoc known.if-plen-lt126.out [ w.element-key.value ] [ w.element-key-2.value, w.element-key-3.value, w.element-key-4.value ] in
+          let ha3 = append_assoc (known.if-plen-lt126.out ++ [ w.element-key.value ]) [ w.element-key-2.value ] [ w.element-key-3.value, w.element-key-4.value ] in
+          let ha4 = append_assoc ((known.if-plen-lt126.out ++ [ w.element-key.value ]) ++ [ w.element-key-2.value ]) [ w.element-key-3.value ] [ w.element-key-4.value ] in
+          grind_qf
+      | inr w ↦
+          let he = equal_appends w.extend_from_slice-in-None.ensures.value in
+          grind_qf
+    ] in
+  grind_qf
+
+-- decode_ws_frame
+
+pub decode_ws_frame-returns-then-plen-max_payload : decode_ws_frame-returns-then-plen-max_payload-goal {𝓁}
+decode_ws_frame-returns-then-plen-max_payload known =
+  let g0 = get_elem_to_or known.args.buf.now 0 0 known.element-buf.value grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now 1 0 known.element-buf-2.value grind_qf known.element-buf-2.is in
+  elim known.if-plen-eq126.branch [
+    | inl w ↦
+        let g2 = get_elem_to_or known.args.buf.now 2 0 w.element-buf-3.value grind_qf w.element-buf-3.is in
+        let g3 = get_elem_to_or known.args.buf.now 3 0 w.element-buf-4.value grind_qf w.element-buf-4.is in
+        let h16 = bit_or_shifted 8 w.element-buf-3.value w.element-buf-4.value grind_qf grind_qf in
+        grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub decode_ws_frame-returns-then-n-plen : decode_ws_frame-returns-then-n-plen-goal {𝓁}
+decode_ws_frame-returns-then-n-plen known =
+  let g0 = get_elem_to_or known.args.buf.now 0 0 known.element-buf.value grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now 1 0 known.element-buf-2.value grind_qf known.element-buf-2.is in
+  elim known.if-plen-eq126.branch [
+    | inl w ↦
+        let g2 = get_elem_to_or known.args.buf.now 2 0 w.element-buf-3.value grind_qf w.element-buf-3.is in
+        let g3 = get_elem_to_or known.args.buf.now 3 0 w.element-buf-4.value grind_qf w.element-buf-4.is in
+        let h16 = bit_or_shifted 8 w.element-buf-3.value w.element-buf-4.value grind_qf grind_qf in
+        grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub decode_ws_frame-returns : decode_ws_frame-returns-goal {𝓁}
+decode_ws_frame-returns known =
+  let g0 = get_elem_to_or known.args.buf.now 0 0 known.element-buf.value grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now 1 0 known.element-buf-2.value grind_qf known.element-buf-2.is in
+  let hp : known.match-mask_key.payload ≡ elim known.if-mask_bit.mask_key [ | Some k ↦ ws_mask_spec known.index-raw.result.now k | None ↦ known.index-raw.result.now ] =
+    elim known.match-mask_key.branch [
+      | inl w ↦ grind_qf
+      | inr w ↦
+          let he = equal_appends w.extend_from_slice.ensures.value in
+          grind_qf
+    ] in
+  let hmk : known.if-mask_bit.mask_key ≡
+      cond known.mask_bit.result
+        (Some [ get_or known.args.buf.now known.if-plen-eq126.offset 0,
+                get_or known.args.buf.now (known.if-plen-eq126.offset + 1) 0,
+                get_or known.args.buf.now (known.if-plen-eq126.offset + 2) 0,
+                get_or known.args.buf.now (known.if-plen-eq126.offset + 3) 0 ])
+        None =
+    elim known.if-mask_bit.branch [
+      | inl wm ↦
+          let gm0 = get_elem_to_or known.args.buf.now known.if-plen-eq126.offset 0 wm.element-buf-3.value grind_qf wm.element-buf-3.is in
+          let gm1 = get_elem_to_or known.args.buf.now (known.if-plen-eq126.offset + 1) 0 wm.element-buf-4.value grind_qf wm.element-buf-4.is in
+          let gm2 = get_elem_to_or known.args.buf.now (known.if-plen-eq126.offset + 2) 0 wm.element-buf-5.value grind_qf wm.element-buf-5.is in
+          let gm3 = get_elem_to_or known.args.buf.now (known.if-plen-eq126.offset + 3) 0 wm.element-buf-6.value grind_qf wm.element-buf-6.is in
+          grind_qf
+      | inr wm ↦ grind_qf
+    ] in
+  elim known.if-plen-eq126.branch [
+    | inl w ↦
+        let g2 = get_elem_to_or known.args.buf.now 2 0 w.element-buf-3.value grind_qf w.element-buf-3.is in
+        let g3 = get_elem_to_or known.args.buf.now 3 0 w.element-buf-4.value grind_qf w.element-buf-4.is in
+        let h16 = bit_or_shifted 8 w.element-buf-3.value w.element-buf-4.value grind_qf grind_qf in
+        grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+-- u64_to_string
+
+pub u64_to_string-loop-k-preserved : u64_to_string-loop-k-preserved-goal {𝓁}
+u64_to_string-loop-k-preserved known =
+  let d = (known.loop-k.val % 10) + 48 in
+  let digits' = set known.loop-k.digits known.loop-k.k d in
+  let hlen_set = length-set known.loop-k.digits known.loop-k.k d in
+  let hlt : known.loop-k.k < length digits' = grind_qf in
+  let hg_or = get_or-set_same known.loop-k.digits known.loop-k.k d 0 grind_qf in
+  let hrev = reverse_take_suc digits' known.loop-k.k 0 hlt in
+  let htk = take-set_of_le known.loop-k.k known.loop-k.digits known.loop-k.k d grind_qf in
+  let hsuc : 20 - known.loop-k.k ≡ suc (20 - (known.loop-k.k + 1)) = grind_qf in
+  let h_all : (m : ℕ) → m < (known.loop-k.k + 1) % address_space known.target → get_or digits' m 0 < 128 =
+    λ m hm.
+      elim (eqb m known.loop-k.k)
+        as (λ b. eqb m known.loop-k.k ≡ b → get_or digits' m 0 < 128) [
+        | true ↦ λ heq. grind_qf
+        | false ↦ λ hne.
+            let hprev = known.loop-k.invariant.1 m grind_qf in
+            let hne_get = get_or-set-ne known.loop-k.digits known.loop-k.k m d 0 grind_qf in
+            grind_qf
+      ] refl in
+  (grind_qf, h_all, grind_qf)
+
+pub u64_to_string-loop-j-preserved : u64_to_string-loop-j-preserved-goal {𝓁}
+u64_to_string-loop-j-preserved known =
+  let rem = known.loop-k.count - 1 - known.loop-j.j in
+  let hsuc : known.loop-k.count - known.loop-j.j ≡ suc rem = grind_qf in
+  let hlt : rem < length known.loop-k.digits = grind_qf in
+  let hrev = reverse_take_suc known.loop-k.digits rem 0 hlt in
+  let hgor = get_elem_to_or known.loop-k.digits rem 0 known.element-digits.value hlt known.element-digits.is in
+  let hbound = known.loop-k.invariant.1 rem grind_qf in
+  let hasc = utf8_ascii known.element-digits.value grind_qf in
+  let ha = append_assoc known.loop-j.s [ known.element-digits.value ] (reverse (take rem known.loop-k.digits)) in
+  grind_qf
+
+pub u64_to_string-returns : u64_to_string-returns-goal {𝓁}
+u64_to_string-returns known =
+  let hn = append_nil_r known.loop-j.s in
+  let h_j = known.loop-j.invariant in
+  let h_k = known.loop-k.invariant.2 in
+  let h_cnt = known.loop-k.invariant.0 in
+  let h_end = known.loop-j-test.is in
+  let h_after = known.after-loop-k in
+  let h_v = known.if-v-eq0.is in
+  elim known.after-loop-k.branch [
+    | inl w ↦
+        let hz = w.if-val-eq0.is in
+        let hsuc : 20 - known.loop-k.k ≡ suc (19 - known.loop-k.k) = grind_qf only (known.loop-k.is-between, w.loop-k-test.is) in
+        grind_qf only (hn, h_j, h_k, h_cnt, h_end, hz, hsuc, h_v, known.loop-k.is-between, known.loop-j.is-between)
+    | inr w ↦
+        let h20 = w.loop-k-test.is in
+        grind_qf only (hn, h_j, h_k, h_cnt, h_end, h20, h_v, known.loop-k.is-between, known.loop-j.is-between)
+  ]
+
+-- push_sse_data
+
+pub push_sse_data-loop-i-preserved : push_sse_data-loop-i-preserved-goal {𝓁}
+push_sse_data-loop-i-preserved known =
+  let hd = drop_cons known.args.data.now known.loop-i.i known.element-data.value known.element-data.is in
+  let ha1 = append_assoc known.loop-i.out [ 10, 100, 97, 116, 97, 58, 32 ]
+              (sse_data_spec (drop (known.loop-i.i + 1) known.args.data.now)) in
+  let ha2 = append_assoc known.loop-i.out (utf8_encode known.element-data.value)
+              (sse_data_spec (drop (known.loop-i.i + 1) known.args.data.now)) in
+  grind_qf
+
+pub push_sse_data-returns : push_sse_data-returns-goal {𝓁}
+push_sse_data-returns known =
+  let hd = drop_len_nil known.args.data.now in
+  let hn = append_nil_r known.loop-i.out in
+  grind_qf
+
+-- encode_sse_event
+
+pub encode_sse_event-returns : encode_sse_event-returns-goal {𝓁}
+encode_sse_event-returns known =
+  let ev_part = cond (eqb (length known.args.event.now) 0) [] ([ 101, 118, 101, 110, 116, 58, 32 ] ++ known.args.event.now ++ [ 10 ]) in
+  let id_part = cond (eqb (length known.args.id.now) 0) [] ([ 105, 100, 58, 32 ] ++ known.args.id.now ++ [ 10 ]) in
+  let rt_part : List ℕ = elim known.args.retry_ms [
+    | None ↦ []
+    | Some ms ↦ [ 114, 101, 116, 114, 121, 58, 32 ] ++ u64_dec_bytes ms ++ [ 10 ]
+  ] in
+  let hev : known.if-not-is_empty.out ≡ ev_part = grind_qf in
+  let hid : known.if-not-is_empty-2.out ≡ ev_part ++ id_part =
+    let ha1 = append_assoc ev_part [ 105, 100, 58, 32 ] known.args.id.now in
+    let ha2 = append_assoc ev_part ([ 105, 100, 58, 32 ] ++ known.args.id.now) [ 10 ] in
+    let hn = append_nil_r ev_part in
+    grind_qf in
+  let hrt : known.match-retry_ms.out ≡ ev_part ++ id_part ++ rt_part =
+    let hn = append_nil_r (ev_part ++ id_part) in
+    elim known.match-retry_ms.branch [
+      | inl w ↦
+          let a1 = append_assoc (ev_part ++ id_part) [ 114, 101, 116, 114, 121, 58, 32 ] (u64_dec_bytes w.in-Some.field-0) in
+          let a2 = append_assoc (ev_part ++ id_part) ([ 114, 101, 116, 114, 121, 58, 32 ] ++ u64_dec_bytes w.in-Some.field-0) [ 10 ] in
+          grind_qf
+      | inr w ↦ grind_qf
+    ] in
+  let ha_end = append_assoc (known.match-retry_ms.out ++ [ 100, 97, 116, 97, 58, 32 ] ++ sse_data_spec known.args.data.now) [ 10 ] [ 10 ] in
+  let h_all : known.borrow-push-3.new ≡ ev_part ++ id_part ++ rt_part ++ [ 100, 97, 116, 97, 58, 32 ] ++ sse_data_spec known.args.data.now ++ [ 10, 10 ] =
+    grind_qf only (hrt, ha_end, known.push_str-2.ensures.value, known.push_sse_data.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value, known.as_bytes-2.ensures.same) in
+  grind_qf only (h_all, known.if-has_crlf.is, known.if-has_crlf-else-has_crlf.is, known.has_crlf.ensures.value, known.has_crlf-else-has_crlf.ensures.value, known.as_bytes.ensures.same, known.as_bytes-else-has_crlf.ensures.same)
+
+-- parse_retry
+
+pub parse_retry-returns-then-b-gt57 : parse_retry-returns-then-b-gt57-goal {𝓁}
+parse_retry-returns-then-b-gt57 known =
+  let hd = drop_cons known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  grind_qf
+
+pub parse_retry-loop-i-preserved : parse_retry-loop-i-preserved-goal {𝓁}
+parse_retry-loop-i-preserved known =
+  let hd = drop_cons known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  grind_qf
+
+-- decode_sse_event
+
+pub decode_sse_event-returns-then-not-is_empty : decode_sse_event-returns-then-not-is_empty-goal {𝓁}
+decode_sse_event-returns-then-not-is_empty known =
+  let hd = drop_cons known.args.buf.now known.loop-i.i known.element-buf.value known.element-buf.is in
+  grind_qf
+
+pub decode_sse_event-loop-i-preserved : decode_sse_event-loop-i-preserved-goal {𝓁}
+decode_sse_event-loop-i-preserved known =
+  let hd = drop_cons known.args.buf.now known.loop-i.i known.element-buf.value known.element-buf.is in
+  grind_qf
+
+pub decode_sse_event-loop-i-preserved-2 : decode_sse_event-loop-i-preserved-2-goal {𝓁}
+decode_sse_event-loop-i-preserved-2 known =
+  let hd = drop_cons known.args.buf.now known.loop-i.i known.element-buf.value known.element-buf.is in
+  let hstep : (known.if-buf-eq10.line_start ≤ known.loop-i.i + 1)
+      × (record { ev = known.if-buf-eq10.event_type; id = known.if-buf-eq10.id; body = known.if-buf-eq10.data_lines; retry = known.if-buf-eq10.retry_ms; has_ev = known.if-buf-eq10.has_event }
+         ≡ cond (eqb known.element-buf.value 10)
+             (sse_apply_line (record { ev = known.loop-i.event_type; id = known.loop-i.id; body = known.loop-i.data_lines; retry = known.loop-i.retry_ms; has_ev = known.loop-i.has_event })
+               (drop known.loop-i.line_start (take known.loop-i.i known.args.buf.now)))
+             (record { ev = known.loop-i.event_type; id = known.loop-i.id; body = known.loop-i.data_lines; retry = known.loop-i.retry_ms; has_ev = known.loop-i.has_event })) =
+    elim known.if-buf-eq10.branch [
+      | inr w ↦ grind_qf
+      | inl w ↦
+          elim w.match-find_byte.branch [
+            | inr wn ↦
+                let hg = get_elem_to_or w.index-line.result.now 0 0 wn.element-line.value grind_qf wn.element-line.is in
+                grind_qf
+            | inl ws ↦
+                elim ws.if-bytes_eq.branch [
+                  | inl wd ↦
+                      let he = equal_appends wd.extend_from_slice.ensures.value in
+                      let ha = append_assoc known.loop-i.data_lines [ 10 ] ws.after-if-len-gt0.value.now in
+                      grind_qf
+                  | inr wnd ↦ grind_qf
+                ]
+          ]
+    ] in
+  grind_qf
+
+-- encode_grpc_frame
+
+pub encode_grpc_frame-returns : encode_grpc_frame-returns-goal {𝓁}
+encode_grpc_frame-returns known =
+  let plen = known.len.result in
+  let h0 = bit_and_255 plen in
+  let h1 = bit_and_255 (plen / 2 ^ 8) in
+  let h2 = bit_and_255 (plen / 2 ^ 16) in
+  let h3 = bit_and_255 (plen / 2 ^ 24) in
+  let he = equal_appends known.extend_from_slice.ensures.value in
+  grind_qf
+
+-- decode_grpc_frame
+
+pub decode_grpc_frame-returns-then-n-plen : decode_grpc_frame-returns-then-n-plen-goal {𝓁}
+decode_grpc_frame-returns-then-n-plen known =
+  let b1 = known.element-buf-2.value in
+  let b2 = known.element-buf-3.value in
+  let b3 = known.element-buf-4.value in
+  let b4 = known.element-buf-5.value in
+  let g0 = get_elem_to_or known.args.buf.now 0 0 known.element-buf.value grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now 1 0 b1 grind_qf known.element-buf-2.is in
+  let g2 = get_elem_to_or known.args.buf.now 2 0 b2 grind_qf known.element-buf-3.is in
+  let g3 = get_elem_to_or known.args.buf.now 3 0 b3 grind_qf known.element-buf-4.is in
+  let g4 = get_elem_to_or known.args.buf.now 4 0 b4 grind_qf known.element-buf-5.is in
+  let h1 = bit_or_shifted 24 b1 (b2 * 2 ^ 16) grind_qf grind_qf in
+  let h2 = bit_or_shifted 16 (b1 * 2 ^ 8 + b2) (b3 * 2 ^ 8) grind_qf grind_qf in
+  let h3 = bit_or_shifted 8 (b1 * 2 ^ 16 + b2 * 2 ^ 8 + b3) b4 grind_qf grind_qf in
+  grind_qf
+
+pub decode_grpc_frame-returns : decode_grpc_frame-returns-goal {𝓁}
+decode_grpc_frame-returns known =
+  let b1 = known.element-buf-2.value in
+  let b2 = known.element-buf-3.value in
+  let b3 = known.element-buf-4.value in
+  let b4 = known.element-buf-5.value in
+  let g0 = get_elem_to_or known.args.buf.now 0 0 known.element-buf.value grind_qf known.element-buf.is in
+  let g1 = get_elem_to_or known.args.buf.now 1 0 b1 grind_qf known.element-buf-2.is in
+  let g2 = get_elem_to_or known.args.buf.now 2 0 b2 grind_qf known.element-buf-3.is in
+  let g3 = get_elem_to_or known.args.buf.now 3 0 b3 grind_qf known.element-buf-4.is in
+  let g4 = get_elem_to_or known.args.buf.now 4 0 b4 grind_qf known.element-buf-5.is in
+  let h1 = bit_or_shifted 24 b1 (b2 * 2 ^ 16) grind_qf grind_qf in
+  let h2 = bit_or_shifted 16 (b1 * 2 ^ 8 + b2) (b3 * 2 ^ 8) grind_qf grind_qf in
+  let h3 = bit_or_shifted 8 (b1 * 2 ^ 16 + b2 * 2 ^ 8 + b3) b4 grind_qf grind_qf in
+  let he = equal_appends known.extend_from_slice.ensures.value in
+  grind_qf

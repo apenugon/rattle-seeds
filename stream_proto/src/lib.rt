@@ -1,16 +1,34 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
+//! `stream_proto` — Formally verified (`11/11 full_spec`) streaming wire protocol
+//! codecs for WebSocket (RFC 6455), SSE (WHATWG), gRPC binary framing, and NDJSON.
+//!
+//! Every public function is `#[total]` and carries a complete value-level AnTT
+//! specification in `specs/Lib.antt` (`0` axioms, `0` proof holes, `0` `unsafe`).
+
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use std::vec::Vec;
 use std::string::String;
+use std::vec::Vec;
 
-ghost { from Rattle.stream_proto.types use WsOpcode, Continuation, Text, Binary, Close, Ping, Pong, DecodeResult, Complete, Incomplete, Invalid, SseEvent };
-
-//! stream_proto — Formally verified streaming wire protocol codecs
-//! for WebSocket (RFC 6455), SSE (WHATWG), gRPC binary framing, and NDJSON.
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from native.List use length };
+ghost {
+    from Rattle.stream_proto.types use
+        Binary, Close, Complete, Continuation, DecodeResult, Error, Incomplete,
+        Invalid, Ping, Pong, SseEvent, Text, WsOpcode
+};
+ghost {
+    from Rattle.stream_proto.specs use
+        SseDecodeSpec, SseState, bytes_to_utf8_spec, decode_grpc_frame_spec,
+        decode_ndjson_line_spec, decode_sse_event_spec, decode_ws_frame_spec,
+        encode_grpc_frame_spec, encode_ndjson_line_spec, encode_sse_event_spec,
+        encode_ws_frame_spec, find_byte_spec, has_byte_spec, has_crlf_spec,
+        list_eq_nat, parse_retry_spec, read_be_u64_at, sse_data_spec,
+        u64_dec_bytes, ws_mask_spec
+};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -60,12 +78,120 @@ pub enum Error {
 }
 
 // ---------------------------------------------------------------------------
-// WebSocket helpers (private)
+// Common verified helpers
 // ---------------------------------------------------------------------------
 
-/// Bytewise XOR of payload with the 4-byte mask key (repeated cyclically).
+#[total]
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eq_nat a.now b.now }
+{
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn find_byte(bs: &[u8], target: u8) -> Option<usize>
+    ensures { result ≡ find_byte_spec target bs.now }
+    ensures { elim result [ | Some k ↦ k < length bs.now | None ↦ ⊤ ] }
+{
+    let n = bs.len();
+    for i in 0..n {
+        if bs[i] == target {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[total]
+fn has_byte(bs: &[u8], target: u8) -> bool
+    ensures { result ≡ has_byte_spec target bs.now }
+{
+    let n = bs.len();
+    for i in 0..n {
+        if bs[i] == target {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn has_crlf(bs: &[u8]) -> bool
+    ensures { result ≡ has_crlf_spec bs.now }
+{
+    let n = bs.len();
+    for i in 0..n {
+        let b = bs[i];
+        if b == b'\r' || b == b'\n' {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn bytes_to_string(bs: &[u8]) -> String
+    ensures { result ≡ bytes_to_utf8_spec bs.now }
+{
+    let n = bs.len();
+    let mut s = String::with_capacity(n);
+    for i in 0..n {
+        s.push(bs[i] as char);
+    }
+    s
+}
+
+#[total]
+#[inline(always)]
+fn opcode_to_u8(op: WsOpcode) -> u8
+    ensures {
+        elim op [
+            | Continuation ↦ result ≡ 0
+            | Text ↦ result ≡ 1
+            | Binary ↦ result ≡ 2
+            | Close ↦ result ≡ 8
+            | Ping ↦ result ≡ 9
+            | Pong ↦ result ≡ 10
+        ]
+    }
+{
+    match op {
+        WsOpcode::Continuation => 0u8,
+        WsOpcode::Text => 1u8,
+        WsOpcode::Binary => 2u8,
+        WsOpcode::Close => 8u8,
+        WsOpcode::Ping => 9u8,
+        WsOpcode::Pong => 10u8,
+    }
+}
+
+#[total]
+fn read_be_u64(buf: &[u8], off: usize) -> u64
+    requires { off + 8 ≤ length buf.now }
+    ensures { result ≡ read_be_u64_at buf.now off }
+{
+    ((buf[off] as u64) << 56)
+        | ((buf[off + 1] as u64) << 48)
+        | ((buf[off + 2] as u64) << 40)
+        | ((buf[off + 3] as u64) << 32)
+        | ((buf[off + 4] as u64) << 24)
+        | ((buf[off + 5] as u64) << 16)
+        | ((buf[off + 6] as u64) << 8)
+        | (buf[off + 7] as u64)
+}
+
 #[total]
 fn apply_mask_impl(payload: &[u8], mask_key: &[u8; 4]) -> Vec<u8>
+    ensures { result ≡ ws_mask_spec payload.now mask_key.now }
     ensures { length result ≡ length payload.now }
 {
     let n = payload.len();
@@ -88,13 +214,22 @@ fn apply_mask_impl(payload: &[u8], mask_key: &[u8; 4]) -> Vec<u8>
 }
 
 // ---------------------------------------------------------------------------
-// Public API — WebSocket
+// Public API — WebSocket (RFC 6455)
 // ---------------------------------------------------------------------------
 
 /// Returns true if the opcode is a control opcode (Close, Ping, Pong).
 #[total]
 pub fn is_control_opcode(op: WsOpcode) -> bool
-    ensures { elim op [ | Continuation ↦ result ≡ false | Text ↦ result ≡ false | Binary ↦ result ≡ false | Close ↦ result ≡ true | Ping ↦ result ≡ true | Pong ↦ result ≡ true ] }
+    ensures {
+        elim op [
+            | Continuation ↦ result ≡ false
+            | Text ↦ result ≡ false
+            | Binary ↦ result ≡ false
+            | Close ↦ result ≡ true
+            | Ping ↦ result ≡ true
+            | Pong ↦ result ≡ true
+        ]
+    }
 {
     match op {
         WsOpcode::Continuation => false,
@@ -109,7 +244,20 @@ pub fn is_control_opcode(op: WsOpcode) -> bool
 /// Convert a u8 to a WsOpcode. Returns None if not a valid opcode.
 #[total]
 pub fn opcode_from_u8(b: u8) -> Option<WsOpcode>
-    ensures { elim result [ | Some _ ↦ (b ≡ 0) ⊎ (b ≡ 1) ⊎ (b ≡ 2) ⊎ (b ≡ 8) ⊎ (b ≡ 9) ⊎ (b ≡ 10) | None ↦ ¬ ((b ≡ 0) ⊎ (b ≡ 1) ⊎ (b ≡ 2) ⊎ (b ≡ 8) ⊎ (b ≡ 9) ⊎ (b ≡ 10)) ] }
+    ensures {
+        elim result [
+            | Some op ↦
+                elim op [
+                    | Continuation ↦ b ≡ 0
+                    | Text ↦ b ≡ 1
+                    | Binary ↦ b ≡ 2
+                    | Close ↦ b ≡ 8
+                    | Ping ↦ b ≡ 9
+                    | Pong ↦ b ≡ 10
+                ]
+            | None ↦ ¬ ((b ≡ 0) ⊎ (b ≡ 1) ⊎ (b ≡ 2) ⊎ (b ≡ 8) ⊎ (b ≡ 9) ⊎ (b ≡ 10))
+        ]
+    }
 {
     match b {
         0x0 => Some(WsOpcode::Continuation),
@@ -122,9 +270,11 @@ pub fn opcode_from_u8(b: u8) -> Option<WsOpcode>
     }
 }
 
-/// Apply the WebSocket mask to a payload. This is a proved involution.
+/// Apply the RFC 6455 cyclic 4-byte WebSocket mask to `payload`.
+/// Proved exact (`ws_mask_spec`) and a mathematical involution (`apply_mask(apply_mask(p, k), k) == p`).
 #[total]
 pub fn apply_mask(payload: &[u8], mask_key: &[u8; 4]) -> Vec<u8>
+    ensures { result ≡ ws_mask_spec payload.now mask_key.now }
     ensures { length result ≡ length payload.now }
 {
     apply_mask_impl(payload, mask_key)
@@ -138,17 +288,21 @@ pub fn encode_ws_frame(
     mask_key: Option<&[u8; 4]>,
     payload: &[u8],
 ) -> Vec<u8>
-    ensures { 2 ≤ length result }
+    ensures {
+        let op_byte : ℕ = elim opcode [
+            | Continuation ↦ 0
+            | Text ↦ 1
+            | Binary ↦ 2
+            | Close ↦ 8
+            | Ping ↦ 9
+            | Pong ↦ 10
+        ] in
+        let mk : Option (List ℕ) = elim mask_key [ | None ↦ None | Some k ↦ Some k.now ] in
+        result ≡ encode_ws_frame_spec fin op_byte mk payload.now
+    }
 {
     let mut out = Vec::new();
-    let opcode_val = match opcode {
-        WsOpcode::Continuation => 0u8,
-        WsOpcode::Text => 1u8,
-        WsOpcode::Binary => 2u8,
-        WsOpcode::Close => 8u8,
-        WsOpcode::Ping => 9u8,
-        WsOpcode::Pong => 10u8,
-    };
+    let opcode_val = opcode_to_u8(opcode);
     let fin_byte = if fin { 0x80u8 } else { 0x00u8 };
     out.push(fin_byte | opcode_val);
 
@@ -192,13 +346,28 @@ pub fn encode_ws_frame(
     out
 }
 
-/// Decode a WebSocket frame from a buffer.
+/// Decode a WebSocket frame from a buffer (RFC 6455 §5.2).
 #[total]
 pub fn decode_ws_frame(
     buf: &[u8],
     max_payload: usize,
 ) -> Option<(bool, WsOpcode, Option<[u8; 4]>, Vec<u8>, usize)>
-    ensures { elim result [ | Some (_, _, _, _, consumed) ↦ consumed ≤ length buf.now | None ↦ ⊤ ] }
+    ensures {
+        elim result [
+            | None ↦ decode_ws_frame_spec buf.now max_payload ≡ None
+            | Some tup ↦
+                let op_byte : ℕ = elim tup.1 [
+                    | Continuation ↦ 0
+                    | Text ↦ 1
+                    | Binary ↦ 2
+                    | Close ↦ 8
+                    | Ping ↦ 9
+                    | Pong ↦ 10
+                ] in
+                (decode_ws_frame_spec buf.now max_payload ≡ Some (tup.0, op_byte, tup.2, tup.3, tup.4))
+                × (tup.4 ≤ length buf.now)
+        ]
+    }
 {
     let n = buf.len();
     if n < 2 {
@@ -208,109 +377,120 @@ pub fn decode_ws_frame(
     let byte0 = buf[0];
     let byte1 = buf[1];
 
-    let rsv_mask = 0x70u8;
-    if (byte0 & rsv_mask) != 0 {
+    if (byte0 & 0x70u8) != 0 {
         return None;
     }
 
-    let fin = (byte0 & 0x80) != 0;
-    let opcode_byte = byte0 & 0x0F;
+    let fin = (byte0 & 0x80u8) != 0;
+    let opcode_byte = byte0 & 0x0Fu8;
 
-    let opcode = match opcode_byte {
-        0x0 => WsOpcode::Continuation,
-        0x1 => WsOpcode::Text,
-        0x2 => WsOpcode::Binary,
-        0x8 => WsOpcode::Close,
-        0x9 => WsOpcode::Ping,
-        0xA => WsOpcode::Pong,
-        _ => return None,
+    let opcode = match opcode_from_u8(opcode_byte) {
+        Some(op) => op,
+        None => return None,
     };
 
-    let is_control = (opcode_byte >= 0x8);
-
+    let is_control = opcode_byte >= 0x8;
     if is_control && !fin {
         return None;
     }
 
-    let mask_bit = (byte1 & 0x80) != 0;
+    let mask_bit = (byte1 & 0x80u8) != 0;
     let mut offset: usize = 2;
-    let mut plen: usize = (byte1 & 0x7F) as usize;
+    let mut plen: usize = (byte1 & 0x7Fu8) as usize;
 
     if plen == 126 {
-        if n < offset.wrapping_add(2) {
+        if n < 4 {
             return None;
         }
-        plen = ((buf[offset] as usize) << 8) | (buf[offset.wrapping_add(1)] as usize);
-        offset = offset.wrapping_add(2);
+        plen = ((buf[2] as usize) << 8) | (buf[3] as usize);
+        offset = 4;
     } else if plen == 127 {
-        if n < offset.wrapping_add(8) {
+        if n < 10 {
             return None;
         }
-        let mut len_val: u64 = 0;
-        for i in 0..8usize {
-            len_val = (len_val << 8) | (buf[offset.wrapping_add(i)] as u64);
-        }
-        plen = len_val as usize;
-        offset = offset.wrapping_add(8);
+        plen = read_be_u64(buf, 2) as usize;
+        offset = 10;
     }
 
-    if is_control && plen > 125 {
-        return None;
-    }
-
-    if plen > max_payload {
+    if (is_control && plen > 125) || plen > max_payload {
         return None;
     }
 
     let mask_key: Option<[u8; 4]> = if mask_bit {
-        if n < offset.wrapping_add(4) {
+        if n < offset + 4 {
             return None;
         }
-        Some([buf[offset], buf[offset.wrapping_add(1)], buf[offset.wrapping_add(2)], buf[offset.wrapping_add(3)]])
+        let mk = [buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]];
+        offset = offset + 4;
+        Some(mk)
     } else {
         None
     };
 
-    if let Some(_) = mask_key {
-        offset = offset.wrapping_add(4);
-    }
-
-    if n.wrapping_sub(offset) < plen {
+    if n - offset < plen {
         return None;
     }
 
-    prove! { offset + plen ≤ n };
-
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&buf[offset..offset + plen]);
-
-    match mask_key {
-        Some(key) => {
-            payload = apply_mask_impl(&payload, &key);
+    let raw = &buf[offset..(offset + plen)];
+    let payload = match mask_key {
+        Some(key) => apply_mask_impl(raw, &key),
+        None => {
+            let mut v = Vec::with_capacity(plen);
+            v.extend_from_slice(raw);
+            v
         }
-        None => {}
-    }
+    };
 
-    let consumed = offset.wrapping_add(plen);
-    Some((fin, opcode, mask_key, payload, consumed))
+    Some((fin, opcode, mask_key, payload, offset + plen))
 }
 
 // ---------------------------------------------------------------------------
-// Public API — SSE
+// Public API — SSE (WHATWG Server-Sent Events)
 // ---------------------------------------------------------------------------
 
-/// Check if bytes contain CR or LF (for injection guard).
 #[total]
-fn has_crlf(bs: &[u8]) -> bool {
-    for &b in bs {
-        if b == b'\r' || b == b'\n' {
-            return true;
-        }
+fn u64_to_string(v: u64) -> String
+    ensures { result ≡ u64_dec_bytes v }
+{
+    if v == 0 {
+        let mut s = String::new();
+        s.push('0');
+        return s;
     }
-    false
+    let mut digits: [u8; 20] = [0u8; 20];
+    let mut val = v;
+    let mut count: usize = 0;
+    for k in 0..20usize {
+        if val == 0 {
+            break;
+        }
+        digits[k] = ((val % 10) as u8) + b'0';
+        val = val / 10;
+        count = k + 1;
+    }
+    let mut s = String::with_capacity(count);
+    for j in 0..count {
+        s.push(digits[count - 1 - j] as char);
+    }
+    s
 }
 
-/// Encode an SSE event into text/event-stream format.
+#[total]
+fn push_sse_data(out: &mut String, data: &[u8])
+    ensures { out.new ≡ out.old ++ sse_data_spec data.now }
+{
+    let n = data.len();
+    for i in 0..n {
+        let b = data[i];
+        if b == b'\n' {
+            out.push_str("\ndata: ");
+        } else if b != b'\r' {
+            out.push(b as char);
+        }
+    }
+}
+
+/// Encode an SSE event into `text/event-stream` format, rejecting CR/LF in `event`/`id`.
 #[total]
 pub fn encode_sse_event(
     event: &str,
@@ -318,7 +498,12 @@ pub fn encode_sse_event(
     retry_ms: Option<u64>,
     data: &str,
 ) -> Result<String, Error>
-    ensures { elim result [ | Ok s ↦ 2 ≤ length s | Err _ ↦ ⊤ ] }
+    ensures {
+        elim result [
+            | Ok s ↦ encode_sse_event_spec event.now id.now retry_ms data.now ≡ Some s
+            | Err e ↦ (encode_sse_event_spec event.now id.now retry_ms data.now ≡ None) × (e ≡ Error.CrLfInjection)
+        ]
+    }
 {
     if has_crlf(event.as_bytes()) || has_crlf(id.as_bytes()) {
         return Err(Error::CrLfInjection);
@@ -342,64 +527,52 @@ pub fn encode_sse_event(
         Some(ms) => {
             out.push_str("retry: ");
             let retry_str = u64_to_string(ms);
-            out.push_str(&retry_str);
+            out.push_str(retry_str.as_str());
             out.push('\n');
         }
         None => {}
     }
 
-    // Data lines: split on \n, each becomes "data: <line>\n"
     out.push_str("data: ");
-    let data_bytes = data.as_bytes();
-    for &b in data_bytes {
-        if b == b'\n' {
-            out.push_str("\ndata: ");
-        } else if b != b'\r' {
-            out.push(b as char);
-        }
-    }
+    push_sse_data(&mut out, data.as_bytes());
     out.push('\n');
-
     out.push('\n');
 
     Ok(out)
 }
 
-/// Convert u64 to decimal string (ASCII digits only).
 #[total]
-fn u64_to_string(v: u64) -> String {
-    if v == 0 {
-        let mut s = String::new();
-        s.push('0');
-        return s;
+fn parse_retry(bytes: &[u8]) -> Option<u64>
+    ensures { result ≡ parse_retry_spec bytes.now }
+{
+    let n = bytes.len();
+    if n == 0 {
+        return None;
     }
-    let mut digits: [u8; 20] = [0u8; 20];
-    let mut val = v;
-    let mut count: usize = 0;
-    for _ in 0..20usize {
-        if val == 0 {
-            break;
+    let mut acc: u64 = 0;
+    for i in 0..n {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return None;
         }
-        if let Some(slot) = digits.get_mut(count) {
-            *slot = ((val % 10) as u8) + b'0';
-        }
-        val = val / 10;
-        count = count.wrapping_add(1);
+        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as u64);
     }
-    let mut s = String::new();
-    for k in 0..count {
-        let idx = count.wrapping_sub(1).wrapping_sub(k);
-        if let Some(&d) = digits.get(idx) {
-            s.push(d as char);
-        }
-    }
-    s
+    Some(acc)
 }
 
-/// Decode an SSE event from a buffer.
+/// Decode an SSE event from a buffer (WHATWG EventSource parser).
 #[total]
 pub fn decode_sse_event(buf: &[u8]) -> DecodeResult
-    ensures { elim result [ | Complete _ consumed ↦ consumed ≤ length buf.now | Incomplete ↦ ⊤ | Invalid ↦ ⊤ ] }
+    ensures {
+        elim result [
+            | Complete event consumed ↦
+                (decode_sse_event_spec buf.now
+                 ≡ SseDecodeSpec.SseComplete event.event_type event.id event.«data» event.retry_ms consumed)
+                × (consumed ≤ length buf.now)
+            | Incomplete ↦ decode_sse_event_spec buf.now ≡ SseDecodeSpec.SseIncomplete
+            | Invalid ↦ ⊥
+        ]
+    }
 {
     let n = buf.len();
     let mut event_type = String::new();
@@ -409,63 +582,53 @@ pub fn decode_sse_event(buf: &[u8]) -> DecodeResult
     let mut has_event = false;
     let mut line_start: usize = 0;
 
+    let kw_data: [u8; 4] = [b'd', b'a', b't', b'a'];
+    let kw_event: [u8; 5] = [b'e', b'v', b'e', b'n', b't'];
+    let kw_id: [u8; 2] = [b'i', b'd'];
+    let kw_retry: [u8; 5] = [b'r', b'e', b't', b'r', b'y'];
+
     for i in 0..n {
         if buf[i] == b'\n' {
-            // End of a line at position i
             let line = &buf[line_start..i];
-
             if line.len() == 0 {
-                // Blank line: event terminator
                 if has_event || !data_lines.is_empty() || !event_type.is_empty() || !id.is_empty() {
-                    let consumed = i.wrapping_add(1);
                     return DecodeResult::Complete {
                         event: SseEvent {
                             event_type,
                             id,
-                            data: bytes_to_string(data_lines),
+                            data: bytes_to_string(data_lines.as_slice()),
                             retry_ms,
                         },
-                        consumed,
+                        consumed: i + 1,
                     };
                 }
-                // Leading blank lines: skip
-                line_start = i.wrapping_add(1);
+                line_start = i + 1;
                 continue;
             }
 
-            // Parse the line: find first colon
-            let mut colon_pos: Option<usize> = None;
-            for j in 0..line.len() {
-                if line[j] == b':' {
-                    colon_pos = Some(j);
-                    break;
-                }
-            }
-
-            match colon_pos {
+            match find_byte(line, b':') {
                 Some(cp) => {
                     let field = &line[..cp];
-                    let mut value = &line[cp.wrapping_add(1)..];
-                    if value.len() > 0 && value[0] == b' ' {
-                        value = &value[1..];
-                    }
+                    let raw_val = &line[(cp + 1)..];
+                    let value = if raw_val.len() > 0 && raw_val[0] == b' ' {
+                        &raw_val[1..]
+                    } else {
+                        raw_val
+                    };
 
-                    if field.len() == 5 && field[0] == b'd' && field[1] == b'a'
-                        && field[2] == b't' && field[3] == b'a' && field[4] == b'a' {
+                    if bytes_eq(field, kw_data.as_slice()) {
                         has_event = true;
                         if !data_lines.is_empty() {
                             data_lines.push(b'\n');
                         }
                         data_lines.extend_from_slice(value);
-                    } else if field.len() == 5 && field[0] == b'e' && field[1] == b'v'
-                        && field[2] == b'e' && field[3] == b'n' && field[4] == b't' {
+                    } else if bytes_eq(field, kw_event.as_slice()) {
                         has_event = true;
-                        event_type = bytes_to_string(value.to_vec());
-                    } else if field.len() == 2 && field[0] == b'i' && field[1] == b'd' {
+                        event_type = bytes_to_string(value);
+                    } else if bytes_eq(field, kw_id.as_slice()) {
                         has_event = true;
-                        id = bytes_to_string(value.to_vec());
-                    } else if field.len() == 5 && field[0] == b'r' && field[1] == b'e'
-                        && field[2] == b't' && field[3] == b'r' && field[4] == b'y' {
+                        id = bytes_to_string(value);
+                    } else if bytes_eq(field, kw_retry.as_slice()) {
                         has_event = true;
                         retry_ms = parse_retry(value);
                     }
@@ -477,51 +640,25 @@ pub fn decode_sse_event(buf: &[u8]) -> DecodeResult
                 }
             }
 
-            line_start = i.wrapping_add(1);
+            line_start = i + 1;
         }
     }
 
     DecodeResult::Incomplete
 }
 
-/// Parse a retry value from bytes.
-#[total]
-fn parse_retry(bytes: &[u8]) -> Option<u64> {
-    if bytes.len() == 0 {
-        return None;
-    }
-    let mut acc: u64 = 0;
-    for &b in bytes {
-        if b < b'0' || b > b'9' {
-            return None;
-        }
-        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as u64);
-    }
-    Some(acc)
-}
-
-/// Convert bytes to a String (ASCII-safe).
-#[total]
-fn bytes_to_string(bs: Vec<u8>) -> String {
-    let mut s = String::new();
-    for i in 0..bs.len() {
-        let b = bs[i];
-        s.push(b as char);
-    }
-    s
-}
-
 // ---------------------------------------------------------------------------
-// Public API — gRPC
+// Public API — gRPC 5-byte binary framing
 // ---------------------------------------------------------------------------
 
 /// Encode a gRPC-style 5-byte length-prefixed frame.
 #[total]
 pub fn encode_grpc_frame(compressed: bool, payload: &[u8]) -> Vec<u8>
     requires { length payload.now < 4294967296 }
+    ensures { result ≡ encode_grpc_frame_spec compressed payload.now }
     ensures { length result ≡ 5 + length payload.now }
 {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(5 + payload.len());
     out.push(if compressed { 1u8 } else { 0u8 });
     let plen = payload.len() as u32;
     out.push(((plen >> 24) & 0xFF) as u8);
@@ -538,6 +675,7 @@ pub fn decode_grpc_frame(
     buf: &[u8],
     max_frame_len: usize,
 ) -> Option<(bool, Vec<u8>, usize)>
+    ensures { result ≡ decode_grpc_frame_spec buf.now max_frame_len }
     ensures { elim result [ | Some (_, _, consumed) ↦ consumed ≤ length buf.now | None ↦ ⊤ ] }
 {
     let n = buf.len();
@@ -556,36 +694,33 @@ pub fn decode_grpc_frame(
         | ((buf[3] as usize) << 8)
         | (buf[4] as usize);
 
-    if plen > max_frame_len {
+    if plen > max_frame_len || n - 5 < plen {
         return None;
     }
 
-    if n.wrapping_sub(5) < plen {
-        return None;
-    }
-
-    prove! { plen + 5 ≤ n };
-
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&buf[5..plen + 5]);
-    Some((compressed, payload, plen + 5))
+    let mut payload = Vec::with_capacity(plen);
+    payload.extend_from_slice(&buf[5..(5 + plen)]);
+    Some((compressed, payload, 5 + plen))
 }
 
 // ---------------------------------------------------------------------------
 // Public API — NDJSON
 // ---------------------------------------------------------------------------
 
-/// Encode a single NDJSON line: appends \n, rejects embedded newlines.
+/// Encode a single NDJSON line: appends `\n`, rejects embedded newlines.
 #[total]
 pub fn encode_ndjson_line(payload: &[u8]) -> Result<Vec<u8>, Error>
-    ensures { elim result [ | Ok out ↦ length out ≡ length payload.now + 1 | Err _ ↦ ⊤ ] }
-{
-    for &b in payload {
-        if b == b'\n' {
-            return Err(Error::EmbeddedNewline);
-        }
+    ensures {
+        elim result [
+            | Ok out ↦ (encode_ndjson_line_spec payload.now ≡ Some out) × (length out ≡ length payload.now + 1)
+            | Err e ↦ (encode_ndjson_line_spec payload.now ≡ None) × (e ≡ Error.EmbeddedNewline)
+        ]
     }
-    let mut out = Vec::new();
+{
+    if has_byte(payload, b'\n') {
+        return Err(Error::EmbeddedNewline);
+    }
+    let mut out = Vec::with_capacity(payload.len().saturating_add(1));
     out.extend_from_slice(payload);
     out.push(b'\n');
     Ok(out)
@@ -597,20 +732,20 @@ pub fn decode_ndjson_line(
     buf: &[u8],
     max_line_len: usize,
 ) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ decode_ndjson_line_spec buf.now max_line_len }
     ensures { elim result [ | Some (_, consumed) ↦ consumed ≤ length buf.now | None ↦ ⊤ ] }
 {
-    let n = buf.len();
-    for i in 0..n {
-        if buf[i] == b'\n' {
+    match find_byte(buf, b'\n') {
+        None => None,
+        Some(i) => {
             if i > max_line_len {
                 return None;
             }
-            let mut content = Vec::new();
+            let mut content = Vec::with_capacity(i);
             content.extend_from_slice(&buf[..i]);
-            return Some((content, i.wrapping_add(1)));
+            Some((content, i + 1))
         }
     }
-    None
 }
 
 // ---------------------------------------------------------------------------
@@ -629,15 +764,13 @@ fn test_is_control_opcode() {
 
 #[test]
 fn test_opcode_from_u8() {
-    assert!(opcode_from_u8(0x0).is_some());
-    assert!(opcode_from_u8(0x1).is_some());
-    assert!(opcode_from_u8(0x2).is_some());
-    assert!(opcode_from_u8(0x8).is_some());
-    assert!(opcode_from_u8(0x9).is_some());
-    assert!(opcode_from_u8(0xA).is_some());
+    assert_eq!(opcode_from_u8(0x0), Some(WsOpcode::Continuation));
+    assert_eq!(opcode_from_u8(0x1), Some(WsOpcode::Text));
+    assert_eq!(opcode_from_u8(0x2), Some(WsOpcode::Binary));
+    assert_eq!(opcode_from_u8(0x8), Some(WsOpcode::Close));
+    assert_eq!(opcode_from_u8(0x9), Some(WsOpcode::Ping));
+    assert_eq!(opcode_from_u8(0xA), Some(WsOpcode::Pong));
     assert!(opcode_from_u8(0x3).is_none());
-    assert!(opcode_from_u8(0x7).is_none());
-    assert!(opcode_from_u8(0xB).is_none());
     assert!(opcode_from_u8(0xFF).is_none());
 }
 
@@ -648,281 +781,69 @@ fn test_apply_mask_involution() {
     let masked = apply_mask(&payload, &key);
     assert_eq!(masked.len(), payload.len());
     let unmasked = apply_mask(&masked, &key);
-    for i in 0..payload.len() {
-        assert_eq!(unmasked[i], payload[i]);
-    }
+    assert_eq!(unmasked.as_slice(), payload.as_slice());
 }
 
 #[test]
-fn test_apply_mask_empty() {
-    let key = [0x01, 0x02, 0x03, 0x04];
-    let empty: [u8; 0] = [];
-    let masked = apply_mask(&empty, &key);
-    assert_eq!(masked.len(), 0);
-}
-
-#[test]
-fn test_encode_ws_frame_7bit() {
-    let payload = b"Hello";
-    let frame = encode_ws_frame(true, WsOpcode::Text, None, payload);
-    assert_eq!(frame.len(), 2 + payload.len());
-    assert_eq!(frame[0], 0x81);
-    assert_eq!(frame[1], 0x05);
-}
-
-#[test]
-fn test_encode_ws_frame_with_mask() {
+fn test_ws_frame_roundtrip_and_guards() {
     let key = [0x37, 0xFA, 0x21, 0x3D];
     let payload = b"Hello";
     let frame = encode_ws_frame(true, WsOpcode::Text, Some(&key), payload);
     assert_eq!(frame.len(), 11);
-    assert_eq!(frame[1] & 0x80, 0x80);
-}
+    let (fin, op, mask, decoded, consumed) = decode_ws_frame(&frame, 1024).unwrap();
+    assert_eq!(fin, true);
+    assert_eq!(op, WsOpcode::Text);
+    assert_eq!(mask, Some(key));
+    assert_eq!(decoded.as_slice(), payload.as_slice());
+    assert_eq!(consumed, frame.len());
 
-#[test]
-fn test_decode_ws_frame_roundtrip() {
-    let key = [0x37, 0xFA, 0x21, 0x3D];
-    let payload = b"Hello";
-    let frame = encode_ws_frame(true, WsOpcode::Text, Some(&key), payload);
-    let result = decode_ws_frame(&frame, 1024);
-    assert!(result.is_some());
-    match result {
-        Some((fin, op, mask, decoded_payload, consumed)) => {
-            assert_eq!(fin, true);
-            assert_eq!(op, WsOpcode::Text);
-            assert!(mask.is_some());
-            assert_eq!(decoded_payload.len(), payload.len());
-            for i in 0..payload.len() {
-                assert_eq!(decoded_payload[i], payload[i]);
-            }
-            assert_eq!(consumed, frame.len());
-        }
-        None => {
-            assert!(false);
-        }
-    }
-}
-
-#[test]
-fn test_decode_ws_frame_reserved_bits() {
-    let buf = [0x91, 0x05];
-    assert!(decode_ws_frame(&buf, 1024).is_none());
-}
-
-#[test]
-fn test_decode_ws_frame_invalid_opcode() {
-    let buf = [0x83, 0x00];
-    assert!(decode_ws_frame(&buf, 1024).is_none());
-}
-
-#[test]
-fn test_decode_ws_frame_control_fin_required() {
-    let buf = [0x09, 0x00];
-    assert!(decode_ws_frame(&buf, 1024).is_none());
-}
-
-#[test]
-fn test_decode_ws_frame_max_payload() {
-    let key = [0x01, 0x02, 0x03, 0x04];
-    let payload = b"Hello World";
-    let frame = encode_ws_frame(true, WsOpcode::Text, Some(&key), payload);
-    assert!(decode_ws_frame(&frame, 5).is_none());
-    assert!(decode_ws_frame(&frame, 1024).is_some());
-}
-
-#[test]
-fn test_decode_ws_frame_too_short() {
-    assert!(decode_ws_frame(&[0x81], 1024).is_none());
+    assert!(decode_ws_frame(&[0x91, 0x05], 1024).is_none());
+    assert!(decode_ws_frame(&[0x83, 0x00], 1024).is_none());
+    assert!(decode_ws_frame(&[0x09, 0x00], 1024).is_none());
+    assert!(decode_ws_frame(&frame, 3).is_none());
     assert!(decode_ws_frame(&[], 1024).is_none());
 }
 
 #[test]
-fn test_encode_sse_event_basic() {
-    let result = encode_sse_event("msg", "1", None, "hello");
-    assert!(result.is_ok());
-    match result {
-        Ok(s) => {
-            let bytes = s.as_bytes();
-            assert_eq!(bytes[bytes.len() - 1], b'\n');
-            assert_eq!(bytes[bytes.len() - 2], b'\n');
+fn test_sse_encode_decode_roundtrip() {
+    let encoded = encode_sse_event("msg", "42", Some(3000), "hello\nworld").unwrap();
+    assert_eq!(encoded, "event: msg\nid: 42\nretry: 3000\ndata: hello\ndata: world\n\n");
+
+    assert_eq!(encode_sse_event("bad\nevent", "", None, "x"), Err(Error::CrLfInjection));
+
+    match decode_sse_event(encoded.as_bytes()) {
+        DecodeResult::Complete { event, consumed } => {
+            assert_eq!(event.event_type, "msg");
+            assert_eq!(event.id, "42");
+            assert_eq!(event.retry_ms, Some(3000));
+            assert_eq!(event.data, "hello\nworld");
+            assert_eq!(consumed, encoded.len());
         }
-        Err(_) => { assert!(false); }
+        _ => assert!(false),
+    }
+
+    match decode_sse_event(b"data: hello\n") {
+        DecodeResult::Incomplete => {}
+        _ => assert!(false),
     }
 }
 
 #[test]
-fn test_encode_sse_event_multiline_data() {
-    let result = encode_sse_event("", "", None, "line1\nline2");
-    assert!(result.is_ok());
-    match result {
-        Ok(s) => {
-            assert!(s.contains("data: line1"));
-            assert!(s.contains("data: line2"));
-        }
-        Err(_) => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_encode_sse_event_crlf_injection() {
-    let result = encode_sse_event("bad\nevent", "", None, "data");
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_decode_sse_event_complete() {
-    let buf = b"event: msg\ndata: hello\n\n";
-    let result = decode_sse_event(buf);
-    match result {
-        DecodeResult::Complete { consumed, .. } => {
-            assert!(consumed <= buf.len());
-            assert_eq!(consumed, buf.len());
-        }
-        _ => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_decode_sse_event_incomplete() {
-    let buf = b"data: hello\n";
-    let result = decode_sse_event(buf);
-    match result {
-        DecodeResult::Incomplete => {},
-        _ => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_encode_grpc_frame() {
-    let payload = b"hello";
-    let frame = encode_grpc_frame(false, payload);
-    assert_eq!(frame.len(), 5 + payload.len());
-    assert_eq!(frame[0], 0);
-    assert_eq!(frame[1], 0);
-    assert_eq!(frame[2], 0);
-    assert_eq!(frame[3], 0);
-    assert_eq!(frame[4], 5);
-}
-
-#[test]
-fn test_encode_grpc_frame_compressed() {
-    let payload = b"hello";
-    let frame = encode_grpc_frame(true, payload);
-    assert_eq!(frame[0], 1);
-    assert_eq!(frame.len(), 5 + payload.len());
-}
-
-#[test]
-fn test_decode_grpc_frame_roundtrip() {
+fn test_grpc_and_ndjson_roundtrip() {
     let payload = b"Hello gRPC";
-    let frame = encode_grpc_frame(false, payload);
-    let result = decode_grpc_frame(&frame, 1024);
-    assert!(result.is_some());
-    match result {
-        Some((compressed, decoded, consumed)) => {
-            assert_eq!(compressed, false);
-            assert_eq!(decoded.len(), payload.len());
-            assert_eq!(consumed, frame.len());
-            for i in 0..payload.len() {
-                assert_eq!(decoded[i], payload[i]);
-            }
-        }
-        None => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_decode_grpc_frame_invalid_flag() {
-    let buf = [2, 0, 0, 0, 5, b'h', b'e', b'l', b'l', b'o'];
-    assert!(decode_grpc_frame(&buf, 1024).is_none());
-}
-
-#[test]
-fn test_decode_grpc_frame_too_short() {
-    assert!(decode_grpc_frame(&[0, 0, 0, 0], 1024).is_none());
-}
-
-#[test]
-fn test_decode_grpc_frame_oversized() {
-    let payload = b"hello";
-    let frame = encode_grpc_frame(false, payload);
+    let frame = encode_grpc_frame(true, payload);
+    let (comp, dec, consumed) = decode_grpc_frame(&frame, 1024).unwrap();
+    assert_eq!(comp, true);
+    assert_eq!(dec.as_slice(), payload.as_slice());
+    assert_eq!(consumed, frame.len());
     assert!(decode_grpc_frame(&frame, 3).is_none());
-    assert!(decode_grpc_frame(&frame, 1024).is_some());
-}
+    assert!(decode_grpc_frame(&[2, 0, 0, 0, 1, b'a'], 1024).is_none());
 
-#[test]
-fn test_encode_ndjson_line() {
-    let payload = b"hello";
-    let result = encode_ndjson_line(payload);
-    assert!(result.is_ok());
-    match result {
-        Ok(out) => {
-            assert_eq!(out.len(), payload.len() + 1);
-            assert_eq!(out[payload.len()], b'\n');
-        }
-        Err(_) => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_encode_ndjson_line_embedded_newline() {
-    let payload = b"hello\nworld";
-    let result = encode_ndjson_line(payload);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_encode_ndjson_line_empty() {
-    let payload: [u8; 0] = [];
-    let result = encode_ndjson_line(&payload);
-    assert!(result.is_ok());
-    match result {
-        Ok(out) => {
-            assert_eq!(out.len(), 1);
-            assert_eq!(out[0], b'\n');
-        }
-        Err(_) => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_decode_ndjson_line() {
-    let buf = b"hello\nworld\n";
-    let result = decode_ndjson_line(buf, 1024);
-    assert!(result.is_some());
-    match result {
-        Some((line, consumed)) => {
-            assert_eq!(line.len(), 5);
-            assert_eq!(consumed, 6);
-        }
-        None => { assert!(false); }
-    }
-}
-
-#[test]
-fn test_decode_ndjson_line_incomplete() {
-    let buf = b"hello world";
-    let result = decode_ndjson_line(buf, 1024);
-    assert!(result.is_none());
-}
-
-#[test]
-fn test_decode_ndjson_line_max_len() {
-    let buf = b"hello\n";
-    assert!(decode_ndjson_line(buf, 3).is_none());
-    assert!(decode_ndjson_line(buf, 1024).is_some());
-}
-
-#[test]
-fn test_decode_ndjson_line_empty() {
-    let buf = b"\nrest";
-    let result = decode_ndjson_line(buf, 1024);
-    assert!(result.is_some());
-    match result {
-        Some((line, consumed)) => {
-            assert_eq!(line.len(), 0);
-            assert_eq!(consumed, 1);
-        }
-        None => { assert!(false); }
-    }
+    let line = encode_ndjson_line(b"{\"ok\":true}").unwrap();
+    assert_eq!(line.as_slice(), b"{\"ok\":true}\n".as_slice());
+    assert_eq!(encode_ndjson_line(b"a\nb"), Err(Error::EmbeddedNewline));
+    let (content, c2) = decode_ndjson_line(&line, 1024).unwrap();
+    assert_eq!(content.as_slice(), b"{\"ok\":true}".as_slice());
+    assert_eq!(c2, line.len());
+    assert!(decode_ndjson_line(&line, 3).is_none());
 }
