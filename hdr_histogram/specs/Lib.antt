@@ -1,0 +1,29 @@
+-- Copyright 2026 hdr_histogram contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for hdr_histogram: the formally verified,
+-- zero-floating-point HDR-style logarithmic latency histogram.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, ◌*◌, ⊤, cond
+
+mod specs where
+
+-- Canonical fixed sub-bucket count of every histogram: 256 counters.
+abbrev pub NumBuckets : ℕ
+NumBuckets = 256
+
+-- Canonical percentile resolution: basis points, 0..=10000.
+abbrev pub MaxBps : ℕ
+MaxBps = 10000
+
+-- Bucket index well-formedness: any recorded u64 maps into 0..255.
+abbrev pub BucketIdxValid : ℕ → Type 0
+BucketIdxValid i = i < 256
+
+-- Record monotonicity: recording a value never decreases total_count.
+abbrev pub CountMonotone : ℕ → ℕ → Type 0
+CountMonotone before after = before ≤ after
+
+-- Percentile query domain: basis points never exceed 10000.
+abbrev pub BpsValid : ℕ → Type 0
+BpsValid b = b ≤ 10000

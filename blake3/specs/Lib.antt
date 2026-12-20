@@ -1,0 +1,21 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for blake3: formally verified BLAKE3 cryptographic
+-- hash, keyed MAC, KDF, and extendable-output function (XOF).
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌
+
+mod specs where
+
+-- BLAKE3 compression outputs exactly 16 32-bit words (64 bytes).
+abbrev pub CompressWords : ℕ → Type 0
+CompressWords n = (n ≡ 16)
+
+-- Standard BLAKE3 digests are always exactly 32 bytes.
+abbrev pub Digest32 : ℕ → Type 0
+Digest32 n = (n ≡ 32)
+
+-- Extendable output (XOF) length exactness.
+abbrev pub XofLen : ℕ → ℕ → Type 0
+XofLen n out_len = (n ≡ out_len)

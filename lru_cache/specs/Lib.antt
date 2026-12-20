@@ -1,0 +1,17 @@
+-- Copyright 2026 lru_cache contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for `lru_cache`: bounded-capacity, zero-panic,
+-- recency-ordered LRU cache.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌
+
+mod specs where
+
+-- Maximum bounded cache capacity (4096 entries).
+abbrev pub MaxCap : ℕ → Type 0
+MaxCap c = c ≤ 4096
+
+-- Valid cache occupancy invariant: `len <= cap`.
+abbrev pub WithinCap : ℕ → ℕ → Type 0
+WithinCap len cap = len ≤ cap

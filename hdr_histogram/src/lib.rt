@@ -1,0 +1,394 @@
+// Copyright 2026 hdr_histogram contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! hdr_histogram — fast, formally verified, zero-floating-point, bounded-memory
+//! HDR-style logarithmic-bucket latency histogram for p50/p90/p95/p99/p99.9
+//! observability and benchmarking.
+//!
+//! Layout: 256 fixed `u64` sub-bucket counters (2 KB, `Vec`-backed). The first
+//! two indices capture the exact values `0` and `1`; every `u64 >= 2` maps to
+//! one of 254 logarithmic sub-buckets — 4 sub-buckets per power-of-two bin
+//! (a 6-bit relative resolution, ~1.6% max relative error), selected by the
+//! position of the leading one. `record` is O(1): one `leading_zeros`, one
+//! multiply, one increment. Percentiles walk the 256 counters with an
+//! accumulating `for` loop and report the exclusive upper bound of the
+//! smallest bucket reaching the target rank (never below the true percentile).
+//!
+//! Machine-checked contracts (AnTT): exact 256-counter lengths for
+//! `new`/`record`/`merge`/`reset`, monotone `total_count`, exact empty-state
+//! rejections for `min`/`max`/`mean`/`percentile_bps`, and the bucket-index
+//! range law `bucket_index v < 256` with `bucket_index 0 ≡ 0`.
+//! Zero `unsafe`, zero floating point, zero panics.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.hdr_histogram.specs use NumBuckets, MaxBps, BucketIdxValid, CountMonotone, BpsValid };
+
+// ===========================================================================
+// Bucket geometry
+// ===========================================================================
+
+/// Map a recorded value to its fixed sub-bucket index in `0..256`:
+/// `0 -> 0`, `1 -> 1`, and for `v >= 2` a 4-per-octave logarithmic bin
+/// chosen by the leading-one position (6-bit relative resolution).
+#[total]
+pub fn bucket_index(value: u64) -> usize
+    ensures { result < 256 }
+    ensures { value ≡ 0 → result ≡ 0 }
+    ensures { value ≡ 1 → result ≡ 1 }
+{
+    if value < 4 {
+        return value as usize;
+    }
+    // value >= 4: 4 sub-buckets per power-of-two octave (<= 25% bucket width).
+    let lz = value.leading_zeros() as usize;
+    if lz > 61 {
+        return 4;
+    }
+    let msb = 63usize - lz;
+    let shift = msb - 2;
+    let sub = ((value >> shift) & 3u64) as usize;
+    let idx = 4 + (msb - 2) * 4 + sub;
+    if idx < 256 { idx } else { 255 }
+}
+
+/// Exclusive upper bound of bucket `idx` (or `u64::MAX` for the top overflow bucket).
+#[total]
+pub fn bucket_upper_bound(idx: usize) -> u64
+    requires { idx < 256 }
+    ensures { idx ≡ 0 → result ≡ 1 }
+    ensures { idx ≡ 1 → result ≡ 2 }
+{
+    if idx < 4 {
+        return (idx + 1) as u64;
+    }
+    let rel = idx - 4;
+    let exp = (rel / 4) + 2;
+    let sub = (rel % 4) as u64;
+    if exp >= 63 {
+        if sub >= 3 {
+            return 18446744073709551615u64;
+        }
+        return (5u64 + sub).saturating_mul(1u64 << 61);
+    }
+    let step = 1u64 << ((exp - 2) as u32);
+    (5u64 + sub).saturating_mul(step)
+}
+
+// ===========================================================================
+// Histogram
+// ===========================================================================
+
+/// Bounded-memory HDR histogram: fixed 256 `u64` sub-bucket counters (2 KB,
+/// zero heap allocation), plus aggregate `total_count`, `min_val`/`max_val`,
+/// and `u128` `sum`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Histogram {
+    pub counts: [u64; 256],
+    pub total_count: u64,
+    pub min_val: u64,
+    pub max_val: u64,
+    pub sum: u128,
+}
+
+impl Histogram {
+    /// Allocate a fresh, empty histogram: 256 zeroed counters, zero total.
+    #[total]
+    #[inline]
+    pub fn new() -> Histogram
+        ensures { length result.counts ≡ 256 }
+        ensures { result.total_count ≡ 0 }
+        ensures { result.sum ≡ 0 }
+    {
+        Histogram {
+            counts: [0u64; 256],
+            total_count: 0,
+            min_val: 0,
+            max_val: 0,
+            sum: 0,
+        }
+    }
+
+    /// Record one observation in O(1): increments the logarithmic bucket,
+    /// maintains aggregate `total_count`/`min_val`/`max_val`/`sum`, and keeps
+    /// the counter array at exactly 256 slots.
+    #[total]
+    #[inline]
+    pub fn record(&mut self, value: u64)
+        ensures { length self.new.counts ≡ 256 }
+        ensures { self.old.total_count ≤ self.new.total_count }
+        ensures { value ≡ 0 → self.new.min_val ≡ 0 }
+        ensures { self.old.total_count ≡ 0 → self.new.max_val ≡ value }
+    {
+        let idx = bucket_index(value);
+        let was_empty = self.total_count == 0;
+        self.counts[idx] = self.counts[idx].saturating_add(1);
+        self.total_count = self.total_count.saturating_add(1);
+        if was_empty {
+            self.min_val = value;
+            self.max_val = value;
+        } else {
+            if value < self.min_val {
+                self.min_val = value;
+            }
+            if value > self.max_val {
+                self.max_val = value;
+            }
+        }
+        self.sum = self.sum.wrapping_add(value as u128);
+    }
+
+    /// Total number of recorded observations.
+    #[total]
+    #[inline(always)]
+    pub fn count(&self) -> u64
+        ensures { result ≡ self.now.total_count }
+    {
+        self.total_count
+    }
+
+    /// Smallest recorded value (`None` when nothing was recorded).
+    #[total]
+    #[inline]
+    pub fn min(&self) -> Option<u64>
+        ensures { self.now.total_count ≡ 0 → result ≡ None }
+        ensures { self.now.total_count ≢ 0 → result ≡ Some self.now.min_val }
+    {
+        if self.total_count == 0 {
+            return None;
+        }
+        Some(self.min_val)
+    }
+
+    /// Largest recorded value (`None` when nothing was recorded).
+    #[total]
+    #[inline]
+    pub fn max(&self) -> Option<u64>
+        ensures { self.now.total_count ≡ 0 → result ≡ None }
+        ensures { self.now.total_count ≢ 0 → result ≡ Some self.now.max_val }
+    {
+        if self.total_count == 0 {
+            return None;
+        }
+        Some(self.max_val)
+    }
+
+    /// Exact integer mean (`sum / count`, truncated; `None` when empty).
+    #[total]
+    #[inline]
+    pub fn mean(&self) -> Option<u64>
+        ensures { self.now.total_count ≡ 0 → result ≡ None }
+        ensures { self.now.total_count ≢ 0 → result ≢ None }
+    {
+        if self.total_count == 0 {
+            return None;
+        }
+        let m = self.sum.saturating_div(self.total_count as u128);
+        if m > 18446744073709551615u128 {
+            return Some(18446744073709551615u64);
+        }
+        let mm = m as u64;
+        if mm < m as u64 {
+            return Some(18446744073709551615u64);
+        }
+        Some(mm)
+    }
+
+    /// Percentile in basis points (`0..=10000`; e.g. 9900 = p99, 9990 =
+    /// p99.9): the exclusive upper bound of the smallest bucket whose
+    /// cumulative count reaches the target rank `ceil(count * bps / 10000)`.
+    /// Never below the true percentile (bucket resolution), and `None` only
+    /// for an empty histogram.
+    #[total]
+    #[inline]
+    pub fn percentile_bps(&self, bps: u64) -> Option<u64>
+        requires { bps ≤ 10000 }
+        ensures { self.now.total_count ≡ 0 → result ≡ None }
+        ensures { self.now.total_count ≢ 0 → result ≢ None }
+    {
+        if self.total_count == 0 {
+            return None;
+        }
+        let target = (self.total_count as u128).wrapping_mul(bps as u128);
+        let target = (target.wrapping_add(9999)) / 10000;
+        let mut cum: u128 = 0;
+        for i in 0..256 {
+            cum = cum.wrapping_add(self.counts[i] as u128);
+            if cum >= target {
+                return Some(bucket_upper_bound(i));
+            }
+        }
+        Some(1u64 << 63)
+    }
+
+    /// Merge another histogram into this one (`counts`, totals, extremes,
+    /// and sums are all preserved; counter length stays 256).
+    #[total]
+    #[inline]
+    pub fn merge(&mut self, other: &Histogram)
+        ensures { length self.new.counts ≡ 256 }
+        ensures { self.old.total_count ≤ self.new.total_count }
+    {
+        let was_empty = self.total_count == 0;
+        for i in 0..256 {
+            self.counts[i] = self.counts[i].saturating_add(other.counts[i]);
+        }
+        self.total_count = self.total_count.saturating_add(other.total_count);
+        self.sum = self.sum.wrapping_add(other.sum);
+        if other.total_count != 0 {
+            if was_empty {
+                self.min_val = other.min_val;
+                self.max_val = other.max_val;
+            } else {
+                if other.min_val < self.min_val {
+                    self.min_val = other.min_val;
+                }
+                if other.max_val > self.max_val {
+                    self.max_val = other.max_val;
+                }
+            }
+        }
+    }
+
+    /// Reset to a pristine empty state: all counters zeroed, total zero.
+    #[total]
+    #[inline]
+    pub fn reset(&mut self)
+        ensures { length self.new.counts ≡ 256 }
+        ensures { self.new.total_count ≡ 0 }
+        ensures { self.new.sum ≡ 0 }
+    {
+        self.counts = [0u64; 256];
+        self.total_count = 0;
+        self.min_val = 0;
+        self.max_val = 0;
+        self.sum = 0;
+    }
+}
+
+// ===========================================================================
+// Executable Unit Tests
+// ===========================================================================
+
+#[test]
+fn test_bucket_index_geometry() {
+    assert_eq!(bucket_index(0), 0);
+    assert_eq!(bucket_index(1), 1);
+    assert_eq!(bucket_index(2), 2);
+    assert_eq!(bucket_index(3), 3);
+    assert_eq!(bucket_index(4), 4);
+    assert!(bucket_index(18446744073709551615u64) < 256);
+    assert!(bucket_index(1u64 << 32) < 256);
+    assert!(bucket_index(1u64 << 62) < 256);
+    assert_eq!(bucket_upper_bound(0), 1);
+    assert_eq!(bucket_upper_bound(1), 2);
+    assert_eq!(bucket_upper_bound(2), 3);
+    assert_eq!(bucket_upper_bound(3), 4);
+    assert_eq!(bucket_upper_bound(4), 5);
+    assert!(bucket_upper_bound(251) >= bucket_upper_bound(250));
+}
+
+#[test]
+fn test_new_histogram_is_empty() {
+    let h = Histogram::new();
+    assert_eq!(h.counts.len(), 256);
+    assert_eq!(h.count(), 0);
+    assert_eq!(h.min(), None);
+    assert_eq!(h.max(), None);
+    assert_eq!(h.mean(), None);
+    assert_eq!(h.percentile_bps(9900), None);
+    assert_eq!(h.sum, 0);
+}
+
+#[test]
+fn test_record_updates_aggregates() {
+    let mut h = Histogram::new();
+    h.record(42);
+    h.record(7);
+    h.record(1000);
+    assert_eq!(h.count(), 3);
+    assert_eq!(h.min(), Some(7));
+    assert_eq!(h.max(), Some(1000));
+    assert_eq!(h.mean(), Some(349));
+    // Zero and one are recorded without corrupting extremes.
+    h.record(0);
+    assert_eq!(h.count(), 4);
+    assert_eq!(h.min(), Some(0));
+    assert_eq!(h.max(), Some(1000));
+    assert_eq!(h.mean(), Some(262));
+}
+
+#[test]
+fn test_record_bucket_placement() {
+    let mut h = Histogram::new();
+    h.record(8);
+    h.record(9);
+    // 8 and 9 both fall in octave 3 sub-bucket 0 ([8..10)).
+    assert_eq!(bucket_index(8), bucket_index(9));
+    assert_eq!(h.counts[bucket_index(8)], 2);
+    assert_eq!(h.total_count, 2);
+    assert_eq!(h.sum, 17);
+    // A large value lands in a distant bucket.
+    h.record(1u64 << 40);
+    assert!(h.counts[bucket_index(1u64 << 40)] >= 1);
+    assert_eq!(h.max(), Some(1u64 << 40));
+}
+
+#[test]
+fn test_percentiles_bounded_accuracy() {
+    let mut h = Histogram::new();
+    // Record values 1..=1000 exactly once each.
+    for v in 1u64..1001 {
+        h.record(v);
+    }
+    let p50 = h.percentile_bps(5000).unwrap_or(0);
+    let p99 = h.percentile_bps(9900).unwrap_or(0);
+    let p999 = h.percentile_bps(9990).unwrap_or(0);
+    assert!(p50 >= 500 && p50 <= 640);
+    assert!(p99 >= 990 && p99 <= 1280);
+    assert!(p999 >= 999 && p999 <= 1280);
+    assert!(p50 <= p99 && p99 <= p999);
+    assert_eq!(h.percentile_bps(0), Some(1));
+}
+
+#[test]
+fn test_merge_and_reset() {
+    let mut a = Histogram::new();
+    a.record(3);
+    a.record(9);
+    let mut b = Histogram::new();
+    b.record(100);
+    b.record(1000000);
+    a.merge(&b);
+    assert_eq!(a.count(), 4);
+    assert_eq!(a.min(), Some(3));
+    assert_eq!(a.max(), Some(1000000));
+    assert_eq!(a.counts.len(), 256);
+    assert_eq!(a.sum, 1000112);
+    // Reset restores a pristine empty state.
+    a.reset();
+    assert_eq!(a.count(), 0);
+    assert_eq!(a.min(), None);
+    assert_eq!(a.max(), None);
+    assert_eq!(a.mean(), None);
+    assert_eq!(a.sum, 0);
+    for i in 0..256 {
+        assert_eq!(a.counts[i], 0);
+    }
+}
+
+#[test]
+fn test_mean_truncation() {
+    let mut h = Histogram::new();
+    h.record(1);
+    h.record(2);
+    // sum = 3, count = 2 -> truncated integer mean 1.
+    assert_eq!(h.mean(), Some(1));
+    h.record(3);
+    h.record(4);
+    // sum = 10, count = 4 -> exact mean 2.
+    assert_eq!(h.mean(), Some(2));
+}

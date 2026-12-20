@@ -1,0 +1,25 @@
+-- Copyright 2026 rate_limit contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for rate_limit: fast, formally verified, deterministic,
+-- zero-floating-point rate limiters (Token Bucket, GCRA, FixedWindow).
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ⊤, cond
+
+mod specs where
+
+-- Token bucket balance is always bounded by its capacity (saturation invariant).
+abbrev pub tokens_bounded : ℕ → ℕ → Type 0
+tokens_bounded tokens capacity = tokens ≤ capacity
+
+-- GCRA burst slack never exceeds the configured tolerance window.
+abbrev pub burst_within_tolerance : ℕ → ℕ → Type 0
+burst_within_tolerance remaining tolerance = remaining ≤ tolerance
+
+-- GCRA retry-after is always a positive, bounded delay.
+abbrev pub retry_bounded : ℕ → ℕ → Type 0
+retry_bounded retry tolerance = (1 ≤ retry) × (retry ≤ tolerance)
+
+-- Fixed-window counter never exceeds its configured limit inside a window.
+abbrev pub window_count_bounded : ℕ → ℕ → Type 0
+window_count_bounded count limit = count ≤ limit
