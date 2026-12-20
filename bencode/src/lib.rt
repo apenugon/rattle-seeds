@@ -1,0 +1,420 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** canonical BitTorrent BEP 3 Bencode codec
+//! and strict lexicographically-sorted dictionary validator:
+//! - Canonical integer encoding & decoding (`encode_uint`, `encode_neg_int`, `decode_int`)
+//!   strictly rejecting leading zeros (`i03e`), negative zero (`i-0e`), and `u64` overflow
+//! - Canonical byte-string encoding & zero-copy decoding (`encode_bytes`, `decode_bytes`)
+//! - Exact lexicographical byte-slice ordering (`bytes_lt`)
+//! - Bounded-depth canonical BEP 3 grammar validator (`skip_value`, `validate_bencode`)
+//!   enforcing canonical ints, byte strings, lists, and strictly sorted dictionary keys
+//!
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.bencode.specs use
+        MAX_U64_DIV10, idx, subslice, dec_digits_go, decimal_digits_spec,
+        encode_uint_spec, encode_neg_int_spec, parse_udec_go, parse_udec_spec,
+        decode_int_spec, encode_bytes_spec, decode_bytes_spec,
+        bytes_lt_go, bytes_lt_spec, bytes_lt_at_go, bytes_lt_at_spec,
+        skip_list_go, skip_dict_go, skip_value_spec, validate_bencode_spec
+};
+
+const MAX_DIV10: u64 = 1_844_674_407_370_955_161;
+
+#[total]
+#[inline]
+fn decimal_digits(v: u64) -> Vec<u8>
+    ensures { result ≡ decimal_digits_spec v }
+{
+    if v == 0 {
+        let mut out: Vec<u8> = Vec::with_capacity(1);
+        out.push(b'0');
+        return out;
+    }
+    let mut rev: Vec<u8> = Vec::with_capacity(20);
+    let mut cur = v;
+    let mut fuel: usize = 20;
+    while fuel > 0 {
+        if cur == 0 {
+            break;
+        }
+        rev.push((48 + (cur % 10)) as u8);
+        cur = cur / 10;
+        fuel = fuel - 1;
+    }
+    let rlen = rev.len();
+    let mut out: Vec<u8> = Vec::with_capacity(rlen);
+    let mut i: usize = 0;
+    while i < rlen {
+        out.push(rev[rlen - 1 - i]);
+        i = i + 1;
+    }
+    out
+}
+
+/// Canonical BEP 3 unsigned integer encoding: `i<decimal>e`.
+#[total]
+#[inline]
+pub fn encode_uint(v: u64) -> Vec<u8>
+    ensures { result ≡ encode_uint_spec v }
+{
+    let digs = decimal_digits(v);
+    let n = digs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n + 2);
+    out.push(b'i');
+    let mut i: usize = 0;
+    while i < n {
+        out.push(digs[i]);
+        i = i + 1;
+    }
+    out.push(b'e');
+    out
+}
+
+/// Canonical BEP 3 strictly negative integer encoding: `i-<decimal>e` (`abs_v >= 1`, rejects `-0`).
+#[total]
+#[inline]
+pub fn encode_neg_int(abs_v: u64) -> Vec<u8>
+    requires { 1 ≤ abs_v }
+    ensures { result ≡ encode_neg_int_spec abs_v }
+{
+    let digs = decimal_digits(abs_v);
+    let n = digs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n + 3);
+    out.push(b'i');
+    out.push(b'-');
+    let mut i: usize = 0;
+    while i < n {
+        out.push(digs[i]);
+        i = i + 1;
+    }
+    out.push(b'e');
+    out
+}
+
+#[total]
+#[inline]
+fn parse_udec_rest(bs: &[u8], start: usize, acc0: u64, delim: u8, rem0: usize) -> Option<(u64, usize)>
+    ensures { result ≡ parse_udec_go bs.now start acc0 delim rem0 }
+{
+    let n = bs.len();
+    let mut pos = start;
+    let mut acc = acc0;
+    let mut rem = rem0;
+    while rem > 0 {
+        if pos >= n {
+            return None;
+        }
+        let b = bs[pos];
+        if b == delim {
+            return Some((acc, pos + 1));
+        }
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        let d = (b - b'0') as u64;
+        if acc > MAX_DIV10 {
+            return None;
+        }
+        if acc == MAX_DIV10 && d > 5 {
+            return None;
+        }
+        acc = acc * 10 + d;
+        pos = pos + 1;
+        rem = rem - 1;
+    }
+    None
+}
+
+#[total]
+#[inline]
+fn parse_udec(bs: &[u8], start: usize, delim: u8) -> Option<(u64, usize)>
+    ensures { result ≡ parse_udec_spec bs.now start delim }
+{
+    let n = bs.len();
+    if start >= n {
+        return None;
+    }
+    let b0 = bs[start];
+    if b0 == b'0' {
+        if start + 1 >= n {
+            return None;
+        }
+        if bs[start + 1] == delim {
+            return Some((0, start + 2));
+        }
+        return None;
+    }
+    if b0 < b'1' || b0 > b'9' {
+        return None;
+    }
+    parse_udec_rest(bs, start + 1, (b0 - b'0') as u64, delim, n - start)
+}
+
+/// Decode a canonical BEP 3 integer `i[-]digits e` starting at `offset`.
+/// Returns `Some((is_neg, abs_val, next_offset))` or `None` on non-canonical/malformed input.
+#[total]
+#[inline]
+pub fn decode_int(buf: &[u8], offset: usize) -> Option<(bool, u64, usize)>
+    ensures { result ≡ decode_int_spec buf.now offset }
+{
+    let n = buf.len();
+    if offset >= n {
+        return None;
+    }
+    if buf[offset] != b'i' {
+        return None;
+    }
+    if offset + 1 >= n {
+        return None;
+    }
+    if buf[offset + 1] == b'-' {
+        if offset + 2 >= n {
+            return None;
+        }
+        let b0 = buf[offset + 2];
+        if b0 < b'1' || b0 > b'9' {
+            return None;
+        }
+        match parse_udec_rest(buf, offset + 3, (b0 - b'0') as u64, b'e', n - (offset + 2)) {
+            Some((v, next)) => Some((true, v, next)),
+            None => None,
+        }
+    } else {
+        match parse_udec(buf, offset + 1, b'e') {
+            Some((v, next)) => Some((false, v, next)),
+            None => None,
+        }
+    }
+}
+
+/// Canonical BEP 3 byte-string encoding: `<len>:<bytes>`.
+#[total]
+#[inline]
+pub fn encode_bytes(data: &[u8]) -> Vec<u8>
+    ensures { result ≡ encode_bytes_spec data.now }
+{
+    let dlen = data.len();
+    let digs = decimal_digits(dlen as u64);
+    let nl = digs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(nl + 1 + dlen);
+    let mut i: usize = 0;
+    while i < nl {
+        out.push(digs[i]);
+        i = i + 1;
+    }
+    out.push(b':');
+    let mut j: usize = 0;
+    while j < dlen {
+        out.push(data[j]);
+        j = j + 1;
+    }
+    out
+}
+
+/// Zero-copy BEP 3 byte-string header decoder starting at `offset`.
+/// Returns `Some((data_start, data_len, next_offset))` where `buf[data_start..next_offset]`
+/// is the payload slice, or `None` on leading-zero/malformed/truncated input.
+#[total]
+#[inline]
+pub fn decode_bytes(buf: &[u8], offset: usize) -> Option<(usize, usize, usize)>
+    ensures { result ≡ decode_bytes_spec buf.now offset }
+{
+    let (len64, dstart) = match parse_udec(buf, offset, b':') {
+        Some(r) => r,
+        None => return None,
+    };
+    let n = buf.len();
+    if dstart > n {
+        return None;
+    }
+    let avail = (n - dstart) as u64;
+    if len64 > avail {
+        return None;
+    }
+    let dlen = len64 as usize;
+    Some((dstart, dlen, dstart + dlen))
+}
+
+/// Exact unsigned lexicographical byte-slice comparison (`a < b`).
+#[total]
+#[inline]
+pub fn bytes_lt(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ bytes_lt_spec a.now b.now }
+{
+    let na = a.len();
+    let nb = b.len();
+    let m = if na < nb { na } else { nb };
+    let mut i: usize = 0;
+    while i < m {
+        if a[i] < b[i] {
+            return true;
+        }
+        if b[i] < a[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    na < nb
+}
+
+#[total]
+#[inline]
+fn bytes_lt_at(buf: &[u8], s1: usize, l1: usize, s2: usize, l2: usize) -> bool
+    requires { s1 + l1 ≤ length buf.now }
+    requires { s2 + l2 ≤ length buf.now }
+    ensures { result ≡ bytes_lt_at_spec buf.now s1 l1 s2 l2 }
+{
+    let m = if l1 < l2 { l1 } else { l2 };
+    let mut i: usize = 0;
+    while i < m {
+        let ca = buf[s1 + i];
+        let cb = buf[s2 + i];
+        if ca < cb {
+            return true;
+        }
+        if cb < ca {
+            return false;
+        }
+        i = i + 1;
+    }
+    l1 < l2
+}
+
+/// Validate and skip one canonical BEP 3 value starting at `offset` up to nesting `max_depth`.
+/// Enforces canonical ints, canonical byte strings, balanced lists, and strictly sorted dictionary keys.
+#[total]
+pub fn skip_value(buf: &[u8], offset: usize, max_depth: usize) -> Option<usize>
+    ensures { result ≡ skip_value_spec buf.now offset max_depth }
+{
+    if max_depth == 0 {
+        return None;
+    }
+    let n = buf.len();
+    if offset >= n {
+        return None;
+    }
+    let b = buf[offset];
+    if b == b'i' {
+        match decode_int(buf, offset) {
+            Some((_, _, next)) => Some(next),
+            None => None,
+        }
+    } else if b == b'l' {
+        let mut pos = offset + 1;
+        let mut fuel = n - offset;
+        while fuel > 0 {
+            if pos >= n {
+                return None;
+            }
+            if buf[pos] == b'e' {
+                return Some(pos + 1);
+            }
+            let npos = match skip_value(buf, pos, max_depth - 1) {
+                Some(p) => p,
+                None => return None,
+            };
+            if npos <= pos {
+                return None;
+            }
+            pos = npos;
+            fuel = fuel - 1;
+        }
+        None
+    } else if b == b'd' {
+        let mut pos = offset + 1;
+        let mut has_prev = false;
+        let mut ps: usize = 0;
+        let mut pl: usize = 0;
+        let mut fuel = n - offset;
+        while fuel > 0 {
+            if pos >= n {
+                return None;
+            }
+            if buf[pos] == b'e' {
+                return Some(pos + 1);
+            }
+            let (ks, kl, kend) = match decode_bytes(buf, pos) {
+                Some(r) => r,
+                None => return None,
+            };
+            if ks > n || kl > n - ks {
+                return None;
+            }
+            if has_prev {
+                if ps > n || pl > n - ps {
+                    return None;
+                }
+                if !bytes_lt_at(buf, ps, pl, ks, kl) {
+                    return None;
+                }
+            }
+            let vend = match skip_value(buf, kend, max_depth - 1) {
+                Some(p) => p,
+                None => return None,
+            };
+            if vend <= pos {
+                return None;
+            }
+            has_prev = true;
+            ps = ks;
+            pl = kl;
+            pos = vend;
+            fuel = fuel - 1;
+        }
+        None
+    } else {
+        match decode_bytes(buf, offset) {
+            Some((_, _, next)) => Some(next),
+            None => None,
+        }
+    }
+}
+
+/// Return `true` iff `buf` is a single complete canonical BEP 3 Bencode value (nesting <= 32)
+/// with no trailing garbage.
+#[total]
+#[inline]
+pub fn validate_bencode(buf: &[u8]) -> bool
+    ensures { result ≡ validate_bencode_spec buf.now }
+{
+    match skip_value(buf, 0, 32) {
+        Some(end_pos) => end_pos == buf.len(),
+        None => false,
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_bep3_bencode_canonical_and_strict_dict_order() {
+    assert_eq!(encode_uint(0).as_slice(), b"i0e");
+    assert_eq!(encode_uint(42).as_slice(), b"i42e");
+    assert_eq!(encode_neg_int(7).as_slice(), b"i-7e");
+    assert_eq!(decode_int(b"i0e", 0), Some((false, 0, 3)));
+    assert_eq!(decode_int(b"i-42e", 0), Some((true, 42, 5)));
+    // Non-canonical integers MUST be rejected
+    assert_eq!(decode_int(b"i-0e", 0), None);
+    assert_eq!(decode_int(b"i03e", 0), None);
+    assert_eq!(decode_int(b"ie", 0), None);
+
+    assert_eq!(encode_bytes(b"spam").as_slice(), b"4:spam");
+    assert_eq!(encode_bytes(b"").as_slice(), b"0:");
+    assert_eq!(decode_bytes(b"4:spam", 0), Some((2, 4, 6)));
+    assert_eq!(decode_bytes(b"04:spam", 0), None);
+
+    // Valid nested BitTorrent-like dict with sorted keys: "announce" < "info"
+    assert!(validate_bencode(b"d8:announce15:http://t.co/ann4:infod6:lengthi1024e4:name4:testee"));
+    // Unsorted dictionary keys ("z" before "a") MUST be rejected!
+    assert!(!validate_bencode(b"d1:zi1e1:ai2ee"));
+    // Duplicate dictionary keys MUST be rejected!
+    assert!(!validate_bencode(b"d1:ai1e1:ai2ee"));
+    // Trailing garbage MUST be rejected!
+    assert!(!validate_bencode(b"i42eX"));
+}

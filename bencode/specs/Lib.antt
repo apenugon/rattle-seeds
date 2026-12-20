@@ -1,0 +1,206 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification for `bencode` (BitTorrent BEP 3):
+--   1. Exact canonical ASCII decimal encoder (`decimal_digits_spec`, `encode_uint_spec`, `encode_neg_int_spec`)
+--   2. Exact canonical BEP 3 integer decoder (`decode_int_spec`: rejects leading zeros, `-0`, overflow)
+--   3. Exact canonical BEP 3 byte-string encoder & zero-copy decoder (`encode_bytes_spec`, `decode_bytes_spec`)
+--   4. Exact lexicographical byte-slice ordering (`bytes_lt_spec`)
+--   5. Exact canonical BEP 3 recursive validator (`skip_value_spec`, `validate_bencode_spec`)
+--      enforcing canonical integers, byte strings, lists, and strictly sorted dictionary keys
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub MAX_U64_DIV10 : ℕ
+MAX_U64_DIV10 = 1844674407370955161
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub subslice : List ℕ → ℕ → ℕ → List ℕ
+subslice bs start len = take len (drop start bs)
+
+unfoldable pub rev_list : List ℕ → List ℕ
+rev_list [] = []
+rev_list (x ∷ xs) = rev_list xs ++ (x ∷ [])
+
+-- ===========================================================================
+-- 1. Canonical Unsigned Decimal Encoding (up to 20 digits for u64)
+-- ===========================================================================
+
+unfoldable pub dec_digits_go : ℕ → ℕ → List ℕ → List ℕ
+dec_digits_go _ zero acc = acc
+dec_digits_go v (suc fuel) acc =
+  cond (eqb v 0) acc (dec_digits_go (v / 10) fuel ((48 + v % 10) ∷ acc))
+
+abbrev pub decimal_digits_spec : ℕ → List ℕ
+decimal_digits_spec v = cond (eqb v 0) (48 ∷ []) (dec_digits_go v 20 [])
+
+abbrev pub encode_uint_spec : ℕ → List ℕ
+encode_uint_spec v = (105 ∷ []) ++ decimal_digits_spec v ++ (101 ∷ [])
+
+abbrev pub encode_neg_int_spec : ℕ → List ℕ
+encode_neg_int_spec abs_v = (105 ∷ 45 ∷ []) ++ decimal_digits_spec abs_v ++ (101 ∷ [])
+
+-- ===========================================================================
+-- 2. Canonical BEP 3 Unsigned Decimal Scanner & Integer Decoder
+-- ===========================================================================
+
+-- Parse unsigned decimal digits starting at `pos` until `delim` byte (`e` = 101 or `:` = 58).
+-- Rejects empty, non-digit, leading zero (`0` followed by digit), or u64 overflow.
+unfoldable pub parse_udec_go : List ℕ → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+parse_udec_go _ _ _ _ zero = none
+parse_udec_go bs pos acc delim (suc rem) =
+  cond (leb (length bs) pos) none
+    (let b = idx bs pos in
+     cond (eqb b delim) (some (acc, pos + 1))
+       (cond (leb 48 b && leb b 57)
+         (let d = b - 48 in
+          cond (ltb MAX_U64_DIV10 acc) none
+            (cond (eqb acc MAX_U64_DIV10 && ltb 5 d) none
+              (parse_udec_go bs (pos + 1) (acc * 10 + d) delim rem)))
+         none))
+
+abbrev pub parse_udec_spec : List ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+parse_udec_spec bs start delim =
+  cond (leb (length bs) start) none
+    (let b0 = idx bs start in
+     cond (eqb b0 48)
+       -- Leading '0' MUST be immediately followed by delimiter (no leading zeros like "03")
+       (cond (leb (length bs) (start + 1)) none
+         (cond (eqb (idx bs (start + 1)) delim) (some (0, start + 2)) none))
+       (cond (leb 49 b0 && leb b0 57)
+         (parse_udec_go bs (start + 1) (b0 - 48) delim (length bs - start))
+         none))
+
+-- Decode canonical BEP 3 integer `i[-]digits e` -> `some (is_neg, abs_val, next_off)`
+abbrev pub decode_int_spec : List ℕ → ℕ → Option (Bool × ℕ × ℕ)
+decode_int_spec bs off =
+  cond (leb (length bs) off) none
+    (cond (eqb (idx bs off) 105)
+      (cond (leb (length bs) (off + 1)) none
+        (cond (eqb (idx bs (off + 1)) 45)
+          -- Negative integer: first digit MUST be '1'..'9' (rejects `i-0e`!)
+          (cond (leb (length bs) (off + 2)) none
+            (let b0 = idx bs (off + 2) in
+             cond (leb 49 b0 && leb b0 57)
+               (elim (parse_udec_go bs (off + 3) (b0 - 48) 101 (length bs - (off + 2))) [
+                 | none ↦ none
+                 | some res ↦ some (true, res.0, res.1)
+               ])
+               none))
+          (elim (parse_udec_spec bs (off + 1) 101) [
+            | none ↦ none
+            | some res ↦ some (false, res.0, res.1)
+          ])))
+      none)
+
+-- ===========================================================================
+-- 3. Canonical BEP 3 Byte String Codec
+-- ===========================================================================
+
+abbrev pub encode_bytes_spec : List ℕ → List ℕ
+encode_bytes_spec bs = decimal_digits_spec (length bs) ++ (58 ∷ []) ++ bs
+
+-- Zero-copy byte-string header decoder: returns `some (data_start, data_len, next_off)`
+abbrev pub decode_bytes_spec : List ℕ → ℕ → Option (ℕ × ℕ × ℕ)
+decode_bytes_spec bs off =
+  elim (parse_udec_spec bs off 58) [
+    | none ↦ none
+    | some res ↦
+        let len = res.0 in
+        let dstart = res.1 in
+        cond (ltb (length bs) dstart) none
+          (cond (ltb (length bs - dstart) len) none (some (dstart, len, dstart + len)))
+  ]
+
+-- ===========================================================================
+-- 4. Lexicographical Byte-Slice Comparison (for Canonical Dict Key Order)
+-- ===========================================================================
+
+unfoldable pub bytes_lt_go : List ℕ → List ℕ → ℕ → ℕ → Bool
+bytes_lt_go a b _ zero = ltb (length a) (length b)
+bytes_lt_go a b i (suc rem) =
+  let ca = idx a i in
+  let cb = idx b i in
+  cond (ltb ca cb) true (cond (ltb cb ca) false (bytes_lt_go a b (i + 1) rem))
+
+abbrev pub min_nat : ℕ → ℕ → ℕ
+min_nat a b = cond (ltb a b) a b
+
+abbrev pub bytes_lt_spec : List ℕ → List ℕ → Bool
+bytes_lt_spec a b = bytes_lt_go a b 0 (min_nat (length a) (length b))
+
+unfoldable pub bytes_lt_at_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+bytes_lt_at_go _ _ l1 _ l2 _ zero = ltb l1 l2
+bytes_lt_at_go bs s1 l1 s2 l2 i (suc rem) =
+  let ca = idx bs (s1 + i) in
+  let cb = idx bs (s2 + i) in
+  cond (ltb ca cb) true (cond (ltb cb ca) false (bytes_lt_at_go bs s1 l1 s2 l2 (i + 1) rem))
+
+abbrev pub bytes_lt_at_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+bytes_lt_at_spec bs s1 l1 s2 l2 = bytes_lt_at_go bs s1 l1 s2 l2 0 (min_nat l1 l2)
+
+-- ===========================================================================
+-- 5. Canonical BEP 3 Recursive Validator (Ints, Bytes, Lists, Key-Sorted Dicts)
+-- ===========================================================================
+
+unfoldable pub skip_list_go : (List ℕ → ℕ → Option ℕ) → List ℕ → ℕ → ℕ → Option ℕ
+skip_list_go _ _ _ zero = none
+skip_list_go sub bs pos (suc fuel) =
+  cond (leb (length bs) pos) none
+    (cond (eqb (idx bs pos) 101) (some (pos + 1))
+      (elim (sub bs pos) [
+        | none ↦ none
+        | some npos ↦
+            cond (leb npos pos) none (skip_list_go sub bs npos fuel)
+      ]))
+
+unfoldable pub skip_dict_go : (List ℕ → ℕ → Option ℕ) → List ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Option ℕ
+skip_dict_go _ _ _ _ _ _ zero = none
+skip_dict_go sub bs pos has_prev ps pl (suc fuel) =
+  cond (leb (length bs) pos) none
+    (cond (eqb (idx bs pos) 101) (some (pos + 1))
+      (elim (decode_bytes_spec bs pos) [
+        | none ↦ none
+        | some kres ↦
+            let ks = kres.0 in
+            let kl = kres.1 in
+            let kend = kres.2 in
+            let order_ok = cond has_prev (bytes_lt_at_spec bs ps pl ks kl) true in
+            cond order_ok
+              (elim (sub bs kend) [
+                | none ↦ none
+                | some vend ↦
+                    cond (leb vend pos) none
+                      (skip_dict_go sub bs vend true ks kl fuel)
+              ])
+              none
+      ]))
+
+unfoldable pub skip_value_spec : List ℕ → ℕ → ℕ → Option ℕ
+skip_value_spec _ _ zero = none
+skip_value_spec bs off (suc depth) =
+  cond (leb (length bs) off) none
+    (let b = idx bs off in
+     cond (eqb b 105)
+       (elim (decode_int_spec bs off) [ | none ↦ none | some r ↦ some r.2 ])
+       (cond (eqb b 108)
+         (skip_list_go (λ s p. skip_value_spec s p depth) bs (off + 1) (length bs - off))
+         (cond (eqb b 100)
+           (skip_dict_go (λ s p. skip_value_spec s p depth) bs (off + 1) false 0 0 (length bs - off))
+           (elim (decode_bytes_spec bs off) [ | none ↦ none | some r ↦ some r.2 ]))))
+
+abbrev pub validate_bencode_spec : List ℕ → Bool
+validate_bencode_spec bs =
+  elim (skip_value_spec bs 0 32) [
+    | none ↦ false
+    | some end_pos ↦ eqb end_pos (length bs)
+  ]

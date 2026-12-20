@@ -1,0 +1,105 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bencode.crate.given use
+    decimal_digits-given,
+    encode_uint-given,
+    encode_neg_int-given,
+    parse_udec_rest-given,
+    encode_bytes-given,
+    bytes_lt-given,
+    bytes_lt_at-given,
+    skip_value-given,
+    skip_value-size-type
+from Rattle.bencode.specs use
+    rev_list, dec_digits_go, parse_udec_go, bytes_lt_go, bytes_lt_at_go, skip_list_go, skip_dict_go, skip_value_spec
+from native.List use length, take
+from std.Bool use false, true
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub skip_value-size : skip_value-size-type {𝓁}
+skip_value-size _ _ max_depth = max_depth
+
+abbrev pub decimal_digits : decimal_digits-given {𝓁, _}
+decimal_digits = record {
+  loop-fuel = λ now.
+    (now.fuel ≤ 20)
+    × (dec_digits_go now.cur now.fuel (rev_list now.rev) ≡ dec_digits_go now.args.v 20 []);
+  loop-fuel-measure = λ now. now.fuel;
+  loop-i = λ now.
+    (now.i ≤ now.rlen)
+    × (now.out ≡ take now.i (rev_list now.rev));
+  loop-i-measure = λ now. now.rlen - now.i;
+}
+
+abbrev pub encode_uint : encode_uint-given {𝓁, _}
+encode_uint = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ≡ (105 ∷ []) ++ take now.i now.digs);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub encode_neg_int : encode_neg_int-given {𝓁, _}
+encode_neg_int = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ≡ (105 ∷ 45 ∷ []) ++ take now.i now.digs);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_udec_rest : parse_udec_rest-given {𝓁, _}
+parse_udec_rest = record {
+  loop-rem = λ now.
+    parse_udec_go now.args.bs.now now.pos now.acc now.args.delim now.rem
+      ≡ parse_udec_go now.args.bs.now now.args.start now.args.acc0 now.args.delim now.args.rem0;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub encode_bytes : encode_bytes-given {𝓁, _}
+encode_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ now.nl)
+    × (now.out ≡ take now.i now.digs);
+  loop-i-measure = λ now. now.nl - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.dlen)
+    × (now.out ≡ now.digs ++ (58 ∷ []) ++ take now.j now.args.data.now);
+  loop-j-measure = λ now. now.dlen - now.j;
+}
+
+abbrev pub bytes_lt : bytes_lt-given {𝓁, _}
+bytes_lt = record {
+  loop-i = λ now.
+    (now.i ≤ now.m)
+    × (bytes_lt_go now.args.a.now now.args.b.now now.i (now.m - now.i)
+        ≡ bytes_lt_go now.args.a.now now.args.b.now 0 now.m);
+  loop-i-measure = λ now. now.m - now.i;
+}
+
+abbrev pub bytes_lt_at : bytes_lt_at-given {𝓁, _}
+bytes_lt_at = record {
+  loop-i = λ now.
+    (now.i ≤ now.m)
+    × (bytes_lt_at_go now.args.buf.now now.args.s1 now.args.l1 now.args.s2 now.args.l2 now.i (now.m - now.i)
+        ≡ bytes_lt_at_go now.args.buf.now now.args.s1 now.args.l1 now.args.s2 now.args.l2 0 now.m);
+  loop-i-measure = λ now. now.m - now.i;
+}
+
+abbrev pub skip_value : skip_value-given {𝓁, _}
+skip_value = record {
+  loop-fuel = λ now.
+    skip_list_go (λ s p. skip_value_spec s p (now.args.max_depth - 1)) now.args.buf.now now.pos now.fuel
+      ≡ skip_list_go (λ s p. skip_value_spec s p (now.args.max_depth - 1)) now.args.buf.now (now.args.offset + 1) (now.n - now.args.offset);
+  loop-fuel-measure = λ now. now.fuel;
+  loop-fuel-then-b-eq100 = λ now.
+    (now.has_prev ≡ true → (now.ps ≤ now.n) × (now.pl ≤ now.n - now.ps))
+    × (skip_dict_go (λ s p. skip_value_spec s p (now.args.max_depth - 1)) now.args.buf.now now.pos now.has_prev now.ps now.pl now.fuel
+        ≡ skip_dict_go (λ s p. skip_value_spec s p (now.args.max_depth - 1)) now.args.buf.now (now.args.offset + 1) false 0 0 (now.n - now.args.offset));
+  loop-fuel-then-b-eq100-measure = λ now. now.fuel;
+}

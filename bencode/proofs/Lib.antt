@@ -1,0 +1,373 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.bencode.crate.needs use
+    decimal_digits-loop-fuel-init-goal,
+    decimal_digits-loop-fuel-preserved-goal,
+    decimal_digits-loop-i-preserved-goal,
+    decimal_digits-returns-goal,
+    encode_uint-loop-i-init-goal,
+    encode_uint-loop-i-preserved-goal,
+    encode_uint-returns-goal,
+    encode_neg_int-loop-i-init-goal,
+    encode_neg_int-loop-i-preserved-goal,
+    encode_neg_int-returns-goal,
+    parse_udec_rest-returns-then-pos-n-goal,
+    parse_udec_rest-returns-then-b-delim-goal,
+    parse_udec_rest-returns-then-b-gt57-goal,
+    parse_udec_rest-returns-then-acc-gt1844674407370955161-goal,
+    parse_udec_rest-returns-then-d-gt5-goal,
+    parse_udec_rest-loop-rem-preserved-goal,
+    parse_udec_rest-returns-goal,
+    encode_bytes-loop-i-preserved-goal,
+    encode_bytes-loop-j-init-goal,
+    encode_bytes-loop-j-preserved-goal,
+    encode_bytes-returns-goal,
+    bytes_lt-returns-then-a-b-goal,
+    bytes_lt-returns-then-b-a-goal,
+    bytes_lt-loop-i-preserved-goal,
+    bytes_lt-returns-goal,
+    bytes_lt_at-returns-then-ca-cb-goal,
+    bytes_lt_at-returns-then-cb-ca-goal,
+    bytes_lt_at-loop-i-preserved-goal,
+    bytes_lt_at-returns-goal,
+    skip_value-returns-then-max_depth-eq0-goal,
+    skip_value-returns-then-offset-n-goal,
+    skip_value-returns-then-pos-n-goal,
+    skip_value-returns-then-buf-eq101-goal,
+    skip_value-returns-in-None-goal,
+    skip_value-returns-then-npos-pos-goal,
+    skip_value-loop-fuel-preserved-goal,
+    skip_value-returns-then-pos-n-2-goal,
+    skip_value-returns-then-buf-eq101-2-goal,
+    skip_value-returns-in-None-2-goal,
+    skip_value-returns-then-not-bytes_lt_at-goal,
+    skip_value-returns-in-None-3-goal,
+    skip_value-returns-then-vend-pos-goal,
+    skip_value-loop-fuel-then-b-eq100-preserved-goal,
+    skip_value-returns-goal
+from Rattle.bencode.specs use
+    MAX_U64_DIV10, idx, subslice, rev_list, dec_digits_go, parse_udec_go,
+    decode_int_spec, decode_bytes_spec, bytes_lt_go, bytes_lt_spec,
+    bytes_lt_at_go, bytes_lt_at_spec, skip_list_go, skip_dict_go, skip_value_spec
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+rev_append : (a b : List ℕ) → rev_list (a ++ b) ≡ rev_list b ++ rev_list a
+unfolding rev_list
+rev_append [] b = grind only (list_append_nil (rev_list b))
+rev_append (x ∷ a) b =
+  let ih = rev_append a b in
+  let ha = list_append_assoc (rev_list b) (rev_list a) (x ∷ []) in
+  grind only (ih, ha)
+
+rev_snoc : (xs : List ℕ) (x : ℕ) → rev_list (xs ++ (x ∷ [])) ≡ x ∷ rev_list xs
+unfolding rev_list
+rev_snoc xs x = rev_append xs (x ∷ [])
+
+len_rev : (xs : List ℕ) → length (rev_list xs) ≡ length xs
+unfolding rev_list
+len_rev [] = refl
+len_rev (x ∷ xs) =
+  let hl = len_append (rev_list xs) (x ∷ []) in
+  let ih = len_rev xs in
+  grind only (hl, ih)
+
+get_elem_append_left : (a b : List ℕ) (i : ℕ) → i < length a → get_elem? (a ++ b) i ≡ get_elem? a i
+get_elem_append_left [] _ _ h = absurd (grind only h)
+get_elem_append_left (_ ∷ _) _ zero _ = refl
+get_elem_append_left (_ ∷ a) b (suc i) h = get_elem_append_left a b i (grind only h)
+
+get_elem_append_right : (a b : List ℕ) (i : ℕ) → length a ≤ i → get_elem? (a ++ b) i ≡ get_elem? b (i - length a)
+get_elem_append_right [] b i _ = grind
+get_elem_append_right (_ ∷ a) b zero h = absurd (grind only h)
+get_elem_append_right (_ ∷ a) b (suc i) h = grind only (get_elem_append_right a b i (grind only h))
+
+get_elem_rev : (xs : List ℕ) (i : ℕ) → i < length xs → get_elem? (rev_list xs) i ≡ get_elem? xs (length xs - 1 - i)
+unfolding rev_list
+get_elem_rev [] _ h = absurd (grind only h)
+get_elem_rev (x ∷ xs) i h =
+  let lr = len_rev xs in
+  let gl = get_elem_append_left (rev_list xs) (x ∷ []) i in
+  let gr = get_elem_append_right (rev_list xs) (x ∷ []) i in
+  let ih = get_elem_rev xs i in
+  grind only (h, lr, gl, gr, ih)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+dec_digits_step : (v fuel : ℕ) (acc : List ℕ) → 0 < fuel
+  → dec_digits_go v fuel acc ≡ cond (eqb v 0) acc (dec_digits_go (v / 10) (fuel - 1) ((48 + v % 10) ∷ acc))
+unfolding dec_digits_go
+dec_digits_step _ zero _ h = absurd (grind only h)
+dec_digits_step _ (suc _) _ _ = grind
+
+dec_digits_zero_v : (fuel : ℕ) (acc : List ℕ) → dec_digits_go 0 fuel acc ≡ acc
+unfolding dec_digits_go
+dec_digits_zero_v zero _ = refl
+dec_digits_zero_v (suc _) _ = refl
+
+parse_udec_step : (bs : List ℕ) (pos acc delim rem : ℕ) → 0 < rem
+  → parse_udec_go bs pos acc delim rem ≡
+      cond (leb (length bs) pos) none
+        (let b = idx bs pos in
+         cond (eqb b delim) (some (acc, pos + 1))
+           (cond (leb 48 b && leb b 57)
+             (let d = b - 48 in
+              cond (ltb MAX_U64_DIV10 acc) none
+                (cond (eqb acc MAX_U64_DIV10 && ltb 5 d) none
+                  (parse_udec_go bs (pos + 1) (acc * 10 + d) delim (rem - 1))))
+             none))
+unfolding parse_udec_go
+parse_udec_step _ _ _ _ zero h = absurd (grind only h)
+parse_udec_step _ _ _ _ (suc _) _ = grind
+
+bytes_lt_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → bytes_lt_go a b i rem ≡
+      let ca = idx a i in
+      let cb = idx b i in
+      cond (ltb ca cb) true (cond (ltb cb ca) false (bytes_lt_go a b (i + 1) (rem - 1)))
+unfolding bytes_lt_go
+bytes_lt_step _ _ _ zero h = absurd (grind only h)
+bytes_lt_step _ _ _ (suc _) _ = grind
+
+bytes_lt_at_step : (bs : List ℕ) (s1 l1 s2 l2 i rem : ℕ) → 0 < rem
+  → bytes_lt_at_go bs s1 l1 s2 l2 i rem ≡
+      let ca = idx bs (s1 + i) in
+      let cb = idx bs (s2 + i) in
+      cond (ltb ca cb) true (cond (ltb cb ca) false (bytes_lt_at_go bs s1 l1 s2 l2 (i + 1) (rem - 1)))
+unfolding bytes_lt_at_go
+bytes_lt_at_step _ _ _ _ _ _ zero h = absurd (grind only h)
+bytes_lt_at_step _ _ _ _ _ _ (suc _) _ = grind
+
+skip_list_step : (sub : List ℕ → ℕ → Option ℕ) (bs : List ℕ) (pos fuel : ℕ) → 0 < fuel
+  → skip_list_go sub bs pos fuel ≡
+      cond (leb (length bs) pos) none
+        (cond (eqb (idx bs pos) 101) (some (pos + 1))
+          (elim (sub bs pos) [
+            | none ↦ none
+            | some npos ↦ cond (leb npos pos) none (skip_list_go sub bs npos (fuel - 1))
+          ]))
+unfolding skip_list_go
+skip_list_step _ _ _ zero h = absurd (grind only h)
+skip_list_step _ _ _ (suc _) _ = grind
+
+skip_dict_step : (sub : List ℕ → ℕ → Option ℕ) (bs : List ℕ) (pos : ℕ) (has_prev : Bool) (ps pl fuel : ℕ) → 0 < fuel
+  → skip_dict_go sub bs pos has_prev ps pl fuel ≡
+      cond (leb (length bs) pos) none
+        (cond (eqb (idx bs pos) 101) (some (pos + 1))
+          (elim (decode_bytes_spec bs pos) [
+            | none ↦ none
+            | some kres ↦
+                let ks = kres.0 in
+                let kl = kres.1 in
+                let kend = kres.2 in
+                let order_ok = cond has_prev (bytes_lt_at_spec bs ps pl ks kl) true in
+                cond order_ok
+                  (elim (sub bs kend) [
+                    | none ↦ none
+                    | some vend ↦ cond (leb vend pos) none (skip_dict_go sub bs vend true ks kl (fuel - 1))
+                  ])
+                  none
+          ]))
+unfolding skip_dict_go
+skip_dict_step _ _ _ _ _ _ zero h = absurd (grind only h)
+skip_dict_step _ _ _ _ _ _ (suc _) _ = grind
+
+skip_value_step : (bs : List ℕ) (off depth : ℕ) → 0 < depth
+  → skip_value_spec bs off depth ≡
+      cond (leb (length bs) off) none
+        (let b = idx bs off in
+         cond (eqb b 105)
+           (elim (decode_int_spec bs off) [ | none ↦ none | some r ↦ some r.2 ])
+           (cond (eqb b 108)
+             (skip_list_go (λ s p. skip_value_spec s p (depth - 1)) bs (off + 1) (length bs - off))
+             (cond (eqb b 100)
+               (skip_dict_go (λ s p. skip_value_spec s p (depth - 1)) bs (off + 1) false 0 0 (length bs - off))
+               (elim (decode_bytes_spec bs off) [ | none ↦ none | some r ↦ some r.2 ]))))
+unfolding skip_value_spec
+skip_value_step _ _ zero h = absurd (grind only h)
+skip_value_step _ _ (suc _) _ = grind
+
+pub decimal_digits-loop-fuel-init : decimal_digits-loop-fuel-init-goal {𝓁}
+unfolding rev_list
+decimal_digits-loop-fuel-init known = grind
+
+pub decimal_digits-loop-fuel-preserved : decimal_digits-loop-fuel-preserved-goal {𝓁}
+decimal_digits-loop-fuel-preserved known =
+  let hs = dec_digits_step known.loop-fuel.cur known.loop-fuel.fuel (rev_list known.loop-fuel.rev) (grind) in
+  grind (hs, rev_snoc)
+
+pub decimal_digits-loop-i-preserved : decimal_digits-loop-i-preserved-goal {𝓁}
+decimal_digits-loop-i-preserved known =
+  let gr = get_elem_rev known.loop-fuel.rev known.loop-i.i (grind) in
+  grind (gr, take_snoc)
+
+pub decimal_digits-returns : decimal_digits-returns-goal {𝓁}
+unfolding dec_digits_go
+decimal_digits-returns known =
+  let lr = len_rev known.loop-fuel.rev in
+  let ta = take_all (rev_list known.loop-fuel.rev) in
+  grind (lr, ta, dec_digits_zero_v)
+
+pub encode_uint-loop-i-init : encode_uint-loop-i-init-goal {𝓁}
+encode_uint-loop-i-init known = grind (list_append_nil)
+
+pub encode_uint-loop-i-preserved : encode_uint-loop-i-preserved-goal {𝓁}
+encode_uint-loop-i-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode_uint-returns : encode_uint-returns-goal {𝓁}
+encode_uint-returns known = grind (take_all, list_append_assoc)
+
+pub encode_neg_int-loop-i-init : encode_neg_int-loop-i-init-goal {𝓁}
+encode_neg_int-loop-i-init known = grind (list_append_nil)
+
+pub encode_neg_int-loop-i-preserved : encode_neg_int-loop-i-preserved-goal {𝓁}
+encode_neg_int-loop-i-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode_neg_int-returns : encode_neg_int-returns-goal {𝓁}
+encode_neg_int-returns known = grind (take_all, list_append_assoc)
+
+pub parse_udec_rest-returns-then-pos-n : parse_udec_rest-returns-then-pos-n-goal {𝓁}
+parse_udec_rest-returns-then-pos-n known = grind (parse_udec_step)
+
+pub parse_udec_rest-returns-then-b-delim : parse_udec_rest-returns-then-b-delim-goal {𝓁}
+parse_udec_rest-returns-then-b-delim known = grind (parse_udec_step)
+
+pub parse_udec_rest-returns-then-b-gt57 : parse_udec_rest-returns-then-b-gt57-goal {𝓁}
+parse_udec_rest-returns-then-b-gt57 known = grind (parse_udec_step)
+
+pub parse_udec_rest-returns-then-acc-gt1844674407370955161 : parse_udec_rest-returns-then-acc-gt1844674407370955161-goal {𝓁}
+parse_udec_rest-returns-then-acc-gt1844674407370955161 known = grind (parse_udec_step)
+
+pub parse_udec_rest-returns-then-d-gt5 : parse_udec_rest-returns-then-d-gt5-goal {𝓁}
+parse_udec_rest-returns-then-d-gt5 known = grind (parse_udec_step)
+
+pub parse_udec_rest-loop-rem-preserved : parse_udec_rest-loop-rem-preserved-goal {𝓁}
+parse_udec_rest-loop-rem-preserved known = grind (parse_udec_step)
+
+pub parse_udec_rest-returns : parse_udec_rest-returns-goal {𝓁}
+unfolding parse_udec_go
+parse_udec_rest-returns known = grind
+
+pub encode_bytes-loop-i-preserved : encode_bytes-loop-i-preserved-goal {𝓁}
+encode_bytes-loop-i-preserved known = grind (take_snoc)
+
+pub encode_bytes-loop-j-init : encode_bytes-loop-j-init-goal {𝓁}
+encode_bytes-loop-j-init known = grind (take_all, list_append_nil, list_append_assoc)
+
+pub encode_bytes-loop-j-preserved : encode_bytes-loop-j-preserved-goal {𝓁}
+encode_bytes-loop-j-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode_bytes-returns : encode_bytes-returns-goal {𝓁}
+encode_bytes-returns known = grind (take_all, list_append_assoc)
+
+pub bytes_lt-returns-then-a-b : bytes_lt-returns-then-a-b-goal {𝓁}
+bytes_lt-returns-then-a-b known = grind (bytes_lt_step)
+
+pub bytes_lt-returns-then-b-a : bytes_lt-returns-then-b-a-goal {𝓁}
+bytes_lt-returns-then-b-a known = grind (bytes_lt_step)
+
+pub bytes_lt-loop-i-preserved : bytes_lt-loop-i-preserved-goal {𝓁}
+bytes_lt-loop-i-preserved known = grind (bytes_lt_step)
+
+pub bytes_lt-returns : bytes_lt-returns-goal {𝓁}
+unfolding bytes_lt_go
+bytes_lt-returns known = grind
+
+pub bytes_lt_at-returns-then-ca-cb : bytes_lt_at-returns-then-ca-cb-goal {𝓁}
+bytes_lt_at-returns-then-ca-cb known = grind (bytes_lt_at_step)
+
+pub bytes_lt_at-returns-then-cb-ca : bytes_lt_at-returns-then-cb-ca-goal {𝓁}
+bytes_lt_at-returns-then-cb-ca known = grind (bytes_lt_at_step)
+
+pub bytes_lt_at-loop-i-preserved : bytes_lt_at-loop-i-preserved-goal {𝓁}
+bytes_lt_at-loop-i-preserved known = grind (bytes_lt_at_step)
+
+pub bytes_lt_at-returns : bytes_lt_at-returns-goal {𝓁}
+unfolding bytes_lt_at_go
+bytes_lt_at-returns known = grind
+
+pub skip_value-returns-then-max_depth-eq0 : skip_value-returns-then-max_depth-eq0-goal {𝓁}
+unfolding skip_value_spec
+skip_value-returns-then-max_depth-eq0 known = grind
+
+pub skip_value-returns-then-offset-n : skip_value-returns-then-offset-n-goal {𝓁}
+skip_value-returns-then-offset-n known = grind (skip_value_step)
+
+pub skip_value-returns-then-pos-n : skip_value-returns-then-pos-n-goal {𝓁}
+skip_value-returns-then-pos-n known = grind (skip_value_step, skip_list_step, skip_dict_step)
+
+pub skip_value-returns-then-buf-eq101 : skip_value-returns-then-buf-eq101-goal {𝓁}
+skip_value-returns-then-buf-eq101 known = grind (skip_value_step, skip_list_step, skip_dict_step)
+
+pub skip_value-returns-in-None : skip_value-returns-in-None-goal {𝓁}
+skip_value-returns-in-None known = grind (skip_value_step, skip_list_step, skip_dict_step)
+
+pub skip_value-returns-then-npos-pos : skip_value-returns-then-npos-pos-goal {𝓁}
+skip_value-returns-then-npos-pos known = grind (skip_value_step, skip_list_step, skip_dict_step)
+
+pub skip_value-loop-fuel-preserved : skip_value-loop-fuel-preserved-goal {𝓁}
+skip_value-loop-fuel-preserved known = grind (skip_list_step)
+
+pub skip_value-returns-then-pos-n-2 : skip_value-returns-then-pos-n-2-goal {𝓁}
+skip_value-returns-then-pos-n-2 known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-returns-then-buf-eq101-2 : skip_value-returns-then-buf-eq101-2-goal {𝓁}
+skip_value-returns-then-buf-eq101-2 known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-returns-in-None-2 : skip_value-returns-in-None-2-goal {𝓁}
+skip_value-returns-in-None-2 known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-returns-then-not-bytes_lt_at : skip_value-returns-then-not-bytes_lt_at-goal {𝓁}
+skip_value-returns-then-not-bytes_lt_at known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-returns-in-None-3 : skip_value-returns-in-None-3-goal {𝓁}
+skip_value-returns-in-None-3 known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-returns-then-vend-pos : skip_value-returns-then-vend-pos-goal {𝓁}
+skip_value-returns-then-vend-pos known = grind (skip_value_step, skip_dict_step)
+
+pub skip_value-loop-fuel-then-b-eq100-preserved : skip_value-loop-fuel-then-b-eq100-preserved-goal {𝓁}
+skip_value-loop-fuel-then-b-eq100-preserved known =
+  let hs = skip_dict_step (λ s p. skip_value_spec s p (known.args.max_depth - 1)) known.args.buf.now known.loop-fuel-then-b-eq100.pos known.loop-fuel-then-b-eq100.has_prev known.loop-fuel-then-b-eq100.ps known.loop-fuel-then-b-eq100.pl known.loop-fuel-then-b-eq100.fuel (grind) in
+  grind (hs)
+
+pub skip_value-returns : skip_value-returns-goal {𝓁}
+unfolding skip_list_go skip_dict_go
+skip_value-returns known = grind (skip_value_step)
