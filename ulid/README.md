@@ -1,40 +1,58 @@
 # ulid
 
-**100% mathematically spec-verified** ULID (Crockford Base32 26-character lexicographically sortable 128-bit ID) encoder, strict decoder, timestamp extractor, and 80-bit monotonic incrementer for Rattle — zero heap allocations, zero `unsafe`, zero axioms, zero proof holes, and **100.0%** AnTT proof-level mutants killed.
+Formally verified ULID (Crockford Base32, 26-char lexicographically sortable 128-bit ID) encoder, strict decoder, timestamp extractor, and 80-bit monotonic incrementer. Every Base32 symbol — including the case-insensitive `O/o→0` and `I/i/L/l→1` folds — is exact. Zero `unsafe`.
 
-## Verification Certificate
-
-- **Version:** `0.1.0` (zero dependencies)
-- **Spec compliance:** `7/7 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
-- **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
-- **Strictness:** Official Crockford Base32 (`O/o -> 0`, `I/i/L/l -> 1`, rejects `U/u`), rejects strings above 128-bit max (`7ZZZZZZZZZZZZZZZZZZZZZZZZZ`), and detects 80-bit monotonic overflow without corrupting the 48-bit timestamp.
-
-## What Is Mathematically Proved (`specs/Lib.antt`)
-
-| Function | Machine-Checked Spec |
+| | |
 |---|---|
-| `crockford_encode(v) -> Option<u8>` | `result ≡ crockford_encode_spec v` (exact 32-char Crockford Base32 alphabet) |
-| `crockford_decode(b) -> Option<u8>` | `result ≡ crockford_decode_spec b` (case-insensitive + `O/I/L` aliases) |
-| `build_ulid(ts_ms, rand_hi, rand_lo) -> [u8; 16]` | `result ≡ build_ulid_spec ts_ms rand_hi rand_lo` |
-| `timestamp_ms(u) -> u64` | `result ≡ timestamp_ms_spec u.now` (48-bit big-endian ms extraction) |
-| `encode_ulid(u) -> [u8; 26]` | `result ≡ encode_ulid_spec u.now` (exact 26-char Crockford Base32 encoding) |
-| `decode_ulid(s) -> Option<[u8; 16]>` | `result ≡ decode_ulid_spec s.now` (strict 26-char decoder rejecting `> 7ZZZ...`) |
-| `increment_monotonic(u) -> Option<[u8; 16]>` | `result ≡ inc_monotonic_spec u.now` (exact 80-bit carry, `None` on overflow) |
+| Verification | **100% `full_spec` (7/7)** — every public function proved equal to the exact spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
-## Usage
+## Install
 
-Current version `0.1.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
+```sh
+maraca add ulid
+```
 
 ```toml
 [dependencies]
-ulid = "^0.1.0"
+ulid = "0.1.0"
 ```
 
-```rust
-use ulid::{build_ulid, encode_ulid, decode_ulid, increment_monotonic};
+## Proven API (`specs/Lib.antt`)
 
-let u = build_ulid(1_700_000_000_000, 0x1234, 0x0102_0304_0506_0708);
-let text = encode_ulid(&u);
-assert_eq!(decode_ulid(&text), Some(u));
-let next = increment_monotonic(&u).unwrap();
+The official 32-symbol Crockford alphabet (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`) is defined exactly for encode and case-insensitive decode; the 128-bit layout is 48-bit BE timestamp + 16-bit `rand_hi` + 64-bit `rand_lo`, re-binned into 26 Base32 characters (`encode_ulid_spec`) and back with a strict `c0 < 8` overflow guard.
+
+| Function | Proven property |
+|---|---|
+| `crockford_encode(v) -> Option<u8>` | equals `crockford_encode_spec`: `Some(char)` for `v < 32`, else `None` |
+| `crockford_decode(b) -> Option<u8>` | equals `crockford_decode_spec`: case-insensitive symbol → value, `O→0`/`I,i,L,l→1` |
+| `build_ulid(timestamp_ms, rand_hi, rand_lo) -> [u8; 16]` | equals `build_ulid_spec`: exact 48+16+64 big-endian layout |
+| `timestamp_ms(u) -> u64` | equals `timestamp_ms_spec`: 48-bit BE timestamp extraction |
+| `encode_ulid(u) -> [u8; 26]` | equals `encode_ulid_spec`: exact 26-char Crockford encoding |
+| `decode_ulid(s) -> Option<[u8; 16]>` | equals `decode_ulid_spec`: strict 26-char decode, rejects bad length/chars/overflow |
+| `increment_monotonic(u) -> Option<[u8; 16]>` | equals `inc_monotonic_spec`: 80-bit random-part bump, `None` on overflow |
+
+## Usage
+
+```rust
+use ulid::{build_ulid, decode_ulid, encode_ulid, increment_monotonic, timestamp_ms};
+
+// Lexicographically sortable: zero ULID and max ULID round-trip exactly
+let zero = build_ulid(0, 0, 0);
+assert_eq!(&encode_ulid(&zero), b"00000000000000000000000000");
+assert_eq!(decode_ulid(b"00000000000000000000000000"), Some(zero));
+
+let max = build_ulid(0x_FFFF_FFFF_FFFF, 0xFFFF, u64::MAX);
+assert_eq!(&encode_ulid(&max), b"7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+
+// Timestamp recovery and monotonic bump (timestamp preserved)
+assert_eq!(timestamp_ms(&max), 0xFFFF_FFFF_FFFF);
+assert!(increment_monotonic(&zero).is_some());
+```
+
+## Verify
+
+```sh
+maraca audit --level full_spec     # 100% full_spec (7/7), 0 axioms, 0 proof holes
 ```
