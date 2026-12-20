@@ -1,0 +1,396 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.huffman.crate.invariants {𝓁} use opt_prepend
+from Rattle.huffman.crate.needs use
+    all_len_valid-returns-then-lens-gt15-goal,
+    all_len_valid-loop-i-preserved-goal,
+    all_len_valid-returns-goal,
+    kraft_sum-loop-i-preserved-goal,
+    kraft_sum-returns-goal,
+    build_canonical_codes-loop-i-init-goal,
+    build_canonical_codes-loop-i-preserved-goal,
+    build_canonical_codes-loop-bits-init-goal,
+    build_canonical_codes-loop-bits-preserved-goal,
+    build_canonical_codes-loop-s-init-goal,
+    build_canonical_codes-loop-s-preserved-goal,
+    build_canonical_codes-returns-goal,
+    emit_code_bits-loop-rem-preserved-goal,
+    emit_code_bits-returns-goal,
+    encode_symbols-loop-i-init-goal,
+    encode_symbols-returns-then-s-n_lens-goal,
+    encode_symbols-returns-then-l-gt15-goal,
+    encode_symbols-loop-k-init-goal,
+    encode_symbols-loop-k-preserved-goal,
+    encode_symbols-loop-i-preserved-goal,
+    encode_symbols-returns-goal,
+    find_symbol-returns-then-codes-cur_code-goal,
+    find_symbol-loop-i-preserved-goal,
+    find_symbol-returns-goal,
+    decode_one-returns-then-cur_pos-nbits-goal,
+    decode_one-returns-then-b-gt1-goal,
+    decode_one-returns-in-Some-goal,
+    decode_one-overflow_mul-acc-goal,
+    decode_one-overflow_add-acc-goal,
+    decode_one-loop-rem-preserved-goal,
+    decode_one-returns-goal,
+    decode_symbols-loop-fuel-init-goal,
+    decode_symbols-returns-then-pos-nbits-goal,
+    decode_symbols-returns-in-None-2-goal,
+    decode_symbols-loop-fuel-preserved-goal,
+    decode_symbols-returns-goal
+from Rattle.huffman.specs use
+    idx, kraft_weight, all_len_valid_go, kraft_sum_go,
+    bl_count_go, first_codes_go, assign_codes_go, emit_code_bits_go,
+    encode_symbols_go, find_symbol_go, decode_one_go, decode_one_spec, decode_all_go
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, replicate, set, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+opt_prepend_nil : (o : Option (List ℕ)) → opt_prepend [] o ≡ o
+opt_prepend_nil none = refl
+opt_prepend_nil (some _) = refl
+
+opt_prepend_assoc : (a b : List ℕ) (o : Option (List ℕ))
+  → opt_prepend (a ++ b) o ≡ opt_prepend a (opt_prepend b o)
+opt_prepend_assoc _ _ none = refl
+opt_prepend_assoc a b (some t) = ap (λ xs. some xs) (list_append_assoc a b t)
+
+get_elem_set_eq : (xs : List ℕ) (i v : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ some v
+get_elem_set_eq [] _ _ h = absurd (grind only h)
+get_elem_set_eq (_ ∷ _) zero _ _ = refl
+get_elem_set_eq (_ ∷ xs) (suc i) v h = get_elem_set_eq xs i v (grind only h)
+
+get_elem_set_ne : (xs : List ℕ) (i j v : ℕ) → (i ≡ j → ⊥) → get_elem? (set xs i v) j ≡ get_elem? xs j
+get_elem_set_ne [] _ _ _ _ = refl
+get_elem_set_ne (_ ∷ _) zero zero _ hne = absurd (hne refl)
+get_elem_set_ne (_ ∷ _) zero (suc _) _ _ = refl
+get_elem_set_ne (_ ∷ _) (suc _) zero _ _ = refl
+get_elem_set_ne (_ ∷ xs) (suc i) (suc j) v hne = get_elem_set_ne xs i j v (λ heq. hne (ap suc heq))
+
+all_len_step : (lens : List ℕ) (i rem : ℕ) → 0 < rem
+  → all_len_valid_go lens i rem ≡ (leb (idx lens i) 15 && all_len_valid_go lens (i + 1) (rem - 1))
+unfolding all_len_valid_go
+all_len_step _ _ zero h = absurd (grind only h)
+all_len_step _ _ (suc _) _ = grind
+
+kraft_sum_step : (lens : List ℕ) (i rem : ℕ) → 0 < rem
+  → kraft_sum_go lens i rem ≡ kraft_weight (idx lens i) + kraft_sum_go lens (i + 1) (rem - 1)
+unfolding kraft_sum_go
+kraft_sum_step _ _ zero h = absurd (grind only h)
+kraft_sum_step _ _ (suc _) _ = grind
+
+bl_count_step : (lens counts : List ℕ) (i rem : ℕ) → 0 < rem
+  → bl_count_go lens counts i rem ≡
+      let l = idx lens i in
+      let nc = cond (ltb 0 l && leb l 15) (set counts l (idx counts l + 1)) counts in
+      bl_count_go lens nc (i + 1) (rem - 1)
+unfolding bl_count_go
+bl_count_step _ _ _ zero h = absurd (grind only h)
+bl_count_step _ _ _ (suc _) _ = grind
+
+first_codes_step : (counts next_c : List ℕ) (code bits rem : ℕ) → 0 < rem
+  → first_codes_go counts next_c code bits rem ≡
+      let c2 = (code + idx counts (bits - 1)) * 2 in
+      first_codes_go counts (set next_c bits c2) c2 (bits + 1) (rem - 1)
+unfolding first_codes_go
+first_codes_step _ _ _ _ zero h = absurd (grind only h)
+first_codes_step _ _ _ _ (suc _) _ = grind
+
+assign_codes_step : (lens next_c out : List ℕ) (i rem : ℕ) → 0 < rem
+  → assign_codes_go lens next_c out i rem ≡
+      let l = idx lens i in
+      cond (ltb 0 l && leb l 15)
+        (let c = idx next_c l in
+         assign_codes_go lens (set next_c l (c + 1)) (out ++ (c ∷ [])) (i + 1) (rem - 1))
+        (assign_codes_go lens next_c (out ++ (0 ∷ [])) (i + 1) (rem - 1))
+unfolding assign_codes_go
+assign_codes_step _ _ _ _ zero h = absurd (grind only h)
+assign_codes_step _ _ _ _ (suc _) _ = grind
+
+emit_bits_step : (code rem : ℕ) → 0 < rem
+  → emit_code_bits_go code rem ≡ ((code / (2 ^ (rem - 1))) % 2) ∷ emit_code_bits_go code (rem - 1)
+unfolding emit_code_bits_go
+emit_bits_step _ zero h = absurd (grind only h)
+emit_bits_step _ (suc _) _ = grind
+
+enc_syms_step : (lens codes syms : List ℕ) (i rem : ℕ) → 0 < rem
+  → encode_symbols_go lens codes syms i rem ≡
+      let s = idx syms i in
+      cond (leb (length lens) s) none
+        (let l = idx lens s in
+         cond (eqb l 0) none
+           (opt_prepend (emit_code_bits_go (idx codes s) l) (encode_symbols_go lens codes syms (i + 1) (rem - 1))))
+unfolding encode_symbols_go
+enc_syms_step _ _ _ _ zero h = absurd (grind only h)
+enc_syms_step _ _ _ _ (suc _) _ = grind
+
+find_sym_step : (lens codes : List ℕ) (cur_len cur_code i rem : ℕ) → 0 < rem
+  → find_symbol_go lens codes cur_len cur_code i rem ≡
+      cond (eqb (idx lens i) cur_len && eqb (idx codes i) cur_code)
+        (some i)
+        (find_symbol_go lens codes cur_len cur_code (i + 1) (rem - 1))
+unfolding find_symbol_go
+find_sym_step _ _ _ _ _ zero h = absurd (grind only h)
+find_sym_step _ _ _ _ _ (suc _) _ = grind
+
+dec_one_step : (lens codes bits : List ℕ) (pos acc bit_len rem : ℕ) → 0 < rem
+  → decode_one_go lens codes bits pos acc bit_len rem ≡
+      cond (leb (length bits) pos) none
+        (let b = idx bits pos in
+         cond (ltb 1 b) none
+           (let nacc = acc * 2 + b in
+            let nlen = bit_len + 1 in
+            elim (find_symbol_go lens codes nlen nacc 0 (length lens)) [
+              | some sym ↦ some (sym, pos + 1)
+              | none ↦ decode_one_go lens codes bits (pos + 1) nacc nlen (rem - 1)
+            ]))
+unfolding decode_one_go
+dec_one_step _ _ _ _ _ _ zero h = absurd (grind only h)
+dec_one_step _ _ _ _ _ _ (suc _) _ = grind
+
+dec_all_step : (lens codes bits : List ℕ) (pos fuel : ℕ) → 0 < fuel
+  → decode_all_go lens codes bits pos fuel ≡
+      cond (leb (length bits) pos) (some [])
+        (elim (decode_one_spec lens codes bits pos) [
+          | none ↦ none
+          | some res ↦ opt_prepend (res.0 ∷ []) (decode_all_go lens codes bits res.1 (fuel - 1))
+        ])
+unfolding decode_all_go
+dec_all_step _ _ _ _ zero h = absurd (grind only h)
+dec_all_step _ _ _ _ (suc _) _ = grind
+
+pub all_len_valid-returns-then-lens-gt15 : all_len_valid-returns-then-lens-gt15-goal {𝓁}
+all_len_valid-returns-then-lens-gt15 known = grind (all_len_step)
+
+pub all_len_valid-loop-i-preserved : all_len_valid-loop-i-preserved-goal {𝓁}
+all_len_valid-loop-i-preserved known = grind (all_len_step)
+
+pub all_len_valid-returns : all_len_valid-returns-goal {𝓁}
+unfolding all_len_valid_go
+all_len_valid-returns known = grind
+
+pow2_suc : (n : ℕ) → 2 ^ (n + 1) ≡ 2 * (2 ^ n)
+pow2_suc n = grind
+
+pow2_mono : (a b : ℕ) → a ≤ b → 2 ^ a ≤ 2 ^ b
+pow2_mono _ zero h = grind only h
+pow2_mono zero (suc b) _ = grind only (pow2_mono zero b (grind))
+pow2_mono (suc a) (suc b) h = grind only (pow2_mono a b (grind only h))
+
+pow2_ge1 : (n : ℕ) → 1 ≤ 2 ^ n
+pow2_ge1 zero = grind
+pow2_ge1 (suc n) = grind only (pow2_ge1 n)
+
+all_len_valid_get : (lens : List ℕ) (i rem j : ℕ)
+  → all_len_valid_go lens i rem ≡ true
+  → i ≤ j → j < i + rem
+  → idx lens j ≤ 15
+unfolding all_len_valid_go
+all_len_valid_get _ _ zero _ _ h1 h2 = absurd (grind only (h1, h2))
+all_len_valid_get lens i (suc rem) j hall hle hlt =
+  let ih = all_len_valid_get lens (i + 1) rem j in
+  grind only (hall, hle, hlt, ih)
+
+bl_count_zero : (lens counts : List ℕ) (i : ℕ) → bl_count_go lens counts i 0 ≡ counts
+unfolding bl_count_go
+bl_count_zero _ _ _ = refl
+
+first_codes_zero : (counts next_c : List ℕ) (code bits : ℕ) → first_codes_go counts next_c code bits 0 ≡ next_c
+unfolding first_codes_go
+first_codes_zero _ _ _ _ = refl
+
+assign_codes_zero : (lens next_c out : List ℕ) (i : ℕ) → assign_codes_go lens next_c out i 0 ≡ out
+unfolding assign_codes_go
+assign_codes_zero _ _ _ _ = refl
+
+pub kraft_sum-loop-i-preserved : kraft_sum-loop-i-preserved-goal {𝓁}
+kraft_sum-loop-i-preserved known =
+  let hs = kraft_sum_step known.args.lens.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind) in
+  let ha = all_len_step known.args.lens.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind) in
+  let hp = pow2_mono (15 - known.l.result) 15 (grind) in
+  grind (hs, ha, hp)
+
+pub kraft_sum-returns : kraft_sum-returns-goal {𝓁}
+unfolding kraft_sum_go
+kraft_sum-returns known = grind
+
+pub build_canonical_codes-loop-i-init : build_canonical_codes-loop-i-init-goal {𝓁}
+unfolding native.List.replicate
+build_canonical_codes-loop-i-init known = (grind, (λ k hk. grind), grind)
+
+pub build_canonical_codes-loop-i-preserved : build_canonical_codes-loop-i-preserved-goal {𝓁}
+build_canonical_codes-loop-i-preserved known =
+  let hs = bl_count_step known.args.lens.now known.loop-i.bl_count known.loop-i.i (known.len-n.result - known.loop-i.i) (grind) in
+  (grind, (λ k hk.
+    let prev = known.loop-i.invariant.1 k hk in
+    let prevl = known.loop-i.invariant.1 known.l.result in
+    let heq = get_elem_set_eq known.loop-i.bl_count known.l.result (idx known.loop-i.bl_count known.l.result + 1) in
+    let hne = get_elem_set_ne known.loop-i.bl_count known.l.result k (idx known.loop-i.bl_count known.l.result + 1) in
+    grind (prev, prevl, heq, hne)), grind (hs))
+
+pub build_canonical_codes-loop-bits-init : build_canonical_codes-loop-bits-init-goal {𝓁}
+unfolding native.List.replicate
+build_canonical_codes-loop-bits-init known = (grind, grind, grind, (λ k hk. grind), grind)
+
+pub build_canonical_codes-loop-bits-preserved : build_canonical_codes-loop-bits-preserved-goal {𝓁}
+build_canonical_codes-loop-bits-preserved known =
+  let hs = first_codes_step known.loop-i.bl_count known.loop-bits.next_code known.loop-bits.code known.loop-bits.bits (16 - known.loop-bits.bits) (grind) in
+  let hcnt = known.loop-i.invariant.1 (known.loop-bits.bits - 1) (grind) in
+  let hp1 = pow2_suc known.loop-bits.bits in
+  let hp2 = pow2_ge1 known.loop-bits.bits in
+  let hpm = pow2_mono (known.loop-bits.bits + 1) 16 (grind) in
+  (grind, grind, grind (hcnt, hp1, hp2), (λ k hk.
+    let prev = known.loop-bits.invariant.3 k hk in
+    let heq = get_elem_set_eq known.loop-bits.next_code known.loop-bits.bits known.code.result in
+    let hne = get_elem_set_ne known.loop-bits.next_code known.loop-bits.bits k known.code.result in
+    grind (prev, hcnt, hp1, hp2, hpm, heq, hne)), grind (hs))
+
+pub build_canonical_codes-loop-s-init : build_canonical_codes-loop-s-init-goal {𝓁}
+build_canonical_codes-loop-s-init known = (grind, grind, (λ k hk. grind (known.loop-bits.invariant.3 k hk)), grind)
+
+pub build_canonical_codes-loop-s-preserved : build_canonical_codes-loop-s-preserved-goal {𝓁}
+build_canonical_codes-loop-s-preserved known =
+  let hs = assign_codes_step known.args.lens.now known.loop-s.next_code known.loop-s.out known.loop-s.s (known.len-n.result - known.loop-s.s) (grind) in
+  (grind, grind (len_append), (λ k hk.
+    let prev = known.loop-s.invariant.2 k hk in
+    let prevl = known.loop-s.invariant.2 known.ls.result in
+    let heq = get_elem_set_eq known.loop-s.next_code known.ls.result (idx known.loop-s.next_code known.ls.result + 1) in
+    let hne = get_elem_set_ne known.loop-s.next_code known.ls.result k (idx known.loop-s.next_code known.ls.result + 1) in
+    grind (prev, prevl, heq, hne)), grind (hs))
+
+pub build_canonical_codes-returns : build_canonical_codes-returns-goal {𝓁}
+build_canonical_codes-returns known =
+  let h1 = bl_count_zero known.args.lens.now known.loop-i.bl_count known.loop-i.i in
+  let h2 = first_codes_zero known.loop-i.bl_count known.loop-bits.next_code known.loop-bits.code known.loop-bits.bits in
+  let h3 = assign_codes_zero known.args.lens.now known.loop-s.next_code known.loop-s.out known.loop-s.s in
+  grind (h1, h2, h3)
+
+pub emit_code_bits-loop-rem-preserved : emit_code_bits-loop-rem-preserved-goal {𝓁}
+emit_code_bits-loop-rem-preserved known =
+  let hs = emit_bits_step known.args.code known.loop-rem.rem (grind) in
+  grind (hs, list_append_assoc)
+
+pub emit_code_bits-returns : emit_code_bits-returns-goal {𝓁}
+unfolding emit_code_bits_go
+emit_code_bits-returns known = grind (list_append_nil)
+
+pub encode_symbols-loop-i-init : encode_symbols-loop-i-init-goal {𝓁}
+encode_symbols-loop-i-init known = grind (opt_prepend_nil)
+
+pub encode_symbols-returns-then-s-n_lens : encode_symbols-returns-then-s-n_lens-goal {𝓁}
+encode_symbols-returns-then-s-n_lens known = grind (enc_syms_step)
+
+pub encode_symbols-returns-then-l-gt15 : encode_symbols-returns-then-l-gt15-goal {𝓁}
+encode_symbols-returns-then-l-gt15 known =
+  let hv = all_len_valid_get known.args.lens.now 0 known.len-n_lens.result known.element-syms.value (grind) (grind) (grind) in
+  grind (enc_syms_step, hv)
+
+pub encode_symbols-loop-k-init : encode_symbols-loop-k-init-goal {𝓁}
+encode_symbols-loop-k-init known = grind (list_append_nil)
+
+pub encode_symbols-loop-k-preserved : encode_symbols-loop-k-preserved-goal {𝓁}
+encode_symbols-loop-k-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode_symbols-loop-i-preserved : encode_symbols-loop-i-preserved-goal {𝓁}
+encode_symbols-loop-i-preserved known =
+  let hs = enc_syms_step known.args.lens.now known.in-Some.field-0 known.args.syms.now known.loop-i.i (known.len-n_syms.result - known.loop-i.i) (grind) in
+  grind (hs, take_all, opt_prepend_assoc, list_append_assoc)
+
+pub encode_symbols-returns : encode_symbols-returns-goal {𝓁}
+unfolding encode_symbols_go
+encode_symbols-returns known = grind (list_append_nil)
+
+pub find_symbol-returns-then-codes-cur_code : find_symbol-returns-then-codes-cur_code-goal {𝓁}
+find_symbol-returns-then-codes-cur_code known = grind (find_sym_step)
+
+pub find_symbol-loop-i-preserved : find_symbol-loop-i-preserved-goal {𝓁}
+find_symbol-loop-i-preserved known = grind (find_sym_step)
+
+pub find_symbol-returns : find_symbol-returns-goal {𝓁}
+unfolding find_symbol_go
+find_symbol-returns known = grind
+
+pub decode_one-returns-then-cur_pos-nbits : decode_one-returns-then-cur_pos-nbits-goal {𝓁}
+decode_one-returns-then-cur_pos-nbits known = grind (dec_one_step)
+
+pub decode_one-returns-then-b-gt1 : decode_one-returns-then-b-gt1-goal {𝓁}
+decode_one-returns-then-b-gt1 known = grind (dec_one_step)
+
+pub decode_one-returns-in-Some : decode_one-returns-in-Some-goal {𝓁}
+decode_one-returns-in-Some known = grind (dec_one_step)
+
+pub decode_one-overflow_mul-acc : decode_one-overflow_mul-acc-goal {𝓁}
+decode_one-overflow_mul-acc known =
+  let hp = pow2_mono known.loop-rem.bit_len 15 (grind) in
+  grind (hp)
+
+pub decode_one-overflow_add-acc : decode_one-overflow_add-acc-goal {𝓁}
+decode_one-overflow_add-acc known =
+  let hp = pow2_mono known.loop-rem.bit_len 15 (grind) in
+  grind (hp)
+
+pub decode_one-loop-rem-preserved : decode_one-loop-rem-preserved-goal {𝓁}
+decode_one-loop-rem-preserved known =
+  let hs = dec_one_step known.args.lens.now known.args.codes.now known.args.bits.now known.loop-rem.cur_pos known.loop-rem.acc known.loop-rem.bit_len known.loop-rem.rem (grind) in
+  let hp = pow2_suc known.loop-rem.bit_len in
+  grind (hs, hp)
+
+pub decode_one-returns : decode_one-returns-goal {𝓁}
+unfolding decode_one_go
+decode_one-returns known = grind
+
+pub decode_symbols-loop-fuel-init : decode_symbols-loop-fuel-init-goal {𝓁}
+decode_symbols-loop-fuel-init known = grind (opt_prepend_nil)
+
+pub decode_symbols-returns-then-pos-nbits : decode_symbols-returns-then-pos-nbits-goal {𝓁}
+decode_symbols-returns-then-pos-nbits known = grind (dec_all_step, list_append_nil)
+
+pub decode_symbols-returns-in-None-2 : decode_symbols-returns-in-None-2-goal {𝓁}
+decode_symbols-returns-in-None-2 known = grind (dec_all_step)
+
+pub decode_symbols-loop-fuel-preserved : decode_symbols-loop-fuel-preserved-goal {𝓁}
+decode_symbols-loop-fuel-preserved known =
+  let hs = dec_all_step known.args.lens.now known.in-Some.field-0 known.args.bits.now known.loop-fuel.pos known.loop-fuel.fuel (grind) in
+  grind (hs, opt_prepend_assoc, list_append_assoc)
+
+pub decode_symbols-returns : decode_symbols-returns-goal {𝓁}
+unfolding decode_all_go
+decode_symbols-returns known = grind (list_append_nil)

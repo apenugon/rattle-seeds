@@ -1,0 +1,126 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.huffman.crate.given use
+    all_len_valid-given,
+    kraft_sum-given,
+    build_canonical_codes-given,
+    emit_code_bits-given,
+    encode_symbols-given,
+    find_symbol-given,
+    decode_one-given,
+    decode_symbols-given
+from Rattle.huffman.specs use
+    idx, all_len_valid_go, kraft_sum_go, zeros_list, bl_count_go,
+    first_codes_go, assign_codes_go, emit_code_bits_go, encode_symbols_go,
+    find_symbol_go, decode_one_go, decode_all_go
+from native.List use length, replicate, take
+from std.Bool use true
+from std.List use List, [], ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend pfx o = elim o [ | none ↦ none | some tail ↦ some (pfx ++ tail) ]
+
+abbrev pub all_len_valid : all_len_valid-given {𝓁, _}
+all_len_valid = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (all_len_valid_go now.args.lens.now now.i (now.n - now.i)
+        ≡ all_len_valid_go now.args.lens.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub kraft_sum : kraft_sum-given {𝓁, _}
+kraft_sum = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.acc ≤ now.i * 32768)
+    × (all_len_valid_go now.args.lens.now now.i (now.n - now.i) ≡ true)
+    × (now.acc + kraft_sum_go now.args.lens.now now.i (now.n - now.i)
+        ≡ kraft_sum_go now.args.lens.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub build_canonical_codes : build_canonical_codes-given {𝓁, _}
+build_canonical_codes = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × ((k : ℕ) → k < 16 → idx now.bl_count k ≤ now.i)
+    × (bl_count_go now.args.lens.now now.bl_count now.i (now.n - now.i)
+        ≡ bl_count_go now.args.lens.now (replicate 16 0) 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-bits = λ now.
+    (1 ≤ now.bits)
+    × (now.bits ≤ 16)
+    × (now.code + 2048 ≤ 2048 * (2 ^ now.bits))
+    × ((k : ℕ) → k < 16 → idx now.next_code k ≤ 2048 * (2 ^ 16))
+    × (first_codes_go now.bl_count now.next_code now.code now.bits (16 - now.bits)
+        ≡ first_codes_go now.bl_count (replicate 16 0) 0 1 15);
+  loop-bits-measure = λ now. 16 - now.bits;
+  loop-s = λ now.
+    (now.s ≤ now.n)
+    × (length now.out ≡ now.s)
+    × ((k : ℕ) → k < 16 → idx now.next_code k ≤ 2048 * (2 ^ 16) + now.s)
+    × (assign_codes_go now.args.lens.now now.next_code now.out now.s (now.n - now.s)
+        ≡ assign_codes_go now.args.lens.now now.next_code-initial [] 0 now.n);
+  loop-s-measure = λ now. now.n - now.s;
+}
+
+abbrev pub emit_code_bits : emit_code_bits-given {𝓁, _}
+emit_code_bits = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.bl)
+    × (now.out ++ emit_code_bits_go now.args.code now.rem
+        ≡ emit_code_bits_go now.args.code now.bl);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub encode_symbols : encode_symbols-given {𝓁, _}
+encode_symbols = record {
+  loop-i = λ now.
+    (now.i ≤ now.n_syms)
+    × (opt_prepend now.out (encode_symbols_go now.args.lens.now now.codes now.args.syms.now now.i (now.n_syms - now.i))
+        ≡ encode_symbols_go now.args.lens.now now.codes now.args.syms.now 0 now.n_syms);
+  loop-i-measure = λ now. now.n_syms - now.i;
+  loop-k = λ now.
+    (now.k ≤ length now.chunk)
+    × (now.out ≡ now.out-initial ++ take now.k now.chunk);
+  loop-k-measure = λ now. length now.chunk - now.k;
+}
+
+abbrev pub find_symbol : find_symbol-given {𝓁, _}
+find_symbol = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (find_symbol_go now.args.lens.now now.args.codes.now now.args.cur_len now.args.cur_code now.i (now.n - now.i)
+        ≡ find_symbol_go now.args.lens.now now.args.codes.now now.args.cur_len now.args.cur_code 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub decode_one : decode_one-given {𝓁, _}
+decode_one = record {
+  loop-rem = λ now.
+    (now.rem ≤ 15)
+    × (now.bit_len ≡ 15 - now.rem)
+    × (now.cur_pos ≡ now.args.pos + now.bit_len)
+    × (now.acc < 2 ^ now.bit_len)
+    × (decode_one_go now.args.lens.now now.args.codes.now now.args.bits.now now.cur_pos now.acc now.bit_len now.rem
+        ≡ decode_one_go now.args.lens.now now.args.codes.now now.args.bits.now now.args.pos 0 0 15);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub decode_symbols : decode_symbols-given {𝓁, _}
+decode_symbols = record {
+  loop-fuel = λ now.
+    (now.pos ≤ now.nbits)
+    × (now.nbits - now.pos ≤ now.fuel)
+    × (opt_prepend now.out (decode_all_go now.args.lens.now now.codes now.args.bits.now now.pos now.fuel)
+        ≡ decode_all_go now.args.lens.now now.codes now.args.bits.now 0 now.nbits);
+  loop-fuel-measure = λ now. now.fuel;
+}

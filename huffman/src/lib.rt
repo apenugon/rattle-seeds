@@ -1,0 +1,332 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** Canonical Huffman Coding (RFC 1951 §3.2.2 / DEFLATE / HPACK / Zstd):
+//! - Exact **Kraft inequality** sum & prefix-free code-length validators (`kraft_sum`, `kraft_valid`, `kraft_complete`)
+//! - Exact **RFC 1951 §3.2.2 canonical codebook construction** (`build_canonical_codes`)
+//! - Exact MSB-first bit-level codeword emission & encoding (`emit_code_bits`, `encode_symbols`)
+//! - Exact canonical prefix-code bitstream decoding (`decode_one`, `decode_symbols`)
+//!
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.huffman.specs use
+        MAX_BITS, KRAFT_LIMIT, idx, kraft_weight, all_len_valid_go,
+        kraft_sum_go, kraft_sum_spec, kraft_valid_spec, kraft_complete_spec,
+        zeros_list, bl_count_go, bl_count_spec, first_codes_go, first_codes_spec,
+        assign_codes_go, build_canonical_codes_spec, emit_code_bits_go,
+        encode_symbols_go, encode_symbols_spec, find_symbol_go,
+        decode_one_go, decode_one_spec, decode_all_go, decode_symbols_spec
+};
+
+#[total]
+#[inline(always)]
+fn pow2_15(exp: usize) -> u32
+    requires { exp ≤ 15 }
+    ensures { (result ≡ 2 ^ exp) × (result ≤ 32768) }
+{
+    match exp {
+        0 => 1, 1 => 2, 2 => 4, 3 => 8,
+        4 => 16, 5 => 32, 6 => 64, 7 => 128,
+        8 => 256, 9 => 512, 10 => 1024, 11 => 2048,
+        12 => 4096, 13 => 8192, 14 => 16384, _ => 32768,
+    }
+}
+
+#[total]
+#[inline]
+fn all_len_valid(lens: &[u8]) -> bool
+    ensures { result ≡ all_len_valid_go lens.now 0 (length lens.now) }
+{
+    let n = lens.len();
+    let mut i: usize = 0;
+    while i < n {
+        if lens[i] > 15 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Exact scaled Kraft sum `Σ 2^(15 - lens[i])` over non-zero code lengths (`len <= 15`, `lens.len() <= 1024`).
+#[total]
+#[inline]
+pub fn kraft_sum(lens: &[u8]) -> u32
+    requires { length lens.now ≤ 1024 }
+    requires { all_len_valid_go lens.now 0 (length lens.now) ≡ true }
+    ensures { result ≡ kraft_sum_spec lens.now }
+{
+    let n = lens.len();
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let l = lens[i] as usize;
+        if l > 0 && l <= 15 {
+            acc = acc + pow2_15(15 - l);
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+/// Check the Kraft inequality (`all l <= 15` and `0 < Σ 2^(15 - l_i) <= 2^15`):
+/// necessary and sufficient condition for a prefix-free binary code of length <= 15.
+#[total]
+#[inline]
+pub fn kraft_valid(lens: &[u8]) -> bool
+    requires { length lens.now ≤ 1024 }
+    ensures { result ≡ kraft_valid_spec lens.now }
+{
+    if !all_len_valid(lens) {
+        return false;
+    }
+    let ks = kraft_sum(lens);
+    ks > 0 && ks <= 32768
+}
+
+/// Check whether `lens` forms a **complete** Kraft binary tree (`Σ 2^(15 - l_i) == 2^15`, no wasted codewords).
+#[total]
+#[inline]
+pub fn kraft_complete(lens: &[u8]) -> bool
+    requires { length lens.now ≤ 1024 }
+    ensures { result ≡ kraft_complete_spec lens.now }
+{
+    if !all_len_valid(lens) {
+        return false;
+    }
+    kraft_sum(lens) == 32768
+}
+
+/// RFC 1951 §3.2.2 canonical Huffman codebook construction from symbol bit-lengths `lens`.
+/// Returns `Some(codes)` where `codes[sym]` is the MSB-first integer codeword of width `lens[sym]`
+/// (or `0` for unused symbols with `lens[sym] == 0`), or `None` if `lens` violates the Kraft inequality.
+#[total]
+#[inline]
+pub fn build_canonical_codes(lens: &[u8]) -> Option<Vec<u32>>
+    requires { length lens.now ≤ 1024 }
+    ensures {
+        (result ≡ build_canonical_codes_spec lens.now)
+        × elim result [ | None ↦ ⊤ | Some cs ↦ (length cs ≡ length lens.now) × (all_len_valid_go lens.now 0 (length lens.now) ≡ true) ]
+    }
+{
+    if !kraft_valid(lens) {
+        return None;
+    }
+    let n = lens.len();
+    let mut bl_count: [u32; 16] = [0u32; 16];
+    let mut i: usize = 0;
+    while i < n {
+        let l = lens[i] as usize;
+        if l > 0 && l <= 15 {
+            bl_count[l] = bl_count[l] + 1;
+        }
+        i = i + 1;
+    }
+    let mut next_code: [u32; 16] = [0u32; 16];
+    let mut code: u32 = 0;
+    let mut bits: usize = 1;
+    while bits <= 15 {
+        code = (code + bl_count[bits - 1]) * 2;
+        next_code[bits] = code;
+        bits = bits + 1;
+    }
+    let mut out: Vec<u32> = Vec::with_capacity(n);
+    let mut s: usize = 0;
+    while s < n {
+        let ls = lens[s] as usize;
+        if ls > 0 && ls <= 15 {
+            let c = next_code[ls];
+            out.push(c);
+            next_code[ls] = c + 1;
+        } else {
+            out.push(0);
+        }
+        s = s + 1;
+    }
+    Some(out)
+}
+
+/// Emit `bit_len` (`<= 15`) MSB-first bits (`0` or `1`) of canonical codeword `code`.
+#[total]
+#[inline]
+pub fn emit_code_bits(code: u32, bit_len: u8) -> Vec<u8>
+    requires { bit_len ≤ 15 }
+    ensures { result ≡ emit_code_bits_go code bit_len }
+{
+    let bl = bit_len as usize;
+    let mut out: Vec<u8> = Vec::with_capacity(bl);
+    let mut rem = bl;
+    while rem > 0 {
+        let shift = rem - 1;
+        let bit = ((code / pow2_15(shift)) % 2) as u8;
+        out.push(bit);
+        rem = rem - 1;
+    }
+    out
+}
+
+/// Encode a sequence of symbol indices `syms` using the canonical Huffman codebook for `lens`.
+/// Returns `None` if `lens` is invalid or any symbol is out of range / has length `0`.
+#[total]
+#[inline]
+pub fn encode_symbols(lens: &[u8], syms: &[usize]) -> Option<Vec<u8>>
+    requires { length lens.now ≤ 1024 }
+    ensures { result ≡ encode_symbols_spec lens.now syms.now }
+{
+    let codes = match build_canonical_codes(lens) {
+        Some(c) => c,
+        None => return None,
+    };
+    let n_lens = lens.len();
+    let n_syms = syms.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n_syms);
+    let mut i: usize = 0;
+    while i < n_syms {
+        let s = syms[i];
+        if s >= n_lens {
+            return None;
+        }
+        let l = lens[s];
+        if l == 0 || l > 15 {
+            return None;
+        }
+        let c = codes[s];
+        let chunk = emit_code_bits(c, l);
+        let mut k: usize = 0;
+        while k < chunk.len() {
+            out.push(chunk[k]);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    Some(out)
+}
+
+#[total]
+#[inline]
+fn find_symbol(lens: &[u8], codes: &[u32], cur_len: u8, cur_code: u32) -> Option<usize>
+    requires { length lens.now ≡ length codes.now }
+    ensures { result ≡ find_symbol_go lens.now codes.now cur_len cur_code 0 (length lens.now) }
+{
+    let n = lens.len();
+    let mut i: usize = 0;
+    while i < n {
+        if lens[i] == cur_len && codes[i] == cur_code {
+            return Some(i);
+        }
+        i = i + 1;
+    }
+    None
+}
+
+/// Decode one canonical Huffman symbol starting at `pos` in 0/1 bit-slice `bits`.
+/// Returns `Some((symbol, next_pos))` or `None` if no valid prefix codeword matches within 15 bits.
+#[total]
+#[inline]
+pub fn decode_one(lens: &[u8], codes: &[u32], bits: &[u8], pos: usize) -> Option<(usize, usize)>
+    requires { length lens.now ≡ length codes.now }
+    ensures {
+        (result ≡ decode_one_spec lens.now codes.now bits.now pos)
+        × elim result [ | None ↦ ⊤ | Some p ↦ pos < p.1 × p.1 ≤ length bits.now ]
+    }
+{
+    let nbits = bits.len();
+    let mut cur_pos = pos;
+    let mut acc: u32 = 0;
+    let mut bit_len: u8 = 0;
+    let mut rem: usize = 15;
+    while rem > 0 {
+        if cur_pos >= nbits {
+            return None;
+        }
+        let b = bits[cur_pos];
+        if b > 1 {
+            return None;
+        }
+        acc = acc * 2 + (b as u32);
+        bit_len = bit_len + 1;
+        match find_symbol(lens, codes, bit_len, acc) {
+            Some(sym) => return Some((sym, cur_pos + 1)),
+            None => {}
+        }
+        cur_pos = cur_pos + 1;
+        rem = rem - 1;
+    }
+    None
+}
+
+/// Decode a complete 0/1 bitstream `bits` back into its exact symbol sequence using `lens`.
+#[total]
+#[inline]
+pub fn decode_symbols(lens: &[u8], bits: &[u8]) -> Option<Vec<usize>>
+    requires { length lens.now ≤ 1024 }
+    ensures { result ≡ decode_symbols_spec lens.now bits.now }
+{
+    let codes = match build_canonical_codes(lens) {
+        Some(c) => c,
+        None => return None,
+    };
+    let nbits = bits.len();
+    let mut out: Vec<usize> = Vec::new();
+    let mut pos: usize = 0;
+    let mut fuel: usize = nbits;
+    while fuel > 0 {
+        if pos >= nbits {
+            return Some(out);
+        }
+        let (sym, next_pos) = match decode_one(lens, codes.as_slice(), bits, pos) {
+            Some(r) => r,
+            None => return None,
+        };
+        out.push(sym);
+        pos = next_pos;
+        fuel = fuel - 1;
+    }
+    if pos >= nbits {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_rfc1951_canonical_huffman_and_kraft_inequality() {
+    // Official RFC 1951 Section 3.2.2 example:
+    // Symbols A..H with bit lengths [3, 3, 3, 3, 3, 2, 4, 4]
+    // Canonical codes:
+    //   F (len 2): 00   (0)
+    //   A (len 3): 010  (2)
+    //   B (len 3): 011  (3)
+    //   C (len 3): 100  (4)
+    //   D (len 3): 101  (5)
+    //   E (len 3): 110  (6)
+    //   G (len 4): 1110 (14)
+    //   H (len 4): 1111 (15)
+    let lens: [u8; 8] = [3, 3, 3, 3, 3, 2, 4, 4];
+    assert!(kraft_valid(&lens));
+    assert!(kraft_complete(&lens));
+    assert_eq!(kraft_sum(&lens), 32768);
+
+    let codes = build_canonical_codes(&lens).unwrap();
+    assert_eq!(codes.as_slice(), &[2, 3, 4, 5, 6, 0, 14, 15]);
+
+    // Over-subscribed code lengths (violates Kraft inequality: 2^-1 + 2^-1 + 2^-1 = 1.5 > 1)
+    let bad: [u8; 3] = [1, 1, 1];
+    assert!(!kraft_valid(&bad));
+    assert_eq!(build_canonical_codes(&bad), None);
+
+    // Encode + Decode exact round-trip of "FAGHBCDE" = [5, 0, 6, 7, 1, 2, 3, 4]
+    let msg: [usize; 8] = [5, 0, 6, 7, 1, 2, 3, 4];
+    let bits = encode_symbols(&lens, &msg).unwrap();
+    // F(00) A(010) G(1110) H(1111) B(011) C(100) D(101) E(110) = 2+3+4+4+3+3+3+3 = 25 bits
+    assert_eq!(bits.len(), 25);
+    let dec = decode_symbols(&lens, bits.as_slice()).unwrap();
+    assert_eq!(dec.as_slice(), msg.as_slice());
+}
