@@ -75,6 +75,7 @@ pub fn parse_trust_level(b: &[u8]) -> Option<TrustLevel>
     ensures { length b.now ≡ 0 → result ≡ None }
 {
     if b == b"strict" { Some(TrustLevel::Strict) }
+    else if b == b"full_spec" || b == b"full-spec" { Some(TrustLevel::FullSpec) }
     else if b == b"full_functional" || b == b"full-functional" { Some(TrustLevel::FullFunctional) }
     else if b == b"used_functional" || b == b"used-functional" { Some(TrustLevel::UsedFunctional) }
     else if b == b"proved" { Some(TrustLevel::Proved) }
@@ -383,8 +384,15 @@ pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
         let vac = match parse_usize_bounded(args[10].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
         let pf = match parse_usize_bounded(args[11].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
         let cf = match parse_usize_bounded(args[12].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
-        let ucf = match parse_usize_bounded(args[13].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
-        let allowed = evaluate_dep_trust(level, proved, ax, ho, unp, frn, uns, unc, vac, pf, cf, ucf);
+        let (fsf, ucf) = if args.len() >= 15 {
+            let f = match parse_usize_bounded(args[13].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+            let u = match parse_usize_bounded(args[14].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+            (f, u)
+        } else {
+            let u = match parse_usize_bounded(args[13].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+            (cf, u)
+        };
+        let allowed = evaluate_dep_trust(level, proved, ax, ho, unp, frn, uns, unc, vac, pf, cf, fsf, ucf);
         push_bytes(&mut out, b"{\"ok\":true,\"allowed\":");
         push_bool(&mut out, allowed);
         push_bytes(&mut out, b"}\n");
