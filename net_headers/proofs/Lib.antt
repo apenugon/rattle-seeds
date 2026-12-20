@@ -1,6 +1,666 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Numbers.Bits use little_endian, big_endian
+from Rattle.core.specs.Numbers.Simd use get_or, replicate
+from Rattle.net_headers.crate.needs use
+  rd16_be-returns-goal,
+  rd16_le-returns-goal,
+  rd32_be-returns-goal,
+  fold_ones_complement-returns-goal,
+  internet_checksum-loop-b-init-goal,
+  internet_checksum-loop-k-init-goal,
+  internet_checksum-loop-k-preserved-goal,
+  internet_checksum-loop-i-init-goal,
+  internet_checksum-loop-i-preserved-goal,
+  internet_checksum-loop-b-preserved-goal,
+  internet_checksum-loop-k-then-rem_c-gt0-init-goal,
+  internet_checksum-loop-k-then-rem_c-gt0-preserved-goal,
+  internet_checksum-loop-i-then-rem_c-gt0-init-goal,
+  internet_checksum-loop-i-then-rem_c-gt0-preserved-goal,
+  internet_checksum-loop-w-init-goal,
+  internet_checksum-loop-w-preserved-goal,
+  internet_checksum-returns-goal,
+  parse_ipv4-returns-then-ihl_bytes-len-goal,
+  parse_ipv4-returns-then-total_len-len-goal,
+  parse_ipv4-returns-then-fold_ones_complement-ne0-goal,
+  parse_ipv4-returns-then-not-verify_ipv4_checksum-goal,
+  parse_ipv4-returns-goal,
+  parse_packet-returns-goal
+from Rattle.net_headers.specs use
+  byte_at, be16_at, be32_at, le16_at,
+  rfc1071_fold, be16_sum, le16_sum, rfc1071_checksum,
+  OnesCompEq, lane_pair_sum,
+  ipv4_ihl_bytes, ipv4_version_ok, ipv4_lengths_ok, ipv4_checksum_ok
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one, bit_or_comm, mul-two-pow-bit_or
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Bitwise & Endian Read Lemmas ─────────────────────────────────────────────
+
+and_mask_pow2 : (k x : ℕ) → bit_and x (2 ^ k - 1) ≡ x % (2 ^ k)
+and_mask_pow2 k x = bit_and-two-pow-sub-one k x
+
+or_shl_add : (k a b : ℕ) → (b < 2 ^ k) → bit_or (a * 2 ^ k) b ≡ a * 2 ^ k + b
+or_shl_add k a b hb = mul-two-pow-bit_or k a b hb
+
+pub rd16_be-returns : rd16_be-returns-goal {𝓁}
+rd16_be-returns known =
+  let h = or_shl_add 8 known.element-bs.value known.element-bs-2.value (grind_qf) in
+  grind_qf
+
+pub rd16_le-returns : rd16_le-returns-goal {𝓁}
+rd16_le-returns known =
+  let hc = bit_or_comm known.element-bs.value ((known.element-bs-2.value * 256) % 65536) in
+  let h = or_shl_add 8 known.element-bs-2.value known.element-bs.value (grind_qf) in
+  grind_qf
+
+pub rd32_be-returns : rd32_be-returns-goal {𝓁}
+rd32_be-returns known =
+  let b0 = known.element-bs.value in
+  let b1 = known.element-bs-2.value in
+  let b2 = known.element-bs-3.value in
+  let b3 = known.element-bs-4.value in
+  let h01 = mul-two-pow-bit_or 24 b0 (b1 * 65536) (grind_qf) in
+  let h012 = mul-two-pow-bit_or 16 (b0 * 256 + b1) (b2 * 256) (grind_qf) in
+  let h0123 = mul-two-pow-bit_or 8 (b0 * 65536 + b1 * 256 + b2) b3 (grind_qf) in
+  grind_qf
+
+-- ── RFC 1071 Ones'-Complement Arithmetic & Byte-Order Independence ───────────
+
+fold16_equiv : (x : ℕ) → OnesCompEq ((x % 65536) + (x / 65536)) x
+fold16_equiv x =
+  let q = x / 65536 in
+  let r = x % 65536 in
+  -- x = 65536 * q + r = 65535 * q + (q + r)
+  grind_qf
+
+fold32_equiv : (x : ℕ) → OnesCompEq ((x % 4294967296) + (x / 4294967296)) x
+fold32_equiv x =
+  -- 2^32 = 65535 * 65537 + 1, so x = 65535 * 65537 * (x / 2^32) + ((x % 2^32) + (x / 2^32))
+  grind_qf
+
+ones_comp_eq_trans : (a b c : ℕ) → OnesCompEq a b → OnesCompEq b c → OnesCompEq a c
+ones_comp_eq_trans a b c h1 h2 = grind_qf
+
+ones_comp_eq_add : (a1 a2 b1 b2 : ℕ) → OnesCompEq a1 b1 → OnesCompEq a2 b2
+  → OnesCompEq (a1 + a2) (b1 + b2)
+ones_comp_eq_add a1 a2 b1 b2 h1 h2 = grind_qf
+
+rfc1071_fold_of_equiv : (a b : ℕ) → OnesCompEq a b → rfc1071_fold a ≡ rfc1071_fold b
+rfc1071_fold_of_equiv a b h = grind_qf
+
+pub fold_ones_complement-returns : fold_ones_complement-returns-goal {𝓁}
+fold_ones_complement-returns known =
+  let s0 = known.args.sum in
+  let m0 = and_mask_pow2 32 s0 in
+  let s1 = known.sum.result in
+  let m1 = and_mask_pow2 16 s1 in
+  let s2 = known.sum-2.result in
+  let m2 = and_mask_pow2 16 s2 in
+  let s3 = known.sum-3.result in
+  let m3 = and_mask_pow2 16 s3 in
+  let s4 = known.sum-4.result in
+  let m4 = and_mask_pow2 16 s4 in
+  let e1 = fold32_equiv s0 in
+  let e2 = fold16_equiv s1 in
+  let e3 = fold16_equiv s2 in
+  let e4 = fold16_equiv s3 in
+  let et = ones_comp_eq_trans s4 s3 s0 (grind_qf) (ones_comp_eq_trans s3 s2 s0 (grind_qf) (ones_comp_eq_trans s2 s1 s0 (grind_qf) (grind_qf))) in
+  let hf = rfc1071_fold_of_equiv s4 s0 et in
+  grind_qf
+
+-- RFC 1071 Section 1.(2)(B): Byte-order independence of ones'-complement checksums!
+-- For every list of bytes `xs`, `256 * be16_sum xs ≡ le16_sum xs (mod 65535)` and
+-- `(be16_sum xs == 0) ≡ (le16_sum xs == 0)`.
+be_le_ones_comp : (xs : List ℕ) → OnesCompEq (256 * be16_sum xs) (le16_sum xs)
+unfolding be16_sum le16_sum
+be_le_ones_comp [] = grind_qf
+be_le_ones_comp (a ∷ []) =
+  -- 256 * (a * 256) = 65536 * a = 65535 * a + a
+  grind_qf
+be_le_ones_comp (a ∷ b ∷ rest) =
+  let ih = be_le_ones_comp rest in
+  -- 256 * (a * 256 + b) = 65535 * a + (a + b * 256)
+  grind_qf
+
+swap16_from_endian : (x y : ℕ) → (x < 65536) → (y < 65536)
+  → (little_endian 2 y ≡ big_endian 2 x)
+  → y ≡ (x % 256) * 256 + x / 256
+swap16_from_endian x y hx hy heq = grind_qf
+
+swap16_rfc1071_fold : (be le : ℕ) → OnesCompEq (256 * be) le
+  → ((rfc1071_fold le % 256) * 256 + rfc1071_fold le / 256) ≡ rfc1071_fold be
+swap16_rfc1071_fold be le h =
+  -- If be == 0 then le == 0, both fold to 65535, swap16 65535 = 65535.
+  -- If be > 0 and be % 65535 == 0 then le > 0 and le % 65535 == 0, both fold to 0, swap16 0 = 0.
+  -- Otherwise let r = be % 65535 (1 <= r < 65535):
+  --   r = hi*256 + lo, 256*r = 65535*hi + (lo*256 + hi), so le % 65535 = lo*256 + hi = swap16 r!
+  --   rfc1071_fold le = 65535 - (lo*256 + hi) = (255 - lo)*256 + (255 - hi),
+  --   swap16 (rfc1071_fold le) = (255 - hi)*256 + (255 - lo) = 65535 - (hi*256 + lo) = rfc1071_fold be!
+  grind_qf
+
+-- ── List & Slice Helpers ─────────────────────────────────────────────────────
+
+take_zero : (xs : List ℕ) → take 0 xs ≡ []
+take_zero [] = grind_qf
+take_zero (x ∷ xs) = grind_qf
+
+take_all_eq : (xs : List ℕ) → (n : ℕ) → (n ≡ length xs) → take n xs ≡ xs
+take_all_eq [] zero h = grind_qf
+take_all_eq [] (suc n) h = grind_qf
+take_all_eq (x ∷ xs) zero h = grind_qf
+take_all_eq (x ∷ xs) (suc n) h =
+  let ih = take_all_eq xs n (grind_qf) in
+  grind_qf
+
+take_chunk_add : (xs : List ℕ) → (n m : ℕ)
+  → take (n + m) xs ≡ take n xs ++ take m (drop n xs)
+take_chunk_add [] zero m = grind_qf
+take_chunk_add [] (suc n) m =
+  let ih = take_chunk_add [] n m in
+  grind_qf
+take_chunk_add (x ∷ xs) zero m = grind_qf
+take_chunk_add (x ∷ xs) (suc n) m =
+  let ih = take_chunk_add xs n m in
+  grind_qf
+
+drop_add : (m n : ℕ) → (xs : List ℕ) → drop m (drop n xs) ≡ drop (n + m) xs
+drop_add m zero xs = grind_qf
+drop_add m (suc n) [] = grind_qf
+drop_add m (suc n) (x ∷ xs) =
+  let ih = drop_add m n xs in
+  grind_qf
+
+drop_at_cons : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → drop n xs ≡ b ∷ drop (n + 1) xs
+drop_at_cons [] n b h = grind_qf
+drop_at_cons (x ∷ xs) zero b h = grind_qf
+drop_at_cons (x ∷ xs) (suc n) b h =
+  let ih = drop_at_cons xs n b (grind_qf) in
+  grind_qf
+
+get_elem_drop : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → get_elem? (drop n xs) k ≡ get_elem? xs (n + k)
+get_elem_drop zero xs k = grind_qf
+get_elem_drop (suc n) [] k = grind_qf
+get_elem_drop (suc n) (x ∷ xs) k =
+  let ih = get_elem_drop n xs k in
+  grind_qf
+
+get_elem_take : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → (k < n) → get_elem? (take n xs) k ≡ get_elem? xs k
+get_elem_take zero xs k hk = grind_qf
+get_elem_take (suc n) [] k hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) zero hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) (suc k) hk = get_elem_take n xs k (grind_qf)
+
+len_take : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+len_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i h = grind_qf
+elem_of_lt (x ∷ xs) zero h = grind_qf
+elem_of_lt (x ∷ xs) (suc i) h = elem_of_lt xs i (grind_qf)
+
+take_succ_at : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → take (n + 1) xs ≡ take n xs ++ (b ∷ [])
+take_succ_at [] n b h = grind_qf
+take_succ_at (x ∷ xs) zero b h = grind_qf
+take_succ_at (x ∷ xs) (suc n) b h =
+  let ih = take_succ_at xs n b (grind_qf) in
+  grind_qf
+
+-- `le16_sum` distributes over append whenever the left list has EVEN length!
+le16_sum_append_even : (xs ys : List ℕ) → (length xs % 2 ≡ 0)
+  → le16_sum (xs ++ ys) ≡ le16_sum xs + le16_sum ys
+unfolding le16_sum
+le16_sum_append_even [] ys h = grind_qf
+le16_sum_append_even (a ∷ []) ys h = grind_qf
+le16_sum_append_even (a ∷ b ∷ rest) ys h =
+  let ih = le16_sum_append_even rest ys (grind_qf) in
+  grind_qf
+
+-- Unroll `take 2` / `take 4` / `take 32` for `le16_sum` and `be16_sum`.
+take2_unroll : (xs : List ℕ) → (2 ≤ length xs)
+  → take 2 xs ≡ byte_at xs 0 ∷ byte_at xs 1 ∷ []
+take2_unroll [] h = grind_qf
+take2_unroll (a ∷ []) h = grind_qf
+take2_unroll (a ∷ b ∷ rest) h = grind_qf
+
+take4_unroll : (xs : List ℕ) → (4 ≤ length xs)
+  → take 4 xs ≡ byte_at xs 0 ∷ byte_at xs 1 ∷ byte_at xs 2 ∷ byte_at xs 3 ∷ []
+take4_unroll [] h = grind_qf
+take4_unroll (a ∷ []) h = grind_qf
+take4_unroll (a ∷ b ∷ []) h = grind_qf
+take4_unroll (a ∷ b ∷ c ∷ []) h = grind_qf
+take4_unroll (a ∷ b ∷ c ∷ d ∷ rest) h = grind_qf
+
+take4_le_lane : (bytes : List ℕ) → (q u : ℕ) → (length bytes ≡ 32) → (q < 8) → (u < 2 ^ 32)
+  → (take 4 (drop (4 * q) bytes) ≡ little_endian 4 u)
+  → (u % 65536 ≡ le16_at bytes (4 * q))
+    × (u / 65536 ≡ le16_at bytes (4 * q + 2))
+    × (le16_sum (take 4 (drop (4 * q) bytes)) ≡ u % 65536 + u / 65536)
+unfolding le16_sum
+take4_le_lane bytes q u hlen hq hu heq =
+  let ld = len_drop (4 * q) bytes in
+  let t4 = take4_unroll (drop (4 * q) bytes) (grind_qf) in
+  let g0 = get_elem_drop (4 * q) bytes 0 in
+  let g1 = get_elem_drop (4 * q) bytes 1 in
+  let g2 = get_elem_drop (4 * q) bytes 2 in
+  let g3 = get_elem_drop (4 * q) bytes 3 in
+  grind_qf
+
+-- Decompose `le16_sum (take 32 bytes)` into 8 4-byte lanes!
+le16_sum_split4 : (bytes : List ℕ) → (m : ℕ) → (4 * (m + 1) ≤ length bytes)
+  → le16_sum (take (4 * (m + 1)) bytes) ≡ le16_sum (take (4 * m) bytes) + le16_sum (take 4 (drop (4 * m) bytes))
+le16_sum_split4 bytes m hm =
+  let hc = take_chunk_add bytes (4 * m) 4 in
+  let lt = len_take (4 * m) bytes (grind_qf) in
+  let ha = le16_sum_append_even (take (4 * m) bytes) (take 4 (drop (4 * m) bytes)) (grind_qf) in
+  grind_qf
+
+-- ── SIMD `zip_with` & `lane_pair_sum` Lemmas ─────────────────────────────────
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (k : ℕ) → (a : A) → (b : B)
+  → (get_elem? xs k ≡ some a) → (get_elem? ys k ≡ some b)
+  → get_elem? (zip_with f xs ys) k ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc k) a b hx hy =
+  get_elem_zip_with_eq f xs ys k a b (grind_qf) (grind_qf)
+
+get_elem_replicate : (n x k : ℕ) → (k < n) → get_elem? (replicate n x) k ≡ some x
+get_elem_replicate n x k hk =
+  let h = at_replicate n k x hk in
+  grind_qf
+
+lane_pair_sum_step : (old_lo old_hi new_lo new_hi bytes : List ℕ) → (m : ℕ)
+  → (m ≤ 8) → (length bytes ≡ 32)
+  → ((q : ℕ) → q < 8 →
+      byte_at new_lo q + byte_at new_hi q ≡ (byte_at old_lo q + byte_at old_hi q) + le16_sum (take 4 (drop (4 * q) bytes)))
+  → lane_pair_sum new_lo new_hi m ≡ lane_pair_sum old_lo old_hi m + le16_sum (take (4 * m) bytes)
+unfolding lane_pair_sum le16_sum
+lane_pair_sum_step old_lo old_hi new_lo new_hi bytes zero hm hlen hq =
+  let t0 = take_zero bytes in
+  grind_qf
+lane_pair_sum_step old_lo old_hi new_lo new_hi bytes (suc m) hm hlen hq =
+  let ih = lane_pair_sum_step old_lo old_hi new_lo new_hi bytes m (grind_qf) hlen hq in
+  let hsp = le16_sum_split4 bytes m (grind_qf) in
+  let hlane = hq m (grind_qf) in
+  grind_qf
+
+-- Unified AVX2 32-byte SIMD step helper (reused for BOTH `loop-k` and `loop-k-then-rem_c-gt0`!).
+simd_acc_step : (old_lo old_hi v mask_lo16 shift16 lo_part hi_part new_lo new_hi bytes : List ℕ) → (k : ℕ)
+  → (k < 16384) → (length old_lo ≡ 8) → (length old_hi ≡ 8) → (length v ≡ 8) → (length bytes ≡ 32)
+  → (mask_lo16 ≡ replicate 8 65535) → (shift16 ≡ replicate 8 16)
+  → ((q : ℕ) → q < 8 → get_or v q 0 < 2 ^ 32)
+  → ((q : ℕ) → q < 8 → take 4 (drop (4 * q) bytes) ≡ little_endian 4 (get_or v q 0))
+  → (lo_part ≡ zip_with bit_and v mask_lo16)
+  → (hi_part ≡ zip_with (λ a b. a / 2 ^ (b % 32)) v shift16)
+  → (new_lo ≡ zip_with (λ a b. (a + b) % 4294967296) old_lo lo_part)
+  → (new_hi ≡ zip_with (λ a b. (a + b) % 4294967296) old_hi hi_part)
+  → ((j : ℕ) → j < 8 → byte_at old_lo j ≤ k * 65535)
+  → ((j : ℕ) → j < 8 → byte_at old_hi j ≤ k * 65535)
+  → ((j : ℕ) → j < 8 → byte_at new_lo j ≤ (k + 1) * 65535)
+    × ((j : ℕ) → j < 8 → byte_at new_hi j ≤ (k + 1) * 65535)
+    × (lane_pair_sum new_lo new_hi 8 ≡ lane_pair_sum old_lo old_hi 8 + le16_sum bytes)
+simd_acc_step old_lo old_hi v mask_lo16 shift16 lo_part hi_part new_lo new_hi bytes k hk llo lhi lv lb hmask hsh hvr hhb hlp hhp hnl hnh hblo hbhi =
+  let hlane : (q : ℕ) → q < 8 →
+      (byte_at new_lo q ≤ (k + 1) * 65535)
+      × (byte_at new_hi q ≤ (k + 1) * 65535)
+      × (byte_at new_lo q + byte_at new_hi q ≡ (byte_at old_lo q + byte_at old_hi q) + le16_sum (take 4 (drop (4 * q) bytes))) = λ q hq.
+    let u = get_or v q 0 in
+    let eu = elem_of_lt v q (grind_qf) in
+    let olo = get_or old_lo q 0 in
+    let ohi = get_or old_hi q 0 in
+    let eolo = elem_of_lt old_lo q (grind_qf) in
+    let eohi = elem_of_lt old_hi q (grind_qf) in
+    let rm = get_elem_replicate 8 65535 q hq in
+    let rs = get_elem_replicate 8 16 q hq in
+    let hbm = and_mask_pow2 16 u in
+    let elp = get_elem_zip_with_eq bit_and v mask_lo16 q u 65535 eu (grind_qf) in
+    let ehp = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) v shift16 q u 16 eu (grind_qf) in
+    let enl = get_elem_zip_with_eq (λ a b. (a + b) % 4294967296) old_lo lo_part q olo (u % 65536) eolo (grind_qf) in
+    let enh = get_elem_zip_with_eq (λ a b. (a + b) % 4294967296) old_hi hi_part q ohi (u / 65536) eohi (grind_qf) in
+    let hbo = hblo q hq in
+    let hbh = hbhi q hq in
+    let hvu = hvr q hq in
+    let hfl = take4_le_lane bytes q u lb hq hvu (hhb q hq) in
+    grind_qf
+  in
+  let hsum = lane_pair_sum_step old_lo old_hi new_lo new_hi bytes 8 (grind_qf) lb (λ q hq. (hlane q hq).2) in
+  let ht32 = take_all_eq bytes 32 (grind_qf) in
+  ( (λ j hj. (hlane j hj).0)
+  , (λ j hj. (hlane j hj).1)
+  , grind_qf
+  )
+
+-- ── `internet_checksum` Loop & Return Proofs ─────────────────────────────────
+
+pub internet_checksum-loop-b-init : internet_checksum-loop-b-init-goal {𝓁}
+unfolding le16_sum
+internet_checksum-loop-b-init known =
+  let t0 = take_zero known.args.data.now in
+  grind_qf
+
+pub internet_checksum-loop-k-init : internet_checksum-loop-k-init-goal {𝓁}
+unfolding lane_pair_sum le16_sum
+internet_checksum-loop-k-init known =
+  let t0 = take_zero (drop (known.base_c.result * 32) known.args.data.now) in
+  let h0 : (j : ℕ) → j < 8 → byte_at known.splat-acc_lo.result j ≤ 0 = λ j hj.
+    let r = get_elem_replicate 8 0 j hj in grind_qf
+  in
+  let h1 : (j : ℕ) → j < 8 → byte_at known.splat-acc_hi.result j ≤ 0 = λ j hj.
+    let r = get_elem_replicate 8 0 j hj in grind_qf
+  in
+  let r0 = get_elem_replicate 8 0 0 (grind_qf) in
+  let r1 = get_elem_replicate 8 0 1 (grind_qf) in
+  let r2 = get_elem_replicate 8 0 2 (grind_qf) in
+  let r3 = get_elem_replicate 8 0 3 (grind_qf) in
+  let r4 = get_elem_replicate 8 0 4 (grind_qf) in
+  let r5 = get_elem_replicate 8 0 5 (grind_qf) in
+  let r6 = get_elem_replicate 8 0 6 (grind_qf) in
+  let r7 = get_elem_replicate 8 0 7 (grind_qf) in
+  (h0, h1, grind_qf)
+
+pub internet_checksum-loop-k-preserved : internet_checksum-loop-k-preserved-goal {𝓁}
+internet_checksum-loop-k-preserved known =
+  let base_bytes = drop (known.base_c.result * 32) known.args.data.now in
+  let step = simd_acc_step
+    known.loop-k.acc_lo known.loop-k.acc_hi known.from_le_bytes-v.result
+    known.splat-mask_lo16.result known.splat-shift16.result
+    known.bitand.result known.shr.result
+    known.borrow-add_assign.new known.borrow-add_assign-2.new
+    known.from_slice.result known.loop-k.k
+    (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf)
+    (λ q hq. known.from_le_bytes-v.range-lanes q hq)
+    (λ q hq. known.from_le_bytes-v.ensures.value q hq)
+    (grind_qf) (grind_qf) (grind_qf) (grind_qf)
+    known.loop-k.invariant.0 known.loop-k.invariant.1
+  in
+  let hd = drop_add (known.loop-k.k * 32) (known.base_c.result * 32) known.args.data.now in
+  let hch = take_chunk_add base_bytes (known.loop-k.k * 32) 32 in
+  let ld = len_drop (known.base_c.result * 32) known.args.data.now in
+  let lt = len_take (known.loop-k.k * 32) base_bytes (grind_qf) in
+  let ha = le16_sum_append_even (take (known.loop-k.k * 32) base_bytes) (take 32 (drop (known.loop-k.k * 32) base_bytes)) (grind_qf) in
+  let hv = take_all_eq known.split_at-chunk.result.0.now 32 (grind_qf) in
+  ( (λ j hj. let h = step.0 j hj in grind_qf)
+  , (λ j hj. let h = step.1 j hj in grind_qf)
+  , grind_qf
+  )
+
+pub internet_checksum-loop-i-init : internet_checksum-loop-i-init-goal {𝓁}
+unfolding lane_pair_sum
+internet_checksum-loop-i-init known = grind_qf
+
+pub internet_checksum-loop-i-preserved : internet_checksum-loop-i-preserved-goal {𝓁}
+unfolding lane_pair_sum
+internet_checksum-loop-i-preserved known =
+  let hlo = known.loop-k.invariant.0 known.loop-i.i (grind_qf) in
+  let hhi = known.loop-k.invariant.1 known.loop-i.i (grind_qf) in
+  grind_qf
+
+pub internet_checksum-loop-b-preserved : internet_checksum-loop-b-preserved-goal {𝓁}
+internet_checksum-loop-b-preserved known =
+  let m = and_mask_pow2 32 known.loop-i.sum_le in
+  let hf = fold32_equiv known.loop-i.sum_le in
+  let hch = take_chunk_add known.args.data.now (known.loop-b.b * 524288) 524288 in
+  let lt = len_take (known.loop-b.b * 524288) known.args.data.now (grind_qf) in
+  let ha = le16_sum_append_even (take (known.loop-b.b * 524288) known.args.data.now) (take 524288 (drop (known.loop-b.b * 524288) known.args.data.now)) (grind_qf) in
+  let hadd = ones_comp_eq_add known.loop-b.sum_le (lane_pair_sum known.to_array-lo_arr.result known.to_array-hi_arr.result 8) (le16_sum (take (known.loop-b.b * 524288) known.args.data.now)) (le16_sum (take 524288 (drop (known.loop-b.b * 524288) known.args.data.now))) known.loop-b.invariant.1 (grind_qf) in
+  let ht = ones_comp_eq_trans known.sum_le.result known.loop-i.sum_le (le16_sum (take ((known.loop-b.b + 1) * 524288) known.args.data.now)) (grind_qf) (grind_qf) in
+  (grind_qf, grind_qf)
+
+pub internet_checksum-loop-k-then-rem_c-gt0-init : internet_checksum-loop-k-then-rem_c-gt0-init-goal {𝓁}
+unfolding lane_pair_sum le16_sum
+internet_checksum-loop-k-then-rem_c-gt0-init known =
+  let t0 = take_zero (drop (known.rem_c_base.result * 32) known.args.data.now) in
+  let h0 : (j : ℕ) → j < 8 → byte_at known.splat-acc_lo-then-rem_c-gt0.result j ≤ 0 = λ j hj.
+    let r = get_elem_replicate 8 0 j hj in grind_qf
+  in
+  let h1 : (j : ℕ) → j < 8 → byte_at known.splat-acc_hi-then-rem_c-gt0.result j ≤ 0 = λ j hj.
+    let r = get_elem_replicate 8 0 j hj in grind_qf
+  in
+  let r0 = get_elem_replicate 8 0 0 (grind_qf) in
+  let r1 = get_elem_replicate 8 0 1 (grind_qf) in
+  let r2 = get_elem_replicate 8 0 2 (grind_qf) in
+  let r3 = get_elem_replicate 8 0 3 (grind_qf) in
+  let r4 = get_elem_replicate 8 0 4 (grind_qf) in
+  let r5 = get_elem_replicate 8 0 5 (grind_qf) in
+  let r6 = get_elem_replicate 8 0 6 (grind_qf) in
+  let r7 = get_elem_replicate 8 0 7 (grind_qf) in
+  (h0, h1, grind_qf)
+
+pub internet_checksum-loop-k-then-rem_c-gt0-preserved : internet_checksum-loop-k-then-rem_c-gt0-preserved-goal {𝓁}
+internet_checksum-loop-k-then-rem_c-gt0-preserved known =
+  let base_bytes = drop (known.rem_c_base.result * 32) known.args.data.now in
+  let step = simd_acc_step
+    known.loop-k-then-rem_c-gt0.acc_lo known.loop-k-then-rem_c-gt0.acc_hi known.from_le_bytes-v-then-rem_c-gt0.result
+    known.splat-mask_lo16.result known.splat-shift16.result
+    known.bitand-then-rem_c-gt0.result known.shr-then-rem_c-gt0.result
+    known.borrow-add_assign-then-rem_c-gt0.new known.borrow-add_assign-then-rem_c-gt0-2.new
+    known.from_slice-then-rem_c-gt0.result known.loop-k-then-rem_c-gt0.k
+    (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf)
+    (λ q hq. known.from_le_bytes-v-then-rem_c-gt0.range-lanes q hq)
+    (λ q hq. known.from_le_bytes-v-then-rem_c-gt0.ensures.value q hq)
+    (grind_qf) (grind_qf) (grind_qf) (grind_qf)
+    known.loop-k-then-rem_c-gt0.invariant.0 known.loop-k-then-rem_c-gt0.invariant.1
+  in
+  let hd = drop_add (known.loop-k-then-rem_c-gt0.k * 32) (known.rem_c_base.result * 32) known.args.data.now in
+  let hch = take_chunk_add base_bytes (known.loop-k-then-rem_c-gt0.k * 32) 32 in
+  let ld = len_drop (known.rem_c_base.result * 32) known.args.data.now in
+  let lt = len_take (known.loop-k-then-rem_c-gt0.k * 32) base_bytes (grind_qf) in
+  let ha = le16_sum_append_even (take (known.loop-k-then-rem_c-gt0.k * 32) base_bytes) (take 32 (drop (known.loop-k-then-rem_c-gt0.k * 32) base_bytes)) (grind_qf) in
+  let hv = take_all_eq known.split_at-chunk-then-rem_c-gt0.result.0.now 32 (grind_qf) in
+  ( (λ j hj. let h = step.0 j hj in grind_qf)
+  , (λ j hj. let h = step.1 j hj in grind_qf)
+  , grind_qf
+  )
+
+pub internet_checksum-loop-i-then-rem_c-gt0-init : internet_checksum-loop-i-then-rem_c-gt0-init-goal {𝓁}
+unfolding lane_pair_sum
+internet_checksum-loop-i-then-rem_c-gt0-init known = grind_qf
+
+pub internet_checksum-loop-i-then-rem_c-gt0-preserved : internet_checksum-loop-i-then-rem_c-gt0-preserved-goal {𝓁}
+unfolding lane_pair_sum
+internet_checksum-loop-i-then-rem_c-gt0-preserved known =
+  let hlo = known.loop-k-then-rem_c-gt0.invariant.0 known.loop-i-then-rem_c-gt0.i (grind_qf) in
+  let hhi = known.loop-k-then-rem_c-gt0.invariant.1 known.loop-i-then-rem_c-gt0.i (grind_qf) in
+  grind_qf
+
+pub internet_checksum-loop-w-init : internet_checksum-loop-w-init-goal {𝓁}
+internet_checksum-loop-w-init known =
+  elim known.if-rem_c-gt0.branch [
+    | inl wr ↦
+        let m = and_mask_pow2 32 wr.loop-i-then-rem_c-gt0.sum_le in
+        let hf = fold32_equiv wr.loop-i-then-rem_c-gt0.sum_le in
+        let hch = take_chunk_add known.args.data.now (known.rem_c_base.result * 32) (known.rem_c.result * 32) in
+        let lt = len_take (known.rem_c_base.result * 32) known.args.data.now (grind_qf) in
+        let ha = le16_sum_append_even (take (known.rem_c_base.result * 32) known.args.data.now) (take (known.rem_c.result * 32) (drop (known.rem_c_base.result * 32) known.args.data.now)) (grind_qf) in
+        let hadd = ones_comp_eq_add known.loop-b.sum_le (lane_pair_sum wr.to_array-lo_arr-then-rem_c-gt0.result wr.to_array-hi_arr-then-rem_c-gt0.result 8) (le16_sum (take (known.rem_c_base.result * 32) known.args.data.now)) (le16_sum (take (known.rem_c.result * 32) (drop (known.rem_c_base.result * 32) known.args.data.now))) (grind_qf) (grind_qf) in
+        let ht = ones_comp_eq_trans wr.sum_le.result wr.loop-i-then-rem_c-gt0.sum_le (le16_sum (take known.tail_start.result known.args.data.now)) (grind_qf) (grind_qf) in
+        (grind_qf, grind_qf)
+    | inr w0 ↦
+        (grind_qf, grind_qf)
+  ]
+
+pub internet_checksum-loop-w-preserved : internet_checksum-loop-w-preserved-goal {𝓁}
+unfolding le16_sum
+internet_checksum-loop-w-preserved known =
+  let off = known.off.result in
+  let hch = take_chunk_add known.args.data.now off 2 in
+  let lt = len_take off known.args.data.now (grind_qf) in
+  let ha = le16_sum_append_even (take off known.args.data.now) (take 2 (drop off known.args.data.now)) (grind_qf) in
+  let ld = len_drop off known.args.data.now in
+  let t2 = take2_unroll (drop off known.args.data.now) (grind_qf) in
+  let g0 = get_elem_drop off known.args.data.now 0 in
+  let g1 = get_elem_drop off known.args.data.now 1 in
+  let hadd = ones_comp_eq_add known.loop-w.sum_le known.rd16_le.result (le16_sum (take off known.args.data.now)) (le16_at known.args.data.now off) (grind_qf) (grind_qf) in
+  (grind_qf, grind_qf)
+
+pub internet_checksum-returns : internet_checksum-returns-goal {𝓁}
+unfolding le16_sum
+internet_checksum-returns known =
+  let heq_le : OnesCompEq known.if-last_pos-n.sum_le (le16_sum known.args.data.now) =
+    elim known.if-last_pos-n.branch [
+      | inl wo ↦
+          let lp = known.last_pos.result in
+          let ht = take_succ_at known.args.data.now lp wo.element-data.value (grind_qf) in
+          let lt = len_take lp known.args.data.now (grind_qf) in
+          let ha = le16_sum_append_even (take lp known.args.data.now) (wo.element-data.value ∷ []) (grind_qf) in
+          let hall = take_all_eq known.args.data.now (lp + 1) (grind_qf) in
+          let hadd = ones_comp_eq_add known.loop-w.sum_le wo.element-data.value (le16_sum (take lp known.args.data.now)) wo.element-data.value (grind_qf) (grind_qf) in
+          grind_qf
+      | inr we ↦
+          let hall = take_all_eq known.args.data.now known.last_pos.result (grind_qf) in
+          grind_qf
+    ]
+  in
+  let hbe_le = be_le_ones_comp known.args.data.now in
+  let hbe_sum = ones_comp_eq_trans (256 * be16_sum known.args.data.now) (le16_sum known.args.data.now) known.if-last_pos-n.sum_le hbe_le (grind_qf) in
+  let hsw = swap16_from_endian known.fold_ones_complement-folded_le.result known.swap_bytes.result (grind_qf) (grind_qf) known.swap_bytes.ensures.value.0 in
+  let hfold = swap16_rfc1071_fold (be16_sum known.args.data.now) known.if-last_pos-n.sum_le hbe_sum in
+  grind_qf
+
+-- ── `parse_ipv4` & `parse_packet` Proofs ─────────────────────────────────────
+
+be16_sum_take20 : (xs : List ℕ) → (20 ≤ length xs)
+  → be16_sum (take 20 xs) ≡
+      be16_at xs 0 + be16_at xs 2 + be16_at xs 4 + be16_at xs 6 + be16_at xs 8
+      + be16_at xs 10 + be16_at xs 12 + be16_at xs 14 + be16_at xs 16 + be16_at xs 18
+unfolding be16_sum
+be16_sum_take20 xs hlen =
+  let step : (k : ℕ) → k + 2 ≤ length xs → take (k + 2) xs ≡ take k xs ++ (byte_at xs k ∷ byte_at xs (k + 1) ∷ []) = λ k hk.
+    let hc = take_chunk_add xs k 2 in
+    let ld = len_drop k xs in
+    let t2 = take2_unroll (drop k xs) (grind_qf) in
+    let g0 = get_elem_drop k xs 0 in
+    let g1 = get_elem_drop k xs 1 in
+    grind_qf
+  in
+  let h20 : (ys : List ℕ) → (20 ≤ length ys) →
+      take 20 ys ≡
+        byte_at ys 0 ∷ byte_at ys 1 ∷ byte_at ys 2 ∷ byte_at ys 3 ∷
+        byte_at ys 4 ∷ byte_at ys 5 ∷ byte_at ys 6 ∷ byte_at ys 7 ∷
+        byte_at ys 8 ∷ byte_at ys 9 ∷ byte_at ys 10 ∷ byte_at ys 11 ∷
+        byte_at ys 12 ∷ byte_at ys 13 ∷ byte_at ys 14 ∷ byte_at ys 15 ∷
+        byte_at ys 16 ∷ byte_at ys 17 ∷ byte_at ys 18 ∷ byte_at ys 19 ∷ [] = λ ys hy.
+    let e0 = take4_unroll ys (grind_qf) in
+    let e4 = take4_unroll (drop 4 ys) (grind_qf) in
+    let e8 = take4_unroll (drop 8 ys) (grind_qf) in
+    let e12 = take4_unroll (drop 12 ys) (grind_qf) in
+    let e16 = take4_unroll (drop 16 ys) (grind_qf) in
+    let d0 = drop_at_cons ys 0 (byte_at ys 0) (grind_qf) in
+    let c4 = take_chunk_add ys 4 16 in
+    let c8 = take_chunk_add (drop 4 ys) 4 12 in
+    let c12 = take_chunk_add (drop 8 ys) 4 8 in
+    let c16 = take_chunk_add (drop 12 ys) 4 4 in
+    let da4 = drop_add 4 4 ys in
+    let da8 = drop_add 4 8 ys in
+    let da12 = drop_add 4 12 ys in
+    let g40 = get_elem_drop 4 ys 0 in let g41 = get_elem_drop 4 ys 1 in let g42 = get_elem_drop 4 ys 2 in let g43 = get_elem_drop 4 ys 3 in
+    let g80 = get_elem_drop 8 ys 0 in let g81 = get_elem_drop 8 ys 1 in let g82 = get_elem_drop 8 ys 2 in let g83 = get_elem_drop 8 ys 3 in
+    let g120 = get_elem_drop 12 ys 0 in let g121 = get_elem_drop 12 ys 1 in let g122 = get_elem_drop 12 ys 2 in let g123 = get_elem_drop 12 ys 3 in
+    let g160 = get_elem_drop 16 ys 0 in let g161 = get_elem_drop 16 ys 1 in let g162 = get_elem_drop 16 ys 2 in let g163 = get_elem_drop 16 ys 3 in
+    let l4 = len_drop 4 ys in let l8 = len_drop 8 ys in let l12 = len_drop 12 ys in let l16 = len_drop 16 ys in
+    grind_qf
+  in
+  let hx = h20 xs hlen in
+  grind_qf
+
+pub parse_ipv4-returns-then-ihl_bytes-len : parse_ipv4-returns-then-ihl_bytes-len-goal {𝓁}
+parse_ipv4-returns-then-ihl_bytes-len known =
+  let hm = and_mask_pow2 4 known.element-buf.value in
+  grind_qf
+
+pub parse_ipv4-returns-then-total_len-len : parse_ipv4-returns-then-total_len-len-goal {𝓁}
+parse_ipv4-returns-then-total_len-len known =
+  let hm = and_mask_pow2 4 known.element-buf.value in
+  grind_qf
+
+pub parse_ipv4-returns-then-fold_ones_complement-ne0 : parse_ipv4-returns-then-fold_ones_complement-ne0-goal {𝓁}
+parse_ipv4-returns-then-fold_ones_complement-ne0 known =
+  let hm = and_mask_pow2 4 known.element-buf.value in
+  let h20 = be16_sum_take20 known.args.buf.now (grind_qf) in
+  grind_qf
+
+pub parse_ipv4-returns-then-not-verify_ipv4_checksum : parse_ipv4-returns-then-not-verify_ipv4_checksum-goal {𝓁}
+parse_ipv4-returns-then-not-verify_ipv4_checksum known =
+  let hm = and_mask_pow2 4 known.element-buf.value in
+  grind_qf
+
+pub parse_ipv4-returns : parse_ipv4-returns-goal {𝓁}
+parse_ipv4-returns known =
+  let hm = and_mask_pow2 4 known.element-buf.value in
+  let l12 = len_drop 12 known.args.buf.now in
+  let l16 = len_drop 16 known.args.buf.now in
+  let t12 = take4_unroll (drop 12 known.args.buf.now) (grind_qf) in
+  let t16 = take4_unroll (drop 16 known.args.buf.now) (grind_qf) in
+  let g120 = get_elem_drop 12 known.args.buf.now 0 in
+  let g121 = get_elem_drop 12 known.args.buf.now 1 in
+  let g122 = get_elem_drop 12 known.args.buf.now 2 in
+  let g123 = get_elem_drop 12 known.args.buf.now 3 in
+  let g160 = get_elem_drop 16 known.args.buf.now 0 in
+  let g161 = get_elem_drop 16 known.args.buf.now 1 in
+  let g162 = get_elem_drop 16 known.args.buf.now 2 in
+  let g163 = get_elem_drop 16 known.args.buf.now 3 in
+  let h20 = be16_sum_take20 known.args.buf.now (grind_qf) in
+  grind_qf
+
+pub parse_packet-returns : parse_packet-returns-goal {𝓁}
+parse_packet-returns known =
+  let l_ip = len_drop 14 known.args.pkt.now in
+  let l_tot = len_take known.in_ok-ip.field-0.0.total_len (drop 14 known.args.pkt.now) (grind_qf) in
+  let l_l4 = len_drop known.in_ok-ip.field-0.1 (take known.in_ok-ip.field-0.0.total_len (drop 14 known.args.pkt.now)) in
+  let da = drop_add known.in_ok-ip.field-0.1 14 known.args.pkt.now in
+  let g_l4 : (k : ℕ) → k < known.in_ok-ip.field-0.0.total_len - known.in_ok-ip.field-0.1
+      → get_elem? (drop known.in_ok-ip.field-0.1 (take known.in_ok-ip.field-0.0.total_len (drop 14 known.args.pkt.now))) k
+        ≡ get_elem? (drop (14 + known.in_ok-ip.field-0.1) known.args.pkt.now) k = λ k hk.
+    let e1 = get_elem_drop known.in_ok-ip.field-0.1 (take known.in_ok-ip.field-0.0.total_len (drop 14 known.args.pkt.now)) k in
+    let e2 = get_elem_take known.in_ok-ip.field-0.0.total_len (drop 14 known.args.pkt.now) (known.in_ok-ip.field-0.1 + k) (grind_qf) in
+    let e3 = get_elem_drop 14 known.args.pkt.now (known.in_ok-ip.field-0.1 + k) in
+    let e4 = get_elem_drop (14 + known.in_ok-ip.field-0.1) known.args.pkt.now k in
+    grind_qf
+  in
+  elim known.if-protocol-eq17.branch [
+    | inl wu ↦
+        let g0 = g_l4 0 (grind_qf) in
+        let g1 = g_l4 1 (grind_qf) in
+        let g2 = g_l4 2 (grind_qf) in
+        let g3 = g_l4 3 (grind_qf) in
+        grind_qf
+    | inr wnu ↦
+        elim wnu.if-protocol-eq6.branch [
+          | inl wt ↦
+              let g0 = g_l4 0 (grind_qf) in
+              let g1 = g_l4 1 (grind_qf) in
+              let g2 = g_l4 2 (grind_qf) in
+              let g3 = g_l4 3 (grind_qf) in
+              grind_qf
+          | inr wo ↦ grind_qf
+        ]
+  ]

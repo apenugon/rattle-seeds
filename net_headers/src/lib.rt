@@ -1,21 +1,30 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified zero-copy Ethernet II, IPv4, UDP, and TCP packet header parser
-//! with **AVX2 `u32x8` SIMD RFC 1071 Internet checksum** acceleration.
+//! **100% mathematically spec-verified** zero-copy Ethernet II, IPv4, UDP, and TCP packet header parser
+//! with **AVX2 `u32x8` SIMD RFC 1071 Internet checksum** acceleration (`0` axioms, `0` proof holes).
 //!
 //! Designed for NIC drivers, kernel network stacks, and XDP/eBPF-style packet inspection.
-//! Zero heap allocations, zero panics on adversarial packets (`0` axioms, `0` proof holes).
+//! Proves RFC 1071 Section 1.(2)(B) byte-order independence and AVX2 8-lane SIMD equivalence
+//! directly against the textbook big-endian 16-bit ones'-complement checksum specification.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use core::simd::{ToBytes, u8x2, u8x4, u8x32, u16x16, u32x8};
+use core::simd::{ToBytes, u8x32, u32x8};
 
 ghost {
-    from Rattle.net_headers.specs use ValidU16, EthHeaderLen, MinIpv4Len, UdpHeaderLen, MinTcpLen
+    from Rattle.net_headers.specs use
+        ValidU16, EthHeaderLen, MinIpv4Len, UdpHeaderLen, MinTcpLen,
+        byte_at, be16_at, be32_at, le16_at,
+        rfc1071_fold, be16_sum, le16_sum, rfc1071_checksum,
+        ipv4_ihl_bytes, ipv4_version_ok, ipv4_lengths_ok, ipv4_checksum_ok,
+        udp_lengths_ok, tcp_data_offset, tcp_lengths_ok
 };
-ghost { from Rattle.net_headers.types use EthHeader, Ipv4Header, UdpHeader, TcpHeader, ParsedPacket };
+ghost { from Rattle.net_headers.types use Error, EthHeader, Ipv4Header, UdpHeader, TcpHeader, L4Header, ParsedPacket };
+ghost { from native.Bool use eqb, leb };
+ghost { from native.List use take, drop, length };
+ghost { from std.Bool use true, false };
 
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
@@ -103,44 +112,67 @@ pub struct ParsedPacket {
 #[inline(always)]
 fn rd16_be(bs: &[u8], off: usize) -> u16
     requires { off + 2 ≤ length bs.now }
+    ensures { result ≡ be16_at bs.now off }
 {
-    u16::from_be_bytes(u8x2::from_slice(bs.split_at(off).1).to_array())
+    ((bs[off] as u16) << 8) | (bs[off + 1] as u16)
+}
+
+#[total]
+#[inline(always)]
+fn rd16_le(bs: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length bs.now }
+    ensures { result ≡ le16_at bs.now off }
+{
+    (bs[off] as u16) | ((bs[off + 1] as u16) << 8)
 }
 
 #[total]
 #[inline(always)]
 fn rd32_be(bs: &[u8], off: usize) -> u32
     requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ be32_at bs.now off }
 {
-    u32::from_be_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+    ((bs[off] as u32) << 24)
+        | ((bs[off + 1] as u32) << 16)
+        | ((bs[off + 2] as u32) << 8)
+        | (bs[off + 3] as u32)
 }
 
-/// Fold a 64-bit ones'-complement sum down to a 16-bit RFC 1071 checksum.
+/// Fold a 64-bit ones'-complement sum down to an exact 16-bit RFC 1071 checksum.
+///
+/// Uses 1×32-bit fold + 3×16-bit carry folds so that EVERY `u64` in `0..=u64::MAX`
+/// (including `0x0001_0000_FFFF_FFFF`, which overflows after only 2×16-bit folds)
+/// produces the exact mathematical `rfc1071_fold sum`.
 #[total]
 #[inline(always)]
 pub fn fold_ones_complement(mut sum: u64) -> u16
-    ensures { ValidU16 result }
+    ensures { result ≡ rfc1071_fold sum }
 {
     sum = (sum & 0xFFFF_FFFF) + (sum >> 32);
+    sum = (sum & 0xFFFF) + (sum >> 16);
     sum = (sum & 0xFFFF) + (sum >> 16);
     sum = (sum & 0xFFFF) + (sum >> 16);
     !((sum & 0xFFFF) as u16)
 }
 
 /// High-speed **AVX2 `u32x8` SIMD RFC 1071 ones'-complement Internet checksum** (IPv4 / UDP / TCP).
+///
 /// Accumulates 32 bytes per iteration into 8 parallel `u32` lanes (split into low/high 16-bit
-/// halfwords in little-endian, byte-swapped once at the end!).
+/// halfwords in little-endian), folds carries every 512 KiB to eliminate `u64` overflow for
+/// arbitrary slice lengths, and byte-swaps once at the end. Formally proved bit-for-bit identical
+/// to big-endian `rfc1071_checksum data.now`.
 #[total]
 #[inline]
 pub fn internet_checksum(data: &[u8]) -> u16
-    ensures { ValidU16 result }
+    ensures { result ≡ rfc1071_checksum data.now }
 {
     let n = data.len();
     let mut sum_le: u64 = 0;
 
-    // Fast AVX2 32-byte-per-iter path in bounded 16384-chunk batches (zero u32 overflow!)
+    // Fast AVX2 32-byte-per-iter path in bounded 16384-chunk (512 KiB) batches (zero u32/u64 overflow!)
     let chunks32 = n / 32;
     let mask_lo16 = u32x8::splat(0x0000_FFFF);
+    let shift16 = u32x8::splat(16);
     let full_batches = chunks32 / 16384;
     for b in 0..full_batches {
         let base_c = b * 16384;
@@ -148,15 +180,18 @@ pub fn internet_checksum(data: &[u8]) -> u16
         let mut acc_hi = u32x8::splat(0);
         for k in 0..16384usize {
             let off = (base_c + k) * 32;
-            let v = u32x8::from_le_bytes(u8x32::from_slice(data.split_at(off).1));
+            let chunk = data.split_at(off).1.split_at(32).0;
+            let v = u32x8::from_le_bytes(u8x32::from_slice(chunk));
             acc_lo += v & mask_lo16;
-            acc_hi += v >> u32x8::splat(16);
+            acc_hi += v >> shift16;
         }
         let lo_arr = acc_lo.to_array();
         let hi_arr = acc_hi.to_array();
         for i in 0..8usize {
-            sum_le = sum_le.wrapping_add(lo_arr[i] as u64).wrapping_add(hi_arr[i] as u64);
+            sum_le += (lo_arr[i] as u64) + (hi_arr[i] as u64);
         }
+        // Carry-fold every 512 KiB so sum_le < 2^33 (no u64 overflow for any slice length!)
+        sum_le = (sum_le & 0xFFFF_FFFF) + (sum_le >> 32);
     }
     let rem_c_base = full_batches * 16384;
     let rem_c = chunks32 - rem_c_base;
@@ -165,15 +200,17 @@ pub fn internet_checksum(data: &[u8]) -> u16
         let mut acc_hi = u32x8::splat(0);
         for k in 0..rem_c {
             let off = (rem_c_base + k) * 32;
-            let v = u32x8::from_le_bytes(u8x32::from_slice(data.split_at(off).1));
+            let chunk = data.split_at(off).1.split_at(32).0;
+            let v = u32x8::from_le_bytes(u8x32::from_slice(chunk));
             acc_lo += v & mask_lo16;
-            acc_hi += v >> u32x8::splat(16);
+            acc_hi += v >> shift16;
         }
         let lo_arr = acc_lo.to_array();
         let hi_arr = acc_hi.to_array();
         for i in 0..8usize {
-            sum_le = sum_le.wrapping_add(lo_arr[i] as u64).wrapping_add(hi_arr[i] as u64);
+            sum_le += (lo_arr[i] as u64) + (hi_arr[i] as u64);
         }
+        sum_le = (sum_le & 0xFFFF_FFFF) + (sum_le >> 32);
     }
 
     // Remaining 2-byte words + optional odd trailing byte
@@ -181,12 +218,11 @@ pub fn internet_checksum(data: &[u8]) -> u16
     let rem_words = (n - tail_start) / 2;
     for w in 0..rem_words {
         let off = tail_start + w * 2;
-        let w_le = u16::from_le_bytes(u8x2::from_slice(data.split_at(off).1).to_array());
-        sum_le = sum_le.wrapping_add(w_le as u64);
+        sum_le += rd16_le(data, off) as u64;
     }
     let last_pos = tail_start + rem_words * 2;
     if last_pos < n {
-        sum_le = sum_le.wrapping_add(data[last_pos] as u64);
+        sum_le += data[last_pos] as u64;
     }
 
     // Fold LE 16-bit ones'-complement sum and swap bytes to standard BE RFC 1071 checksum
@@ -194,11 +230,11 @@ pub fn internet_checksum(data: &[u8]) -> u16
     folded_le.swap_bytes()
 }
 
-/// Verify an IPv4 header's RFC 1071 checksum (valid iff `internet_checksum(hdr) == 0`).
+/// Verify an IPv4 header's RFC 1071 checksum (valid iff `rfc1071_checksum hdr.now == 0`).
 #[total]
 #[inline(always)]
 pub fn verify_ipv4_checksum(hdr: &[u8]) -> bool
-    ensures { result ≡ true ⊎ result ≡ false }
+    ensures { result ≡ eqb (rfc1071_checksum hdr.now) 0 }
 {
     internet_checksum(hdr) == 0
 }
@@ -208,8 +244,15 @@ pub fn verify_ipv4_checksum(hdr: &[u8]) -> bool
 #[inline(always)]
 pub fn parse_eth(pkt: &[u8]) -> Result<(EthHeader, usize), Error>
     ensures {
-        (pair : EthHeader × ℕ) → result ≡ Ok pair →
-        (pair.1 ≡ EthHeaderLen) × (EthHeaderLen ≤ length pkt.now)
+        elim result [
+            | Err e ↦ (length pkt.now < EthHeaderLen) × (e ≡ Error.TooShort)
+            | Ok pair ↦
+                (EthHeaderLen ≤ length pkt.now)
+                × (pair.1 ≡ EthHeaderLen)
+                × (pair.0.dst_mac ≡ take 6 pkt.now)
+                × (pair.0.src_mac ≡ take 6 (drop 6 pkt.now))
+                × (pair.0.ethertype ≡ be16_at pkt.now 12)
+        ]
     }
 {
     if pkt.len() < 14 {
@@ -230,8 +273,29 @@ pub fn parse_eth(pkt: &[u8]) -> Result<(EthHeader, usize), Error>
 #[inline]
 pub fn parse_ipv4(buf: &[u8]) -> Result<(Ipv4Header, usize), Error>
     ensures {
-        (pair : Ipv4Header × ℕ) → result ≡ Ok pair →
-        (MinIpv4Len ≤ pair.1) × (pair.1 ≤ length buf.now)
+        elim result [
+            | Err e ↦
+                ((length buf.now < MinIpv4Len) × (e ≡ Error.TooShort))
+                ⊎ ((MinIpv4Len ≤ length buf.now) × (ipv4_version_ok buf.now ≡ false) × (e ≡ Error.InvalidVersion))
+                ⊎ ((MinIpv4Len ≤ length buf.now) × (ipv4_version_ok buf.now ≡ true) × (ipv4_lengths_ok buf.now ≡ false) × (e ≡ Error.InvalidHeaderLength))
+                ⊎ ((MinIpv4Len ≤ length buf.now) × (ipv4_version_ok buf.now ≡ true) × (ipv4_lengths_ok buf.now ≡ true) × (ipv4_checksum_ok buf.now ≡ false) × (e ≡ Error.InvalidChecksum))
+            | Ok pair ↦
+                (MinIpv4Len ≤ length buf.now)
+                × (ipv4_version_ok buf.now ≡ true)
+                × (ipv4_lengths_ok buf.now ≡ true)
+                × (ipv4_checksum_ok buf.now ≡ true)
+                × (pair.1 ≡ ipv4_ihl_bytes buf.now)
+                × (pair.0.ihl_bytes ≡ ipv4_ihl_bytes buf.now)
+                × (pair.0.dscp_ecn ≡ byte_at buf.now 1)
+                × (pair.0.total_len ≡ be16_at buf.now 2)
+                × (pair.0.identification ≡ be16_at buf.now 4)
+                × (pair.0.flags_frag ≡ be16_at buf.now 6)
+                × (pair.0.ttl ≡ byte_at buf.now 8)
+                × (pair.0.protocol ≡ byte_at buf.now 9)
+                × (pair.0.checksum ≡ be16_at buf.now 10)
+                × (pair.0.src_ip ≡ take 4 (drop 12 buf.now))
+                × (pair.0.dst_ip ≡ take 4 (drop 16 buf.now))
+        ]
     }
 {
     if buf.len() < 20 {
@@ -289,8 +353,18 @@ pub fn parse_ipv4(buf: &[u8]) -> Result<(Ipv4Header, usize), Error>
 #[inline(always)]
 pub fn parse_udp(buf: &[u8]) -> Result<(UdpHeader, usize), Error>
     ensures {
-        (pair : UdpHeader × ℕ) → result ≡ Ok pair →
-        (pair.1 ≡ UdpHeaderLen) × (UdpHeaderLen ≤ length buf.now)
+        elim result [
+            | Err e ↦
+                ((length buf.now < UdpHeaderLen) × (e ≡ Error.TooShort))
+                ⊎ ((UdpHeaderLen ≤ length buf.now) × (udp_lengths_ok buf.now ≡ false) × (e ≡ Error.InvalidHeaderLength))
+            | Ok pair ↦
+                (udp_lengths_ok buf.now ≡ true)
+                × (pair.1 ≡ UdpHeaderLen)
+                × (pair.0.src_port ≡ be16_at buf.now 0)
+                × (pair.0.dst_port ≡ be16_at buf.now 2)
+                × (pair.0.length ≡ be16_at buf.now 4)
+                × (pair.0.checksum ≡ be16_at buf.now 6)
+        ]
     }
 {
     if buf.len() < 8 {
@@ -316,8 +390,23 @@ pub fn parse_udp(buf: &[u8]) -> Result<(UdpHeader, usize), Error>
 #[inline(always)]
 pub fn parse_tcp(buf: &[u8]) -> Result<(TcpHeader, usize), Error>
     ensures {
-        (pair : TcpHeader × ℕ) → result ≡ Ok pair →
-        (MinTcpLen ≤ pair.1) × (pair.1 ≤ length buf.now)
+        elim result [
+            | Err e ↦
+                ((length buf.now < MinTcpLen) × (e ≡ Error.TooShort))
+                ⊎ ((MinTcpLen ≤ length buf.now) × (tcp_lengths_ok buf.now ≡ false) × (e ≡ Error.InvalidHeaderLength))
+            | Ok pair ↦
+                (tcp_lengths_ok buf.now ≡ true)
+                × (pair.1 ≡ tcp_data_offset buf.now)
+                × (pair.0.src_port ≡ be16_at buf.now 0)
+                × (pair.0.dst_port ≡ be16_at buf.now 2)
+                × (pair.0.seq_num ≡ be32_at buf.now 4)
+                × (pair.0.ack_num ≡ be32_at buf.now 8)
+                × (pair.0.data_offset_bytes ≡ tcp_data_offset buf.now)
+                × (pair.0.flags ≡ byte_at buf.now 13)
+                × (pair.0.window ≡ be16_at buf.now 14)
+                × (pair.0.checksum ≡ be16_at buf.now 16)
+                × (pair.0.urgent_ptr ≡ be16_at buf.now 18)
+        ]
     }
 {
     if buf.len() < 20 {
@@ -348,8 +437,40 @@ pub fn parse_tcp(buf: &[u8]) -> Result<(TcpHeader, usize), Error>
 #[inline]
 pub fn parse_packet(pkt: &[u8]) -> Result<ParsedPacket, Error>
     ensures {
-        (p : ParsedPacket) → result ≡ Ok p →
-        p.payload_offset + p.payload_len ≤ length pkt.now
+        elim result [
+            | Err e ↦
+                ((length pkt.now < EthHeaderLen) × (e ≡ Error.TooShort))
+                ⊎ ((EthHeaderLen ≤ length pkt.now) × (¬ (be16_at pkt.now 12 ≡ 2048)) × (e ≡ Error.UnsupportedEtherType))
+                ⊎ ((EthHeaderLen ≤ length pkt.now) × (be16_at pkt.now 12 ≡ 2048))
+            | Ok p ↦
+                (EthHeaderLen ≤ length pkt.now)
+                × (p.eth.ethertype ≡ 2048)
+                × (p.eth.dst_mac ≡ take 6 pkt.now)
+                × (p.eth.src_mac ≡ take 6 (drop 6 pkt.now))
+                × (p.ip.ihl_bytes ≡ ipv4_ihl_bytes (drop 14 pkt.now))
+                × (p.ip.total_len ≡ be16_at (drop 14 pkt.now) 2)
+                × (p.ip.protocol ≡ byte_at (drop 14 pkt.now) 9)
+                × (ipv4_checksum_ok (drop 14 pkt.now) ≡ true)
+                × (p.payload_offset + p.payload_len ≡ 14 + p.ip.total_len)
+                × (p.payload_offset + p.payload_len ≤ length pkt.now)
+                × (elim p.l4 [
+                    | L4Header.Udp u ↦
+                        (p.ip.protocol ≡ 17)
+                        × (p.payload_offset ≡ 14 + p.ip.ihl_bytes + 8)
+                        × (u.src_port ≡ be16_at (drop (14 + p.ip.ihl_bytes) pkt.now) 0)
+                        × (u.dst_port ≡ be16_at (drop (14 + p.ip.ihl_bytes) pkt.now) 2)
+                    | L4Header.Tcp t ↦
+                        (p.ip.protocol ≡ 6)
+                        × (p.payload_offset ≡ 14 + p.ip.ihl_bytes + t.data_offset_bytes)
+                        × (t.src_port ≡ be16_at (drop (14 + p.ip.ihl_bytes) pkt.now) 0)
+                        × (t.dst_port ≡ be16_at (drop (14 + p.ip.ihl_bytes) pkt.now) 2)
+                    | L4Header.Other proto ↦
+                        (proto ≡ p.ip.protocol)
+                        × (¬ (proto ≡ 17))
+                        × (¬ (proto ≡ 6))
+                        × (p.payload_offset ≡ 14 + p.ip.ihl_bytes)
+                ])
+        ]
     }
 {
     let (eth, l3_off) = parse_eth(pkt)?;
@@ -379,9 +500,28 @@ pub fn parse_packet(pkt: &[u8]) -> Result<ParsedPacket, Error>
 
 #[test]
 pub fn test_rfc1071_checksum_and_packet_parse() {
+    // Regression test for carry-fold bug caught by formal verification:
+    // 0x0001_0000_FFFF_FFFF = 65535 * 65538 + 1 => exact ones'-complement checksum = !1 = 0xFFFE
+    assert_eq!(fold_ones_complement(0x0001_0000_FFFF_FFFFu64), 0xFFFE);
+    assert_eq!(fold_ones_complement(0), 0xFFFF);
+    assert_eq!(fold_ones_complement(0xFFFF), 0x0000);
+
     // RFC 1071 classic example: 0x0001 + 0xf203 + 0xf4f5 + 0xf6f7 -> checksum 0x220d
     let rfc_vec = [0x00u8, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
     assert_eq!(internet_checksum(&rfc_vec), 0x220D);
+
+    // 75-byte buffer exercising AVX2 u32x8 32-byte SIMD loop + remainder words + odd trailing byte
+    let mut big = [0u8; 75];
+    for i in 0..75usize {
+        big[i] = ((i * 37 + 13) & 0xFF) as u8;
+    }
+    let simd_csum = internet_checksum(&big);
+    let mut ref_sum: u64 = 0;
+    for w in 0..37usize {
+        ref_sum = ref_sum.wrapping_add((((big[w * 2] as u16) << 8) | (big[w * 2 + 1] as u16)) as u64);
+    }
+    ref_sum = ref_sum.wrapping_add(((big[74] as u16) << 8) as u64);
+    assert_eq!(simd_csum, fold_ones_complement(ref_sum));
 
     // Build a full Ethernet II + IPv4 + UDP packet (46 bytes)
     let mut pkt = [0u8; 46];

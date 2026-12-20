@@ -1,0 +1,36 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.net_headers.crate.given {𝓁} use internet_checksum-given
+from Rattle.net_headers.specs use byte_at, le16_sum, OnesCompEq, lane_pair_sum
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from native.List use take, drop
+from std.Path use ◌≡◌
+
+abbrev pub internet_checksum : internet_checksum-given
+internet_checksum = record {
+  loop-b = λ now.
+    (now.sum_le < 2 ^ 33)
+    × OnesCompEq now.sum_le (le16_sum (take (now.b * 524288) now.args.data.now));
+  loop-k = λ now.
+    ((j : ℕ) → j < 8 → byte_at now.acc_lo j ≤ now.k * 65535)
+    × ((j : ℕ) → j < 8 → byte_at now.acc_hi j ≤ now.k * 65535)
+    × (lane_pair_sum now.acc_lo now.acc_hi 8 ≡ le16_sum (take (now.k * 32) (drop (now.base_c * 32) now.args.data.now)));
+  loop-i = λ now.
+    (now.sum_le ≤ now.sum_le-initial + now.i * 2147483648)
+    × (now.sum_le ≡ now.sum_le-initial + lane_pair_sum now.lo_arr now.hi_arr now.i);
+  loop-k-then-rem_c-gt0 = λ now.
+    ((j : ℕ) → j < 8 → byte_at now.acc_lo j ≤ now.k * 65535)
+    × ((j : ℕ) → j < 8 → byte_at now.acc_hi j ≤ now.k * 65535)
+    × (lane_pair_sum now.acc_lo now.acc_hi 8 ≡ le16_sum (take (now.k * 32) (drop (now.rem_c_base * 32) now.args.data.now)));
+  loop-i-then-rem_c-gt0 = λ now.
+    (now.sum_le ≤ now.sum_le-initial + now.i * 2147483648)
+    × (now.sum_le ≡ now.sum_le-initial + lane_pair_sum now.lo_arr now.hi_arr now.i);
+  loop-w = λ now.
+    (now.sum_le < 2 ^ 33 + now.w * 65535)
+    × OnesCompEq now.sum_le (le16_sum (take (now.tail_start + now.w * 2) now.args.data.now));
+}

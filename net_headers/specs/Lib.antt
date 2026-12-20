@@ -1,7 +1,19 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+-- Complete RFC 1071 / RFC 791 / RFC 768 / RFC 793 / IEEE 802.3 mathematical specification
+-- for `net_headers` v0.2.0:
+--   1. Exact RFC 1071 ones'-complement fold (`rfc1071_fold`) and BE 16-bit sum (`be16_sum`, `rfc1071_checksum`)
+--   2. Exact LE 16-bit sum (`le16_sum`) for proving RFC 1071 Section 1.(2)(B) byte-order independence
+--      and AVX2 `u32x8` 32-byte SIMD accumulation equivalence
+--   3. Exact field-by-field Ethernet II, IPv4, UDP, and TCP wire-format parsers
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_elem?, take, drop
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
 from std.Path use ◌≡◌
 
 abbrev pub ValidU16 : ℕ → Type 0
@@ -18,3 +30,85 @@ UdpHeaderLen = 8
 
 abbrev pub MinTcpLen : ℕ
 MinTcpLen = 20
+
+-- Total byte access helper (returns 0 out-of-bounds).
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at xs i = elim (get_elem? xs i) [ | none ↦ 0 | some b ↦ b ]
+
+-- Big-endian 16-bit and 32-bit reads.
+abbrev pub be16_at : List ℕ → ℕ → ℕ
+be16_at xs off = byte_at xs off * 256 + byte_at xs (off + 1)
+
+abbrev pub be32_at : List ℕ → ℕ → ℕ
+be32_at xs off =
+  byte_at xs off * 16777216
+    + byte_at xs (off + 1) * 65536
+    + byte_at xs (off + 2) * 256
+    + byte_at xs (off + 3)
+
+-- Little-endian 16-bit read.
+abbrev pub le16_at : List ℕ → ℕ → ℕ
+le16_at xs off = byte_at xs off + byte_at xs (off + 1) * 256
+
+-- Exact RFC 1071 ones'-complement fold of an arbitrary natural sum `s`:
+--   s = 0 -> 0xFFFF (65535)
+--   s > 0 -> 65535 - (((s - 1) mod 65535) + 1)
+-- Notice that for s = 65535 * k (k >= 1), rfc1071_fold s = 0; for 1 <= r < 65535, rfc1071_fold (65535*k + r) = 65535 - r.
+abbrev pub rfc1071_fold : ℕ → ℕ
+rfc1071_fold s = cond (eqb s 0) 65535 (65535 - (((s - 1) % 65535) + 1))
+
+-- Canonical RFC 1071 big-endian 16-bit word sum (odd final byte padded with 0 in LSB).
+unfoldable pub be16_sum : List ℕ → ℕ
+be16_sum [] = 0
+be16_sum (a ∷ []) = a * 256
+be16_sum (a ∷ b ∷ rest) = (a * 256 + b) + be16_sum rest
+
+-- Little-endian 16-bit word sum (used by AVX2 `u32x8` SIMD path; satisfies 256 * be16_sum xs ≡ le16_sum xs (mod 65535)).
+unfoldable pub le16_sum : List ℕ → ℕ
+le16_sum [] = 0
+le16_sum (a ∷ []) = a
+le16_sum (a ∷ b ∷ rest) = (a + b * 256) + le16_sum rest
+
+-- Exact RFC 1071 Internet checksum of a byte slice.
+abbrev pub rfc1071_checksum : List ℕ → ℕ
+rfc1071_checksum xs = rfc1071_fold (be16_sum xs)
+
+-- Ones'-complement equivalence relation modulo 65535 preserving zero vs nonzero.
+abbrev pub OnesCompEq : ℕ → ℕ → Type 0
+OnesCompEq a b = (a % 65535 ≡ b % 65535) × (eqb a 0 ≡ eqb b 0)
+
+-- Exact IPv4 header validation predicates.
+abbrev pub ipv4_ihl_bytes : List ℕ → ℕ
+ipv4_ihl_bytes buf = (byte_at buf 0 % 16) * 4
+
+abbrev pub ipv4_version_ok : List ℕ → Bool
+ipv4_version_ok buf = eqb (byte_at buf 0 / 16) 4
+
+abbrev pub ipv4_lengths_ok : List ℕ → Bool
+ipv4_lengths_ok buf =
+  let ihl = ipv4_ihl_bytes buf in
+  let tlen = be16_at buf 2 in
+  leb 20 ihl && leb ihl (length buf) && leb ihl tlen && leb tlen (length buf)
+
+abbrev pub ipv4_checksum_ok : List ℕ → Bool
+ipv4_checksum_ok buf = eqb (rfc1071_checksum (take (ipv4_ihl_bytes buf) buf)) 0
+
+-- Exact UDP header validation predicate.
+abbrev pub udp_lengths_ok : List ℕ → Bool
+udp_lengths_ok buf =
+  let ulen = be16_at buf 4 in
+  leb 8 (length buf) && leb 8 ulen && leb ulen (length buf)
+
+-- Exact TCP header validation predicate.
+abbrev pub tcp_data_offset : List ℕ → ℕ
+tcp_data_offset buf = (byte_at buf 12 / 16) * 4
+
+abbrev pub tcp_lengths_ok : List ℕ → Bool
+tcp_lengths_ok buf =
+  let doff = tcp_data_offset buf in
+  leb 20 (length buf) && leb 20 doff && leb doff (length buf)
+
+-- Sum of the first `n` lanes of two 8-lane SIMD accumulators (`acc_lo` + `acc_hi`).
+unfoldable pub lane_pair_sum : List ℕ → List ℕ → ℕ → ℕ
+lane_pair_sum lo hi zero = 0
+lane_pair_sum lo hi (suc m) = lane_pair_sum lo hi m + (byte_at lo m + byte_at hi m)
