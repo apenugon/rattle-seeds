@@ -1,12 +1,259 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.csv.crate.needs {𝓁} use
+    needs_quoting-returns-then-b-eq10-goal,
+    needs_quoting-loop-i-preserved-goal,
+    needs_quoting-returns-goal,
+    escape_field-loop-i-preserved-goal,
+    escape_field-returns-goal,
+    encode_record-loop-i-preserved-goal,
+    encode_record-returns-goal,
+    parse_fields-returns-then-lim-eq0-goal,
+    parse_fields-loop-i-init-goal,
+    parse_fields-loop-i-preserved-goal,
+    parse_fields-loop-i-preserved-2-goal,
+    parse_fields-returns-then-in_quotes-goal,
+    parse_fields-returns-goal,
+    parse_csv-loop-i-preserved-goal,
+    parse_csv-returns-in_err-rec-clause-unnamed-2-goal,
+    parse_csv-loop-i-preserved-2-goal,
+    parse_csv-returns-then-in_quotes-clause-unnamed-2-goal,
+    parse_csv-returns-in_err-rec-2-clause-unnamed-2-goal,
+    parse_csv-returns-clause-unnamed-2-goal
+from Rattle.csv.specs use
+    idx, needs_quoting_spec, escape_inner_spec, encode_fields_spec,
+    parse_fields_loop, parse_fields_spec, parse_csv_finish, parse_csv_loop
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
-from Rattle.csv.crate.needs use
-    escape_field-returns-goal,
-    parse_record-returns-goal,
-    parse_record-returns-clause-unnamed-2-goal,
-    count_columns-returns-in_err-fields-goal
+-- Polymorphic structural list helpers
+list_append_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : {A : Type 0} (xs : List A) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : {A : Type 0} (xs : List A) (k : ℕ) (v : A)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : {A : Type 0} (xs : List A) (k : ℕ) (v : A)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+drop_cons_nonempty : {A : Type 0} (xs : List A) (k : ℕ)
+  → k < length xs
+  → (v : A) × (drop k xs ≡ v ∷ drop (k + 1) xs)
+drop_cons_nonempty [] zero h = absurd (omega only h)
+drop_cons_nonempty [] (suc _) h = absurd (omega only h)
+drop_cons_nonempty (x ∷ xs) zero _ = (x, refl)
+drop_cons_nonempty (_ ∷ xs) (suc k) h =
+  let p = drop_cons_nonempty xs k (omega only h) in
+  (p.0, grind only (p.1))
+
+take_all : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+take_snoc_suc : {A : Type 0} (xs : List A) (k : ℕ) (v : A)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (x ∷ xs) zero v h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_drop1_snoc : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+  → 0 < i
+  → get_elem? xs i ≡ some v
+  → take (i - 1) (drop 1 xs) ++ (v ∷ []) ≡ take i (drop 1 xs)
+take_drop1_snoc [] _ _ _ h = absurd (grind only h)
+take_drop1_snoc (_ ∷ _) zero _ h0 _ = absurd (omega only h0)
+take_drop1_snoc (_ ∷ xs) (suc k) v _ h =
+  let hs = take_snoc_suc xs k v h in
+  grind only hs
+
+take_drop1_all : {A : Type 0} (xs : List A)
+  → 0 < length xs
+  → take (length xs - 1) (drop 1 xs) ≡ drop 1 xs
+take_drop1_all [] h = absurd (omega only h)
+take_drop1_all (_ ∷ xs) _ = grind only (take_all xs)
+
+-- Non-recursive 1-step case-split for `parse_csv_loop`.
+parse_csv_cases : (rem : ℕ) (input : List ℕ) (d q i rs : ℕ) (in_q skip : Bool) (recs : List (List (List ℕ)))
+  → ((rem ≡ 0) → parse_csv_loop rem input d q i rs in_q skip recs ≡ parse_csv_finish input d q rs in_q recs)
+  × ((0 < rem) → parse_csv_loop rem input d q i rs in_q skip recs ≡
+      cond skip
+        (parse_csv_loop (rem - 1) input d q (i + 1) rs in_q false recs)
+        (let b = idx input i in
+         cond in_q
+           (cond (eqb b q)
+             (cond (ltb (i + 1) (length input))
+               (cond (eqb (idx input (i + 1)) q)
+                 (parse_csv_loop (rem - 1) input d q (i + 1) rs true true recs)
+                 (parse_csv_loop (rem - 1) input d q (i + 1) rs false false recs))
+               (parse_csv_loop (rem - 1) input d q (i + 1) rs false false recs))
+             (parse_csv_loop (rem - 1) input d q (i + 1) rs true false recs))
+           (cond (eqb b q)
+             (parse_csv_loop (rem - 1) input d q (i + 1) rs true false recs)
+             (cond (eqb b 10)
+               (let le = cond (ltb rs i) (cond (eqb (idx input (i - 1)) 13) (i - 1) i) i in
+                let sl = between input rs le in
+                elim (parse_fields_spec sl d q) [
+                  | none ↦ none
+                  | some rec ↦
+                    let recs2 = recs ++ (rec ∷ []) in
+                    cond (leb 65536 (length recs2))
+                      (parse_csv_finish input d q (i + 1) false recs2)
+                      (parse_csv_loop (rem - 1) input d q (i + 1) (i + 1) false false recs2)
+                ])
+               (parse_csv_loop (rem - 1) input d q (i + 1) rs false false recs)))))
+unfolding parse_csv_loop
+parse_csv_cases zero _ _ _ _ _ _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+parse_csv_cases (suc k) input d q i rs in_q skip recs = (λ h. absurd (omega only h), λ _. grind)
+
+-- 1. needs_quoting
+pub needs_quoting-returns-then-b-eq10 : needs_quoting-returns-then-b-eq10-goal
+unfolding needs_quoting_spec
+needs_quoting-returns-then-b-eq10 known =
+  let hd = drop_cons known.args.field.now known.loop-i.i known.element-field.value known.element-field.is in
+  grind (default_tactic, hd)
+
+pub needs_quoting-loop-i-preserved : needs_quoting-loop-i-preserved-goal
+unfolding needs_quoting_spec
+needs_quoting-loop-i-preserved known =
+  let hd = drop_cons known.args.field.now known.loop-i.i known.element-field.value known.element-field.is in
+  grind (default_tactic, hd)
+
+pub needs_quoting-returns : needs_quoting-returns-goal
+unfolding needs_quoting_spec
+needs_quoting-returns known =
+  let hd = drop_all_nil known.args.field.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 2. escape_field
+pub escape_field-loop-i-preserved : escape_field-loop-i-preserved-goal
+unfolding escape_inner_spec
+escape_field-loop-i-preserved known =
+  let hd = drop_cons known.args.field.now known.loop-i.i known.element-field.value known.element-field.is in
+  let tail = escape_inner_spec (drop (known.loop-i.i + 1) known.args.field.now) known.args.cfg.quote in
+  let ha1 = list_append_assoc known.loop-i.out (known.element-field.value ∷ []) tail in
+  let ha2 = list_append_assoc known.loop-i.out (known.args.cfg.quote ∷ []) (known.args.cfg.quote ∷ tail) in
+  let ha3 = list_append_assoc (known.loop-i.out ++ (known.args.cfg.quote ∷ [])) (known.args.cfg.quote ∷ []) tail in
+  grind (default_tactic, hd, ha1, ha2, ha3)
+
+pub escape_field-returns : escape_field-returns-goal
+unfolding escape_inner_spec
+escape_field-returns known =
+  let hd = drop_all_nil known.args.field.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  grind (default_tactic, hd, hn)
+
+-- 3. encode_record
+pub encode_record-loop-i-preserved : encode_record-loop-i-preserved-goal
+unfolding encode_fields_spec
+encode_record-loop-i-preserved known =
+  let hd = drop_cons known.args.fields.now known.loop-i.i known.element-fields.value known.element-fields.is in
+  let esc = known.escape_field-esc.result in
+  let rest = encode_fields_spec (drop (known.loop-i.i + 1) known.args.fields.now) known.args.cfg.delimiter known.args.cfg.quote false in
+  let ha1 = list_append_assoc known.loop-i.out (known.args.cfg.delimiter ∷ []) (esc ++ rest) in
+  let ha2 = list_append_assoc (known.loop-i.out ++ (known.args.cfg.delimiter ∷ [])) esc rest in
+  let ha3 = list_append_assoc known.loop-i.out esc rest in
+  grind (default_tactic, hd, ha1, ha2, ha3)
+
+pub encode_record-returns : encode_record-returns-goal
+unfolding encode_fields_spec
+encode_record-returns known =
+  let hd = drop_all_nil known.args.fields.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  grind (default_tactic, hd, hn)
+
+-- 4. parse_fields
+pub parse_fields-returns-then-lim-eq0 : parse_fields-returns-then-lim-eq0-goal
+unfolding parse_fields_spec
+parse_fields-returns-then-lim-eq0 known = grind default_tactic
+
+pub parse_fields-loop-i-init : parse_fields-loop-i-init-goal
+unfolding parse_fields_spec
+parse_fields-loop-i-init known = grind default_tactic
+
+pub parse_fields-loop-i-preserved : parse_fields-loop-i-preserved-goal
+unfolding parse_fields_loop
+parse_fields-loop-i-preserved known =
+  let p = drop_cons_nonempty known.args.data.now known.loop-i.i (omega) in
+  grind (default_tactic, p.1)
+
+pub parse_fields-loop-i-preserved-2 : parse_fields-loop-i-preserved-2-goal
+unfolding parse_fields_loop
+parse_fields-loop-i-preserved-2 known =
+  let hd = drop_cons known.args.data.now known.loop-i.i known.element-data.value known.element-data.is in
+  let hn = drop_all_nil known.args.data.now (known.loop-i.i + 1) in
+  let hc = drop_cons known.args.data.now (known.loop-i.i + 1) in
+  grind (default_tactic, hd, hn, hc)
+
+pub parse_fields-returns-then-in_quotes : parse_fields-returns-then-in_quotes-goal
+unfolding parse_fields_loop
+parse_fields-returns-then-in_quotes known =
+  let hd = drop_all_nil known.args.data.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub parse_fields-returns : parse_fields-returns-goal
+unfolding parse_fields_loop
+parse_fields-returns known =
+  let hd = drop_all_nil known.args.data.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 5. parse_csv
+pub parse_csv-loop-i-preserved : parse_csv-loop-i-preserved-goal
+parse_csv-loop-i-preserved known =
+  let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
+  grind (default_tactic, h)
+
+pub parse_csv-returns-in_err-rec-clause-unnamed-2 : parse_csv-returns-in_err-rec-clause-unnamed-2-goal
+parse_csv-returns-in_err-rec-clause-unnamed-2 known =
+  let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
+  grind (default_tactic, h)
+
+pub parse_csv-loop-i-preserved-2 : parse_csv-loop-i-preserved-2-goal
+parse_csv-loop-i-preserved-2 known =
+  let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
+  grind (default_tactic, h)
+
+pub parse_csv-returns-then-in_quotes-clause-unnamed-2 : parse_csv-returns-then-in_quotes-clause-unnamed-2-goal
+parse_csv-returns-then-in_quotes-clause-unnamed-2 known =
+  let h = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
+  grind (default_tactic, h)
+
+pub parse_csv-returns-in_err-rec-2-clause-unnamed-2 : parse_csv-returns-in_err-rec-2-clause-unnamed-2-goal
+parse_csv-returns-in_err-rec-2-clause-unnamed-2 known =
+  let h = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
+  grind (default_tactic, h)
+
+pub parse_csv-returns-clause-unnamed-2 : parse_csv-returns-clause-unnamed-2-goal
+parse_csv-returns-clause-unnamed-2 known =
+  let h1 = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
+  grind (default_tactic, h1)

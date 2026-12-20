@@ -1,31 +1,177 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for the `csv` seed: fast, formally verified,
--- single-pass RFC 4180 CSV parser, field escaper, and record serializer.
+-- Complete mathematical RFC 4180 specifications for the `csv` seed:
+-- exact config validation, quoting predicate, field escaping, record encoding,
+-- single-record parsing (including `""` quote escaping & CRLF stripping),
+-- multi-record CSV parsing (with embedded quoted newlines & `has_header`),
+-- and column counting.
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌*◌, ◌+◌
-from std.Path use ◌≡◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use between
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
--- Structural validity of a (delimiter, quote) configuration pair:
--- the two bytes differ and neither is CR (13), LF (10), or NUL (0).
+mod specs where
+
+-- Safe 0-default byte indexing.
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Structural validity of a (delimiter, quote) configuration pair.
 abbrev pub ConfigValid : ℕ → ℕ → Type 0
 ConfigValid d q = (d ≢ 13) × (d ≢ 10) × (d ≢ 0) × (q ≢ 13) × (q ≢ 10) × (q ≢ 0) × (d ≢ q)
 
--- RFC 4180 quoting predicate: an escaped field is never shorter than the
--- input and grows by at most doubling every byte plus optional wrap quotes.
-abbrev pub QuoteField : ℕ → ℕ → ℕ → ℕ → Type 0
-QuoteField delim quote flen rlen =
-  (flen ≡ 0 → rlen ≡ 0) ×
-  (0 < rlen) ×
-  (rlen ≤ 2 * flen + 2)
+abbrev pub validate_config_spec : ℕ → ℕ → Bool
+validate_config_spec d q =
+  cond (eqb d q) false
+    (cond (eqb d 13) false
+      (cond (eqb d 10) false
+        (cond (eqb d 0) false
+          (cond (eqb q 13) false
+            (cond (eqb q 10) false
+              (cond (eqb q 0) false true))))))
 
--- Escaping never shrinks the field and grows it by at most 2×+2 bytes
--- (quote doubling + optional wrapping quotes).
-abbrev pub FieldGrowth : ℕ → ℕ → Type 0
-FieldGrowth flen rlen = (flen ≤ rlen) × (rlen ≤ 2 * flen + 2)
+-- Exact RFC 4180 quoting predicate.
+unfoldable pub needs_quoting_spec : List ℕ → ℕ → ℕ → Bool
+needs_quoting_spec [] _ _ = false
+needs_quoting_spec (b ∷ rest) d q =
+  cond (eqb b d) true
+    (cond (eqb b q) true
+      (cond (eqb b 13) true
+        (cond (eqb b 10) true (needs_quoting_spec rest d q))))
 
--- A serialized record is non-empty: at minimum the terminating newline byte.
-abbrev pub RecordSize : ℕ → Type 0
-RecordSize rlen = 1 ≤ rlen
+-- Exact quote-doubling inner transform.
+unfoldable pub escape_inner_spec : List ℕ → ℕ → List ℕ
+escape_inner_spec [] _ = []
+escape_inner_spec (b ∷ rest) q =
+  cond (eqb b q) (q ∷ q ∷ escape_inner_spec rest q) (b ∷ escape_inner_spec rest q)
+
+-- Exact RFC 4180 field escaping.
+abbrev pub escape_field_spec : List ℕ → ℕ → ℕ → List ℕ
+escape_field_spec field d q =
+  cond (needs_quoting_spec field d q)
+    ((q ∷ []) ++ escape_inner_spec field q ++ (q ∷ []))
+    (escape_inner_spec field q)
+
+-- Exact RFC 4180 record serialization (delimiter-separated escaped fields + LF).
+unfoldable pub encode_fields_spec : List (List ℕ) → ℕ → ℕ → Bool → List ℕ
+encode_fields_spec [] _ _ _ = []
+encode_fields_spec (f ∷ rest) d q first =
+  let prefix = cond first [] (d ∷ []) in
+  prefix ++ escape_field_spec f d q ++ encode_fields_spec rest d q false
+
+abbrev pub encode_record_spec : List (List ℕ) → ℕ → ℕ → List ℕ
+encode_record_spec fields d q = encode_fields_spec fields d q true ++ (10 ∷ [])
+
+-- Exact RFC 4180 field parser state machine (returns `none` on UnterminatedQuote).
+unfoldable pub parse_fields_loop : List ℕ → ℕ → ℕ → Bool → Bool → List (List ℕ) → List ℕ → Option (List (List ℕ))
+parse_fields_loop [] _ _ in_q _ fields cur =
+  cond in_q none (some (fields ++ (cur ∷ [])))
+parse_fields_loop (b ∷ rest) d q in_q skip fields cur =
+  cond skip
+    (parse_fields_loop rest d q in_q false fields cur)
+    (cond in_q
+      (cond (eqb b q)
+        (elim rest [
+          | [] ↦ parse_fields_loop rest d q false false fields cur
+          | nxt ∷ _ ↦ cond (eqb nxt q)
+              (parse_fields_loop rest d q true true fields (cur ++ (q ∷ [])))
+              (parse_fields_loop rest d q false false fields cur)
+        ])
+        (parse_fields_loop rest d q true false fields (cur ++ (b ∷ []))))
+      (cond (eqb b q)
+        (cond (eqb (length cur) 0)
+          (parse_fields_loop rest d q true false fields cur)
+          (parse_fields_loop rest d q false false fields (cur ++ (b ∷ []))))
+        (cond (eqb b d)
+          (parse_fields_loop rest d q false false (fields ++ (cur ∷ [])) [])
+          (parse_fields_loop rest d q false false fields (cur ++ (b ∷ []))))))
+
+unfoldable pub parse_fields_spec : List ℕ → ℕ → ℕ → Option (List (List ℕ))
+parse_fields_spec bs d q =
+  cond (eqb (length bs) 0) (some ([] ∷ [])) (parse_fields_loop bs d q false false [] [])
+
+-- Strip one optional trailing LF or CRLF from a line.
+abbrev pub strip_line_end : List ℕ → ℕ
+strip_line_end line =
+  let n = length line in
+  cond (ltb 0 n)
+    (cond (eqb (idx line (n - 1)) 10)
+      (let e1 = n - 1 in
+       cond (ltb 0 e1)
+         (cond (eqb (idx line (e1 - 1)) 13) (e1 - 1) e1)
+         e1)
+      n)
+    0
+
+abbrev pub parse_record_spec : List ℕ → ℕ → ℕ → Option (List (List ℕ))
+parse_record_spec line d q = parse_fields_spec (take (strip_line_end line) line) d q
+
+abbrev pub parse_csv_finish : List ℕ → ℕ → ℕ → ℕ → Bool → List (List (List ℕ)) → Option (List (List (List ℕ)))
+parse_csv_finish input d q record_start in_q records =
+  cond in_q
+    none
+    (cond (ltb record_start (length input))
+      (let sl = between input record_start (length input) in
+       elim (parse_fields_spec sl d q) [
+         | none ↦ none
+         | some rec ↦ some (records ++ (rec ∷ []))
+       ])
+      (some records))
+
+-- Exact multi-record CSV scanner (`rem = n - i` steps).
+unfoldable pub parse_csv_loop : ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Bool → List (List (List ℕ)) → Option (List (List (List ℕ)))
+parse_csv_loop zero input d q _ record_start in_q _ records =
+  parse_csv_finish input d q record_start in_q records
+parse_csv_loop (suc rem) input d q i record_start in_q skip records =
+  cond skip
+    (parse_csv_loop rem input d q (i + 1) record_start in_q false records)
+    (let b = idx input i in
+     cond in_q
+       (cond (eqb b q)
+         (cond (ltb (i + 1) (length input))
+           (cond (eqb (idx input (i + 1)) q)
+             (parse_csv_loop rem input d q (i + 1) record_start true true records)
+             (parse_csv_loop rem input d q (i + 1) record_start false false records))
+           (parse_csv_loop rem input d q (i + 1) record_start false false records))
+         (parse_csv_loop rem input d q (i + 1) record_start true false records))
+       (cond (eqb b q)
+         (parse_csv_loop rem input d q (i + 1) record_start true false records)
+         (cond (eqb b 10)
+           (let le = cond (ltb record_start i) (cond (eqb (idx input (i - 1)) 13) (i - 1) i) i in
+            let sl = between input record_start le in
+            elim (parse_fields_spec sl d q) [
+              | none ↦ none
+              | some rec ↦
+                let recs2 = records ++ (rec ∷ []) in
+                cond (leb 65536 (length recs2))
+                  (parse_csv_finish input d q (i + 1) false recs2)
+                  (parse_csv_loop rem input d q (i + 1) (i + 1) false false recs2)
+            ])
+           (parse_csv_loop rem input d q (i + 1) record_start false false records))))
+
+abbrev pub apply_header_spec : Bool → List (List (List ℕ)) → List (List (List ℕ))
+apply_header_spec has_hdr recs =
+  cond has_hdr (drop 1 recs) recs
+
+abbrev pub parse_csv_spec : List ℕ → ℕ → ℕ → Bool → Option (List (List (List ℕ)))
+parse_csv_spec input d q has_hdr =
+  cond (eqb (length input) 0)
+    (some [])
+    (elim (parse_csv_loop (length input) input d q 0 0 false false []) [
+      | none ↦ none
+      | some recs ↦ some (apply_header_spec has_hdr recs)
+    ])
+
+abbrev pub count_columns_spec : List ℕ → ℕ → ℕ → Option ℕ
+count_columns_spec line d q =
+  elim (parse_record_spec line d q) [
+    | none ↦ none
+    | some fs ↦ some (length fs)
+  ]

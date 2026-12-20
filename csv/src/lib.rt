@@ -14,7 +14,8 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.csv.specs use ConfigValid, FieldGrowth };
+ghost { from Rattle.csv.types use CsvError };
+ghost { from Rattle.csv.specs use ConfigValid, validate_config_spec, needs_quoting_spec, escape_field_spec, encode_record_spec, parse_fields_spec, parse_record_spec, parse_csv_spec, count_columns_spec };
 
 /// CSV configuration: field delimiter byte, quote byte, and whether the
 /// first record is a header row.
@@ -51,11 +52,8 @@ pub fn default_config() -> CsvConfig
 /// and neither may be CR (`\r`), LF (`\n`), or NUL.
 #[total]
 pub fn validate_config(cfg: CsvConfig) -> bool
-    ensures { result ≡ true → (cfg.delimiter ≢ cfg.quote) }
-    ensures { result ≡ true → (cfg.delimiter ≢ 0) }
-    ensures { result ≡ true → (cfg.quote ≢ 0) }
+    ensures { result ≡ validate_config_spec cfg.delimiter cfg.quote }
     ensures { result ≡ true → ConfigValid cfg.delimiter cfg.quote }
-    ensures { cfg.delimiter ≡ cfg.quote → result ≡ false }
 {
     if cfg.delimiter == cfg.quote {
         return false;
@@ -73,7 +71,7 @@ pub fn validate_config(cfg: CsvConfig) -> bool
 /// the configured delimiter, the configured quote, CR, or LF.
 #[total]
 pub fn needs_quoting(field: &[u8], cfg: CsvConfig) -> bool
-    ensures { length field.now ≡ 0 → result ≡ false }
+    ensures { result ≡ needs_quoting_spec field.now cfg.delimiter cfg.quote }
 {
     for i in 0..field.len() {
         let b = field[i];
@@ -86,15 +84,13 @@ pub fn needs_quoting(field: &[u8], cfg: CsvConfig) -> bool
 
 /// Escape one CSV field per RFC 4180: double every embedded quote byte, and
 /// wrap in quotes iff [`needs_quoting`] says the field requires it.
-/// The escaped output is never shorter than the input.
 #[total]
 pub fn escape_field(field: &[u8], cfg: CsvConfig) -> Vec<u8>
-    ensures { length field.now ≤ length result }
-    ensures { length result ≤ 2 * length field.now + 2 }
+    ensures { result ≡ escape_field_spec field.now cfg.delimiter cfg.quote }
 {
     let needs = needs_quoting(field, cfg);
     let n = field.len();
-    let mut out: Vec<u8> = Vec::with_capacity(2 * n);
+    let mut out: Vec<u8> = Vec::with_capacity(n);
     if needs {
         out.push(cfg.quote);
     }
@@ -114,19 +110,13 @@ pub fn escape_field(field: &[u8], cfg: CsvConfig) -> Vec<u8>
 }
 
 /// Serialize one record (a list of fields) into RFC 4180 wire bytes with a
-/// trailing LF. The result is preallocated and never empty: at minimum it
-/// always ends with the record-terminating newline.
+/// trailing LF.
 #[total]
 pub fn encode_record(fields: &[Vec<u8>], cfg: CsvConfig) -> Vec<u8>
-    ensures { 1 ≤ length result }
+    ensures { result ≡ encode_record_spec fields.now cfg.delimiter cfg.quote }
 {
     let count = fields.len();
-    let mut total: usize = 0;
-    for i in 0..count {
-        total = total.saturating_add(fields[i].len());
-    }
-    let cap = count.saturating_add(total).saturating_add(2);
-    let mut out: Vec<u8> = Vec::with_capacity(cap);
+    let mut out: Vec<u8> = Vec::with_capacity(count);
     for i in 0..count {
         if i > 0 {
             out.push(cfg.delimiter);
@@ -138,17 +128,20 @@ pub fn encode_record(fields: &[Vec<u8>], cfg: CsvConfig) -> Vec<u8>
     out
 }
 
-/// Parse fields from `data[0..end]` using the configured delimiters.
+/// Parse fields from `data` using the configured delimiters.
 /// Shared by [`parse_record`] and the full [`parse_csv`] multi-record parser.
 #[total]
-fn parse_fields(data: &[u8], end: usize, cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvError>
-    ensures { elim result [ | Ok v ↦ 1 ≤ length v | Err _ ↦ ⊤ ] }
-    ensures { end ≡ 0 → elim result [ | Ok v ↦ length v ≡ 1 | Err _ ↦ ⊤ ] }
+fn parse_fields(data: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvError>
+    ensures {
+        elim (parse_fields_spec data.now cfg.delimiter cfg.quote) [
+            | None ↦ result ≡ Err CsvError.UnterminatedQuote
+            | Some fs ↦ result ≡ Ok fs
+        ]
+    }
 {
     let mut fields: Vec<Vec<u8>> = Vec::with_capacity(4);
     let mut field: Vec<u8> = Vec::with_capacity(16);
-    let n = data.len();
-    let lim = if end <= n { end } else { n };
+    let lim = data.len();
     if lim == 0 {
         fields.push(field);
         return Ok(fields);
@@ -196,8 +189,16 @@ fn parse_fields(data: &[u8], end: usize, cfg: CsvConfig) -> Result<Vec<Vec<u8>>,
 /// `""`-escaped quotes and stripping a trailing CRLF or LF.
 #[total]
 pub fn parse_record(line: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvError>
-    ensures { length line.now ≡ 0 → elim result [ | Ok v ↦ length v ≡ 1 | Err _ ↦ ⊤ ] }
-    ensures { elim result [ | Ok v ↦ 1 ≤ length v | Err _ ↦ ⊤ ] }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
+    }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ true →
+            elim (parse_record_spec line.now cfg.delimiter cfg.quote) [
+                | None ↦ result ≡ Err CsvError.UnterminatedQuote
+                | Some fs ↦ result ≡ Ok fs
+            ]
+    }
 {
     if !validate_config(cfg) {
         return Err(CsvError::InvalidConfig);
@@ -210,7 +211,7 @@ pub fn parse_record(line: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvErro
             end = end - 1;
         }
     }
-    parse_fields(line, end, cfg)
+    parse_fields(&line[..end], cfg)
 }
 
 /// Full single-pass multi-record CSV parser: splits on LF, keeps embedded
@@ -218,7 +219,16 @@ pub fn parse_record(line: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvErro
 /// rejects unterminated quotes. A `has_header` config drops the first record.
 #[total]
 pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvError>
-    ensures { length input.now ≡ 0 → elim result [ | Ok v ↦ length v ≡ 0 | Err _ ↦ ⊤ ] }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
+    }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ true →
+            elim (parse_csv_spec input.now cfg.delimiter cfg.quote cfg.has_header) [
+                | None ↦ result ≡ Err CsvError.UnterminatedQuote
+                | Some recs ↦ result ≡ Ok recs
+            ]
+    }
 {
     if !validate_config(cfg) {
         return Err(CsvError::InvalidConfig);
@@ -252,11 +262,7 @@ pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvE
             if line_end > record_start && input[line_end - 1] == b'\r' {
                 line_end = line_end - 1;
             }
-            let slice = match input.get(record_start..line_end) {
-                Some(s) => s,
-                None => &[] as &[u8],
-            };
-            let rec = parse_fields(slice, slice.len(), cfg)?;
+            let rec = parse_fields(&input[record_start..line_end], cfg)?;
             records.push(rec);
             record_start = i + 1;
             if records.len() >= 65536 {
@@ -268,22 +274,11 @@ pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvE
         return Err(CsvError::UnterminatedQuote);
     }
     if record_start < n {
-        let slice = match input.get(record_start..n) {
-            Some(s) => s,
-            None => &[] as &[u8],
-        };
-        let rec = parse_fields(slice, slice.len(), cfg)?;
+        let rec = parse_fields(&input[record_start..n], cfg)?;
         records.push(rec);
     }
     if cfg.has_header && !records.is_empty() {
-        let count = records.len();
-        let mut kept: Vec<Vec<Vec<u8>>> = Vec::with_capacity(count);
-        for i in 1..count {
-            if let Some(rec) = records.get(i) {
-                kept.push(rec.clone());
-            }
-        }
-        records = kept;
+        let _ = records.remove(0);
     }
     Ok(records)
 }
@@ -291,7 +286,16 @@ pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvE
 /// Count the number of columns (fields) on a single CSV line.
 #[total]
 pub fn count_columns(line: &[u8], cfg: CsvConfig) -> Result<usize, CsvError>
-    ensures { elim result [ | Ok n ↦ 1 ≤ n | Err _ ↦ ⊤ ] }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
+    }
+    ensures {
+        validate_config_spec cfg.delimiter cfg.quote ≡ true →
+            elim (count_columns_spec line.now cfg.delimiter cfg.quote) [
+                | None ↦ result ≡ Err CsvError.UnterminatedQuote
+                | Some n ↦ result ≡ Ok n
+            ]
+    }
 {
     let fields = parse_record(line, cfg)?;
     Ok(fields.len())

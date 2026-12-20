@@ -1,13 +1,53 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌+◌, ◌*◌, ◌≤◌
-from native.List use length
-
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌≡◌, ◌+◌, ◌-◌, ◌≤◌, ◌++◌, false, true
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Rattle.csv.crate.given use escape_field-given
+from Rattle.csv.crate.given use
+    needs_quoting-given,
+    escape_field-given,
+    encode_record-given,
+    parse_fields-given,
+    parse_csv-given
+from Rattle.csv.specs use
+    needs_quoting_spec, escape_inner_spec, encode_fields_spec,
+    parse_fields_loop, parse_fields_spec, parse_csv_loop
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+
+abbrev pub needs_quoting : needs_quoting-given {𝓁, _}
+needs_quoting = record {
+  loop-i = λ now.
+    needs_quoting_spec (drop now.i now.args.field.now) now.args.cfg.delimiter now.args.cfg.quote
+      ≡ needs_quoting_spec now.args.field.now now.args.cfg.delimiter now.args.cfg.quote;
+}
 
 abbrev pub escape_field : escape_field-given {𝓁, _}
 escape_field = record {
-  loop-i = λ now. (now.i ≤ length now.out) × (length now.out ≤ 2 * now.i + 1);
+  loop-i = λ now.
+    now.out ++ escape_inner_spec (drop now.i now.args.field.now) now.args.cfg.quote
+      ≡ cond now.needs (now.args.cfg.quote ∷ []) [] ++ escape_inner_spec now.args.field.now now.args.cfg.quote;
+}
+
+abbrev pub encode_record : encode_record-given {𝓁, _}
+encode_record = record {
+  loop-i = λ now.
+    now.out ++ encode_fields_spec (drop now.i now.args.fields.now) now.args.cfg.delimiter now.args.cfg.quote (eqb now.i 0)
+      ≡ encode_fields_spec now.args.fields.now now.args.cfg.delimiter now.args.cfg.quote true;
+}
+
+abbrev pub parse_fields : parse_fields-given {𝓁, _}
+parse_fields = record {
+  loop-i = λ now.
+    parse_fields_loop (drop now.i now.args.data.now) now.args.cfg.delimiter now.args.cfg.quote now.in_quotes now.skip_next now.fields now.field
+      ≡ parse_fields_spec now.args.data.now now.args.cfg.delimiter now.args.cfg.quote;
+}
+
+abbrev pub parse_csv : parse_csv-given {𝓁, _}
+parse_csv = record {
+  loop-i = λ now.
+    (now.record_start ≤ now.i)
+    × (parse_csv_loop (now.n - now.i) now.args.input.now now.args.cfg.delimiter now.args.cfg.quote now.i now.record_start now.in_quotes now.skip_next now.records
+        ≡ parse_csv_loop now.n now.args.input.now now.args.cfg.delimiter now.args.cfg.quote 0 0 false false []);
 }
