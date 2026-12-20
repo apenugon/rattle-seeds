@@ -1,0 +1,82 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical Protobuf / WebAssembly / SQLite varint specification:
+--   * Exact ZigZag bijection on 64-bit signed/unsigned integers
+--   * Exact minimal unsigned LEB128 byte length (1..=10)
+--   * Exact minimal unsigned LEB128 encoder & strict decoder (rejects empty,
+--     truncated, >10-byte, and 10th-byte payload > 1 overflow)
+--   * Exact signed ZigZag + LEB128 codec
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Exact Protobuf ZigZag encode on signed integers:
+--   n >= 0  ->  2 * n
+--   n <  0  ->  2 * (-n - 1) + 1  (note: negsuc k represents -(k + 1), so 2 * k + 1!)
+abbrev pub zigzag_encode_spec : ℤ → ℕ
+zigzag_encode_spec (pos k) = k * 2
+zigzag_encode_spec (negsuc k) = k * 2 + 1
+
+-- Exact Protobuf ZigZag decode on unsigned integers:
+--   u even  ->  pos (u / 2)
+--   u odd   ->  negsuc (u / 2)   (which equals -(u / 2) - 1)
+abbrev pub zigzag_decode_spec : ℕ → ℤ
+zigzag_decode_spec u = cond (eqb (u % 2) 0) (pos (u / 2)) (negsuc (u / 2))
+
+-- Minimal unsigned LEB128 byte length (fuel-bounded; 10 covers all u64 < 2^64 < 128^10).
+unfoldable pub leb128_len_fuel : ℕ → ℕ → ℕ
+leb128_len_fuel zero _ = 0
+leb128_len_fuel (suc fuel) v =
+  cond (ltb v 128) 1 (1 + leb128_len_fuel fuel (v / 128))
+
+abbrev pub encoded_len_spec : ℕ → ℕ
+encoded_len_spec v = leb128_len_fuel 10 v
+
+-- Minimal unsigned LEB128 encoder (7 bits/byte, 0x80 continuation bit on non-final bytes).
+unfoldable pub leb128_encode_fuel : ℕ → ℕ → List ℕ
+leb128_encode_fuel zero _ = []
+leb128_encode_fuel (suc fuel) v =
+  cond (ltb v 128)
+    (v ∷ [])
+    ((v % 128 + 128) ∷ leb128_encode_fuel fuel (v / 128))
+
+abbrev pub leb128_encode_spec : ℕ → List ℕ
+leb128_encode_spec v = leb128_encode_fuel 10 v
+
+-- Strict unsigned LEB128 decoder returning `some (value, bytes_consumed)`.
+-- Rejects empty input, truncated continuation bytes, >10 bytes, and 10th byte > 1.
+unfoldable pub leb128_decode_go : ℕ → ℕ → ℕ → ℕ → List ℕ → Option (ℕ × ℕ)
+leb128_decode_go _ _ _ zero _ = none
+leb128_decode_go _ _ _ (suc _) [] = none
+leb128_decode_go acc shift consumed (suc fuel) (b ∷ rest) =
+  let chunk = b % 128 in
+  cond (ltb shift 63)
+    (let v = acc + chunk * 2 ^ shift in
+     cond (ltb b 128)
+       (some (v, consumed + 1))
+       (leb128_decode_go v (shift + 7) (consumed + 1) fuel rest))
+    (cond (ltb chunk 2)
+      (let v = acc + chunk * 2 ^ shift in
+       cond (ltb b 128)
+         (some (v, consumed + 1))
+         none)
+      none)
+
+abbrev pub leb128_decode_spec : List ℕ → Option (ℕ × ℕ)
+leb128_decode_spec bs = leb128_decode_go 0 0 0 10 bs
+
+-- Signed Protobuf ZigZag + LEB128 codec.
+abbrev pub encode_i64_spec : ℤ → List ℕ
+encode_i64_spec n = leb128_encode_spec (zigzag_encode_spec n)
+
+abbrev pub decode_i64_spec : List ℕ → Option (ℤ × ℕ)
+decode_i64_spec bs =
+  elim (leb128_decode_spec bs) [
+    | none ↦ none
+    | some p ↦ some (zigzag_decode_spec p.0, p.1)
+  ]

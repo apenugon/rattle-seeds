@@ -1,0 +1,180 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.varint.crate.needs {𝓁} use
+    encoded_len_u64-returns-then-x-lt128-goal,
+    encoded_len_u64-loop-fuel-preserved-goal,
+    encoded_len_u64-returns-goal,
+    encode_u64-returns-then-x-lt128-goal,
+    encode_u64-loop-fuel-preserved-goal,
+    encode_u64-returns-goal,
+    decode_u64-overflow_add-v-goal,
+    decode_u64-returns-then-is_empty-goal,
+    decode_u64-returns-then-b-lt128-goal,
+    decode_u64-loop-fuel-preserved-goal,
+    decode_u64-returns-then-chunk-ge2-goal,
+    decode_u64-returns-then-b-lt128-2-goal,
+    decode_u64-returns-else-shift-lt63-goal,
+    decode_u64-returns-goal
+from Rattle.varint.specs use
+    leb128_len_fuel, leb128_encode_fuel, leb128_decode_go
+from native.Bool use ltb
+from native.List use drop, get_elem?
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+
+head_cons : (xs : List ℕ) → (v : ℕ) → get_elem? xs 0 ≡ some v → xs ≡ v ∷ drop 1 xs
+head_cons [] _ h = absurd (grind (default_tactic, h))
+head_cons (_ ∷ _) _ h = grind (default_tactic, h)
+
+pow128_step : (k : ℕ) → 0 < k → 128 ^ k ≡ 128 * 128 ^ (k - 1)
+pow128_step zero h = absurd (omega h)
+pow128_step (suc _) _ = grind default_tactic
+
+pow2_add7 : (s : ℕ) → 2 ^ (s + 7) ≡ 2 ^ s * 128
+pow2_add7 s = grind default_tactic
+
+pow2_mono : (a b : ℕ) → a ≤ b → 2 ^ a ≤ 2 ^ b
+pow2_mono a zero h = grind (default_tactic, h)
+pow2_mono a (suc b) h =
+  let ih = pow2_mono a b in
+  grind (default_tactic, h, ih)
+
+mul_le_mono_l : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_mono_l _ _ zero _ = omega
+mul_le_mono_l a b (suc m) h = grind (default_tactic, h, mul_le_mono_l a b m h)
+
+shift_step_lt64 : (acc chunk s : ℕ) → s ≤ 56 → acc < 2 ^ s → chunk < 128
+  → (chunk * 2 ^ s < 2 ^ 64) × (acc + chunk * 2 ^ s < 2 ^ (s + 7)) × (acc + chunk * 2 ^ s < 2 ^ 64)
+shift_step_lt64 acc chunk s hs hacc hch =
+  let h1 = pow2_add7 s in
+  let h2 = pow2_mono (s + 7) 63 (omega hs) in
+  let h3 = mul_le_mono_l chunk 127 (2 ^ s) (omega hch) in
+  grind (default_tactic, hs, hacc, hch, h1, h2, h3)
+
+len_step : (fuel v : ℕ) → 0 < fuel
+  → leb128_len_fuel fuel v ≡ cond (ltb v 128) 1 (1 + leb128_len_fuel (fuel - 1) (v / 128))
+unfolding leb128_len_fuel
+len_step zero _ h = absurd (omega h)
+len_step (suc _) _ _ = grind default_tactic
+
+enc_step : (fuel v : ℕ) → 0 < fuel
+  → leb128_encode_fuel fuel v
+    ≡ cond (ltb v 128) (v ∷ []) ((v % 128 + 128) ∷ leb128_encode_fuel (fuel - 1) (v / 128))
+unfolding leb128_encode_fuel
+enc_step zero _ h = absurd (omega h)
+enc_step (suc _) _ _ = grind default_tactic
+
+dec_step_nil : (acc shift consumed fuel : ℕ) → 0 < fuel
+  → leb128_decode_go acc shift consumed fuel [] ≡ none
+unfolding leb128_decode_go
+dec_step_nil _ _ _ zero h = absurd (omega h)
+dec_step_nil _ _ _ (suc _) _ = refl
+
+dec_step_cons : (acc shift consumed fuel b : ℕ) → (rest : List ℕ) → 0 < fuel
+  → leb128_decode_go acc shift consumed fuel (b ∷ rest)
+    ≡ let chunk = b % 128 in
+      cond (ltb shift 63)
+        (let v = acc + chunk * 2 ^ shift in
+         cond (ltb b 128) (some (v, consumed + 1)) (leb128_decode_go v (shift + 7) (consumed + 1) (fuel - 1) rest))
+        (cond (ltb chunk 2)
+          (let v = acc + chunk * 2 ^ shift in
+           cond (ltb b 128) (some (v, consumed + 1)) none)
+          none)
+unfolding leb128_decode_go
+dec_step_cons _ _ _ zero _ _ h = absurd (omega h)
+dec_step_cons _ _ _ (suc _) _ _ _ = grind default_tactic
+
+pub encoded_len_u64-returns-then-x-lt128 : encoded_len_u64-returns-then-x-lt128-goal
+encoded_len_u64-returns-then-x-lt128 known =
+  let hs = len_step known.loop-fuel.fuel known.loop-fuel.x (omega) in
+  grind (default_tactic, hs)
+
+pub encoded_len_u64-loop-fuel-preserved : encoded_len_u64-loop-fuel-preserved-goal
+encoded_len_u64-loop-fuel-preserved known =
+  let hs = len_step known.loop-fuel.fuel known.loop-fuel.x (omega) in
+  let hp = pow128_step known.loop-fuel.fuel (omega) in
+  grind (default_tactic, hs, hp)
+
+pub encoded_len_u64-returns : encoded_len_u64-returns-goal
+unfolding leb128_len_fuel
+encoded_len_u64-returns known = grind default_tactic
+
+pub encode_u64-returns-then-x-lt128 : encode_u64-returns-then-x-lt128-goal
+encode_u64-returns-then-x-lt128 known =
+  let hs = enc_step known.loop-fuel.fuel known.loop-fuel.x (omega) in
+  grind (default_tactic, hs)
+
+pub encode_u64-loop-fuel-preserved : encode_u64-loop-fuel-preserved-goal
+encode_u64-loop-fuel-preserved known =
+  let hs = enc_step known.loop-fuel.fuel known.loop-fuel.x (omega) in
+  let hp = pow128_step known.loop-fuel.fuel (omega) in
+  let ha = list_append_assoc known.loop-fuel.out (((known.loop-fuel.x % 128) + 128) ∷ []) (leb128_encode_fuel (known.loop-fuel.fuel - 1) (known.loop-fuel.x / 128)) in
+  grind (default_tactic, hs, hp, ha)
+
+pub encode_u64-returns : encode_u64-returns-goal
+unfolding leb128_encode_fuel
+encode_u64-returns known =
+  let hn = list_append_nil known.loop-fuel.out in
+  grind (default_tactic, hn)
+
+pub decode_u64-overflow_add-v : decode_u64-overflow_add-v-goal
+decode_u64-overflow_add-v known =
+  let hsb = shift_step_lt64 known.loop-fuel.acc known.chunk.result known.loop-fuel.shift (omega) (omega) (omega) in
+  grind (default_tactic, hsb)
+
+pub decode_u64-returns-then-is_empty : decode_u64-returns-then-is_empty-goal
+decode_u64-returns-then-is_empty known =
+  let hs = dec_step_nil known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel (omega) in
+  grind (default_tactic, hs)
+
+pub decode_u64-returns-then-b-lt128 : decode_u64-returns-then-b-lt128-goal
+decode_u64-returns-then-b-lt128 known =
+  let hc = head_cons known.loop-fuel.rest.now known.element-rest.value known.element-rest.is in
+  let hs = dec_step_cons known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel known.element-rest.value (drop 1 known.loop-fuel.rest.now) (omega) in
+  let hsb = shift_step_lt64 known.loop-fuel.acc known.chunk.result known.loop-fuel.shift (omega) (omega) (omega) in
+  grind (default_tactic, hc, hs, hsb)
+
+pub decode_u64-loop-fuel-preserved : decode_u64-loop-fuel-preserved-goal
+decode_u64-loop-fuel-preserved known =
+  let hc = head_cons known.loop-fuel.rest.now known.element-rest.value known.element-rest.is in
+  let hs = dec_step_cons known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel known.element-rest.value (drop 1 known.loop-fuel.rest.now) (omega) in
+  let hsb = shift_step_lt64 known.loop-fuel.acc known.chunk.result known.loop-fuel.shift (omega) (omega) (omega) in
+  grind (default_tactic, hc, hs, hsb)
+
+pub decode_u64-returns-then-chunk-ge2 : decode_u64-returns-then-chunk-ge2-goal
+decode_u64-returns-then-chunk-ge2 known =
+  let hc = head_cons known.loop-fuel.rest.now known.element-rest.value known.element-rest.is in
+  let hs = dec_step_cons known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel known.element-rest.value (drop 1 known.loop-fuel.rest.now) (omega) in
+  grind (default_tactic, hc, hs)
+
+pub decode_u64-returns-then-b-lt128-2 : decode_u64-returns-then-b-lt128-2-goal
+decode_u64-returns-then-b-lt128-2 known =
+  let hc = head_cons known.loop-fuel.rest.now known.element-rest.value known.element-rest.is in
+  let hs = dec_step_cons known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel known.element-rest.value (drop 1 known.loop-fuel.rest.now) (omega) in
+  grind (default_tactic, hc, hs)
+
+pub decode_u64-returns-else-shift-lt63 : decode_u64-returns-else-shift-lt63-goal
+decode_u64-returns-else-shift-lt63 known =
+  let hc = head_cons known.loop-fuel.rest.now known.element-rest.value known.element-rest.is in
+  let hs = dec_step_cons known.loop-fuel.acc known.loop-fuel.shift known.loop-fuel.consumed known.loop-fuel.fuel known.element-rest.value (drop 1 known.loop-fuel.rest.now) (omega) in
+  grind (default_tactic, hc, hs)
+
+pub decode_u64-returns : decode_u64-returns-goal
+unfolding leb128_decode_go
+decode_u64-returns known = grind default_tactic

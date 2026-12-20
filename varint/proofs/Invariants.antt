@@ -1,0 +1,43 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.varint.crate.given {𝓁} use
+    encoded_len_u64-given, encode_u64-given, decode_u64-given
+from Rattle.varint.specs use
+    leb128_len_fuel, encoded_len_spec,
+    leb128_encode_fuel, leb128_encode_spec,
+    leb128_decode_go, leb128_decode_spec
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub encoded_len_u64 : encoded_len_u64-given
+encoded_len_u64 = record {
+  loop-fuel = λ now.
+      (now.n + now.fuel ≡ 10)
+      × (now.x < 128 ^ now.fuel)
+      × (now.n + leb128_len_fuel now.fuel now.x ≡ encoded_len_spec now.args.v);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub encode_u64 : encode_u64-given
+encode_u64 = record {
+  loop-fuel = λ now.
+      (now.fuel ≤ 10)
+      × (now.x < 128 ^ now.fuel)
+      × (now.out ++ leb128_encode_fuel now.fuel now.x ≡ leb128_encode_spec now.args.v);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub decode_u64 : decode_u64-given
+decode_u64 = record {
+  loop-fuel = λ now.
+      (now.consumed + now.fuel ≡ 10)
+      × (now.shift ≡ now.consumed * 7)
+      × (now.acc < 2 ^ now.shift)
+      × (leb128_decode_go now.acc now.shift now.consumed now.fuel now.rest.now
+         ≡ leb128_decode_spec now.args.bs.now);
+  loop-fuel-measure = λ now. now.fuel;
+}
