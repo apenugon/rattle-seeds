@@ -1,0 +1,126 @@
+#![targets("x86_64-linux")]
+
+use pci_config::{decode_bar32, decode_bar64, ecam_offset, parse_header, walk_capabilities};
+use std::time::Instant;
+
+const ITERS: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a valid 256-byte PCI config space with a capability list.
+#[unconfined]
+fn make_pci_cfg() -> Vec<u8> {
+    let mut cfg = vec![0u8; 256];
+    cfg[0] = 0x86;
+    cfg[1] = 0x80; // vendor 0x8086
+    cfg[2] = 0x34;
+    cfg[3] = 0x12; // device 0x1234
+    cfg[6] = 0x10; // Capabilities List bit in status
+    cfg[52] = 0x40; // first cap at 0x40
+    cfg[0x40] = 0x05;
+    cfg[0x41] = 0x60; // MSI -> next 0x60
+    cfg[0x60] = 0x10;
+    cfg[0x61] = 0x00; // PCIe -> end
+    cfg
+}
+
+#[unconfined]
+fn bench_ecam_offset() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if let Some(off) = ecam_offset((i % 256) as u8, ((i >> 8) % 32) as u8, (i % 8) as u8, 0x10) {
+            acc = acc.wrapping_add(off as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ecam_offset", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_header() {
+    let cfg = make_pci_cfg();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(h) = parse_header(&cfg) {
+            acc = acc.wrapping_add(h.vendor_id as u64).wrapping_add(h.device_id as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_header", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_bar32() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let bar = decode_bar32(0xFE00_0000 | (i as u32), 0xFFE0_0000);
+        acc = acc.wrapping_add(bar.base_addr).wrapping_add(bar.size);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_bar32", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_bar64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let bar = decode_bar64(0xFE00_0004 | (i as u32), 1, 0xFFE0_0000, 0xFFFF_FFFF);
+        acc = acc.wrapping_add(bar.base_addr).wrapping_add(bar.size);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_bar64", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_walk_capabilities() {
+    let cfg = make_pci_cfg();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(caps) = walk_capabilities(&cfg) {
+            for c in caps {
+                acc = acc.wrapping_add(c.id as u64).wrapping_add(c.offset as u64);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("walk_capabilities", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_ecam_offset();
+    bench_parse_header();
+    bench_decode_bar32();
+    bench_decode_bar64();
+    bench_walk_capabilities();
+}

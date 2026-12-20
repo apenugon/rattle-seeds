@@ -1,0 +1,119 @@
+#![targets("x86_64-linux")]
+
+use bitfield::{
+    field_mask, flags_contains, flags_count, flags_insert, flags_remove, get_bit, get_bits,
+    mask_bits, set_bit, set_bits, sign_extend, toggle_bit,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 10000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_get_bits() {
+    let reg = 0xDEAD_BEEF_CAFE_BABEu64;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let r = reg.wrapping_add(i);
+        acc = acc
+            .wrapping_add(get_bits(r, 8, 12))
+            .wrapping_add(get_bits(r, 0, 8))
+            .wrapping_add(get_bits(r, 20, 12));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("get_bits", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_set_bits() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let r = set_bits(i as u64, 8, 12, (i as u64).wrapping_mul(3) & 0xfff);
+        acc = acc.wrapping_add(set_bits(r, 0, 8, i as u64 & 0xff));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("set_bits", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_bit_ops() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let r = i as u64;
+        acc = acc
+            .wrapping_add(get_bit(r, (i % 64) as u32) as u64)
+            .wrapping_add(set_bit(r, (i % 64) as u32, true))
+            .wrapping_add(toggle_bit(r, (i % 64) as u32));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("bit_ops", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_mask_ops() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let w = (i % 64) as u32;
+        acc = acc
+            .wrapping_add(mask_bits(w))
+            .wrapping_add(field_mask(w % 56, w.min(8)))
+            .wrapping_add(sign_extend(i as u64, (i % 64 + 1) as u32) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("mask_ops", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_flags_ops() {
+    let flags = 0b1101_0110u64;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let m = (i as u64) & 0xff;
+        acc = acc
+            .wrapping_add(flags_contains(flags, m & 0b1010) as u64)
+            .wrapping_add(flags_insert(flags, m) & !flags_remove(flags_insert(flags, m), m));
+        acc = acc.wrapping_add(flags_count(flags ^ m) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("flags_ops", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_get_bits();
+    bench_set_bits();
+    bench_bit_ops();
+    bench_mask_ops();
+    bench_flags_ops();
+}

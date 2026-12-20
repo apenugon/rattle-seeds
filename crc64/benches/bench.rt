@@ -1,0 +1,140 @@
+#![targets("x86_64-linux")]
+
+use crc64::{crc64_nvme, crc64_nvme_bytes_be, crc64_nvme_update, crc64_xz, Crc64Nvme};
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 1000000;
+const ITERS_1KB: u64 = 30000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_crc64_nvme_16b() {
+    let mut data = [0u8; 16];
+    for i in 0usize..16usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(crc64_nvme(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_nvme_16b", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_crc64_nvme_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(crc64_nvme(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_nvme_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_crc64_xz_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(crc64_xz(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_xz_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_crc64_nvme_incremental() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_1KB {
+        let mut h = Crc64Nvme::new();
+        h.update(b"123456789");
+        h.update(b"abcdefgh");
+        acc = acc.wrapping_add(h.finalize());
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_nvme_incremental", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_crc64_nvme_update() {
+    let tail = [b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h'];
+    let running = crc64_nvme(b"123456789");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        let len = 1 + (i as usize & 7);
+        acc = acc.wrapping_add(crc64_nvme_update(running, tail.as_slice().split_at(len).0));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_nvme_update", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_crc64_nvme_bytes_be() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        let be = crc64_nvme_bytes_be(data.as_slice());
+        acc = acc.wrapping_add(be[0] as u64).wrapping_add(be[7] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("crc64_nvme_bytes_be", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_crc64_nvme_16b();
+    bench_crc64_nvme_1kb();
+    bench_crc64_xz_1kb();
+    bench_crc64_nvme_incremental();
+    bench_crc64_nvme_update();
+    bench_crc64_nvme_bytes_be();
+}

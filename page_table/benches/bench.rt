@@ -1,0 +1,143 @@
+#![targets("x86_64-linux")]
+
+use page_table::{
+    compose_va, is_canonical_va, p1_index, p2_index, p3_index, p4_index, page_offset, translate_2m,
+    translate_4k, Pte, FLAG_NO_EXECUTE, FLAG_PRESENT, FLAG_WRITABLE,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_decompose_va() {
+    let base: u64 = 0xFFFF_8880_1234_5000;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let va = base.wrapping_add(i & 0xFFF);
+        acc = acc
+            .wrapping_add(p4_index(va) as u64)
+            .wrapping_add(p3_index(va) as u64)
+            .wrapping_add(p2_index(va) as u64)
+            .wrapping_add(p1_index(va) as u64)
+            .wrapping_add(page_offset(va) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decompose_va_4level", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_is_canonical() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if is_canonical_va(i) {
+            acc = acc.wrapping_add(1);
+        }
+        if is_canonical_va(0xFFFF_8000_0000_0000u64.wrapping_add(i)) {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_canonical_va", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_compose_va() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let va = compose_va(
+            (i % 512) as usize,
+            ((i >> 3) % 512) as usize,
+            ((i >> 6) % 512) as usize,
+            ((i >> 9) % 512) as usize,
+            (i % 4096) as usize,
+        );
+        acc = acc.wrapping_add(va);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("compose_va", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_pte_new_4k_wx() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let phys = ((i as u64) * 4096) % (1u64 << 40);
+        if let Ok(pte) = Pte::new_4k_wx(phys, FLAG_PRESENT | FLAG_WRITABLE | FLAG_NO_EXECUTE) {
+            acc = acc.wrapping_add(pte.raw);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("pte_new_4k_wx", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_translate_4k() {
+    let pte = Pte::new_4k(0x2000_0000, FLAG_PRESENT | FLAG_WRITABLE).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if let Some(pa) = translate_4k(pte, i) {
+            acc = acc.wrapping_add(pa);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("translate_4k", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_translate_2m() {
+    let pde = Pte::new_2m(0x4000_0000, FLAG_PRESENT | FLAG_WRITABLE | FLAG_NO_EXECUTE).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if let Some(pa) = translate_2m(pde, i) {
+            acc = acc.wrapping_add(pa);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("translate_2m", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_decompose_va();
+    bench_is_canonical();
+    bench_compose_va();
+    bench_pte_new_4k_wx();
+    bench_translate_4k();
+    bench_translate_2m();
+}

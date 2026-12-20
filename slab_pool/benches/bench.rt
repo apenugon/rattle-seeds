@@ -1,0 +1,125 @@
+#![targets("x86_64-linux")]
+
+use slab_pool::{Handle, SlabPool};
+use std::time::Instant;
+
+const ITERS_POOL: u64 = 1000;
+const SLOTS: usize = 1024;
+const HALF: usize = SLOTS / 2;
+const ITERS_OPS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new(cap: usize) {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_POOL {
+        let p = SlabPool::new(cap);
+        acc = acc.wrapping_add(p.capacity() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("new_1024", ns, ITERS_POOL);
+}
+
+#[unconfined]
+fn bench_alloc_fill() {
+    let mut pool = SlabPool::new(SLOTS);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        if let Some(h) = pool.alloc() {
+            acc = acc.wrapping_add(h.index as u64).wrapping_add(h.generation as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("alloc_fill", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_free() {
+    let mut pool = SlabPool::new(HALF);
+    let mut handles: [Handle; 512] = [Handle { index: 0, generation: 0 }; 512];
+    let mut n: usize = 0;
+    while n < 512 {
+        if let Some(h) = pool.alloc() {
+            handles[n] = h;
+            n += 1;
+        }
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_OPS {
+        if pool.free(handles[i as usize % 512]) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("free", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_is_live() {
+    let mut pool = SlabPool::new(HALF);
+    let h: Handle = pool.alloc().unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        if pool.is_live(h) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_live", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_alloc_free_churn() {
+    let mut pool = SlabPool::new(HALF);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        if let Some(h) = pool.alloc() {
+            acc = acc.wrapping_add(h.index as u64);
+            if pool.free(h) {
+                acc = acc.wrapping_add(1);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("alloc_free_churn", ns, ITERS_OPS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new(1024);
+    bench_alloc_fill();
+    bench_free();
+    bench_is_live();
+    bench_alloc_free_churn();
+}

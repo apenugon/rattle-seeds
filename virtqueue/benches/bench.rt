@@ -1,0 +1,156 @@
+#![targets("x86_64-linux")]
+
+use virtqueue::{SplitVirtqueue, VRING_DESC_F_WRITE};
+use std::time::Instant;
+
+const QSIZE: u16 = 256;
+const ITERS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(vq) = SplitVirtqueue::new(QSIZE) {
+            acc = acc.wrapping_add(vq.queue_size() as u64).wrapping_add(vq.free_count() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("new_qsize256", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_alloc_free_desc() {
+    let mut vq = SplitVirtqueue::new(QSIZE).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Some(idx) = vq.alloc_desc() {
+            acc = acc.wrapping_add(idx as u64);
+            if vq.free_desc(idx).is_ok() {
+                acc = acc.wrapping_add(1);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("alloc_free_desc", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_add_chain() {
+    let mut vq = SplitVirtqueue::new(QSIZE).unwrap();
+    let bufs = [
+        (0x1000u64, 512u32, false),
+        (0x2000u64, 4096u32, true),
+        (0x3000u64, 16u32, true),
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(head) = vq.add_chain(&bufs) {
+            acc = acc.wrapping_add(head as u64);
+            // Free immediately to reset
+            let _ = vq.free_chain(head);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("add_chain_3desc", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_walk_chain() {
+    let mut vq = SplitVirtqueue::new(QSIZE).unwrap();
+    let bufs = [
+        (0x1000u64, 512u32, false),
+        (0x2000u64, 4096u32, true),
+        (0x3000u64, 16u32, true),
+    ];
+    let head = vq.add_chain(&bufs).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(chain) = vq.walk_chain(head) {
+            for d in chain {
+                acc = acc.wrapping_add(d.addr).wrapping_add(d.len as u64);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("walk_chain_3desc", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_push_pop_used() {
+    let mut vq = SplitVirtqueue::new(QSIZE).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        vq.push_used((i as u16) % QSIZE, 4096).unwrap();
+        if let Some((id, len)) = vq.pop_used() {
+            acc = acc.wrapping_add(id as u64).wrapping_add(len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("push_pop_used", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_free_chain() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        let mut vq = SplitVirtqueue::new(QSIZE).unwrap();
+        let bufs = [
+            (0x1000u64, 512u32, false),
+            (0x2000u64, 4096u32, true),
+            (0x3000u64, 16u32, true),
+        ];
+        if let Ok(head) = vq.add_chain(&bufs) {
+            if let Ok(n) = vq.free_chain(head) {
+                acc = acc.wrapping_add(n as u64);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("free_chain_3desc", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new();
+    bench_alloc_free_desc();
+    bench_add_chain();
+    bench_walk_chain();
+    bench_push_pop_used();
+    bench_free_chain();
+}

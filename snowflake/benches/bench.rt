@@ -1,0 +1,132 @@
+#![targets("x86_64-linux")]
+
+use snowflake::{
+    compose, compose_with_epoch, datacenter_id, is_valid_snowflake, next_monotonic, sequence,
+    timestamp_delta, timestamp_ms, worker_id, DISCORD_EPOCH_MS,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 5000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_compose() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match compose(i % (1u64 << 30), (i % 32) as u8, ((i >> 3) % 32) as u8, (i % 4096) as u16) {
+            Some(id) => acc = acc.wrapping_add(id),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("compose", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_compose_with_epoch() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match compose_with_epoch(
+            DISCORD_EPOCH_MS + i,
+            DISCORD_EPOCH_MS,
+            (i % 32) as u8,
+            ((i >> 5) % 32) as u8,
+            (i % 4096) as u16,
+        ) {
+            Some(id) => acc = acc.wrapping_add(id),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("compose_with_epoch", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_next_monotonic() {
+    let id0 = compose(1000, 3, 7, 0).unwrap();
+    let mut last = id0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let now = 1000 + (i / 4096);
+        match next_monotonic(last, now, 3, 7) {
+            Some(id) => {
+                last = id;
+                acc = acc.wrapping_add(id);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("next_monotonic", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decompose_fields() {
+    let id = 175928847299117063u64; // real Discord snowflake
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let x = id.wrapping_add(i);
+        acc = acc
+            .wrapping_add(timestamp_delta(x))
+            .wrapping_add(datacenter_id(x) as u64)
+            .wrapping_add(worker_id(x) as u64)
+            .wrapping_add(sequence(x) as u64)
+            .wrapping_add(is_valid_snowflake(x) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("decompose_fields", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_timestamp_ms() {
+    let id = 175928847299117063u64;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match timestamp_ms(id.wrapping_add(i), DISCORD_EPOCH_MS) {
+            Some(ms) => acc = acc.wrapping_add(ms),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("timestamp_ms", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_compose();
+    bench_compose_with_epoch();
+    bench_next_monotonic();
+    bench_decompose_fields();
+    bench_timestamp_ms();
+}

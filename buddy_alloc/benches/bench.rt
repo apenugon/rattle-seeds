@@ -1,0 +1,114 @@
+#![targets("x86_64-linux")]
+
+use buddy_alloc::{buddy_index, BuddyAllocator, Error};
+use std::time::Instant;
+
+const MAX_ORDER: usize = 10;
+const ITERS_NEW: u64 = 1000;
+const ITERS_OPS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_NEW {
+        if let Ok(ba) = BuddyAllocator::new(MAX_ORDER) {
+            acc = acc.wrapping_add(ba.total_pages() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("new_order10", ns, ITERS_NEW);
+}
+
+#[unconfined]
+fn bench_buddy_index() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_OPS {
+        acc = acc.wrapping_add(buddy_index(i as usize, 0) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("buddy_index", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_alloc_order0() {
+    let mut ba = BuddyAllocator::new(MAX_ORDER).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        if let Some(pfn) = ba.alloc(0) {
+            acc = acc.wrapping_add(pfn as u64);
+            if let Err(Error::DoubleFree) = ba.dealloc(pfn, 0) {
+                acc = acc.wrapping_add(1);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("alloc_dealloc_order0", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_alloc_order10() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        let mut ba = BuddyAllocator::new(MAX_ORDER).unwrap();
+        if let Some(pfn) = ba.alloc(MAX_ORDER) {
+            acc = acc.wrapping_add(pfn as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("alloc_full_1024pages", ns, ITERS_OPS);
+}
+
+#[unconfined]
+fn bench_is_allocated() {
+    let mut ba = BuddyAllocator::new(MAX_ORDER).unwrap();
+    let pfn = ba.alloc(3).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_OPS {
+        if ba.is_allocated(pfn, 3) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_allocated", ns, ITERS_OPS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new();
+    bench_buddy_index();
+    bench_alloc_order0();
+    bench_alloc_order10();
+    bench_is_allocated();
+}

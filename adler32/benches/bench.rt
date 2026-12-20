@@ -1,0 +1,138 @@
+#![targets("x86_64-linux")]
+
+use adler32::{adler32, adler32_bytes_be, adler32_combine, adler32_roll, adler32_update};
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 2000000;
+const ITERS_1KB: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_adler32_8b() {
+    let mut data = [0u8; 8];
+    for i in 0usize..8usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(adler32(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_8b", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_adler32_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(adler32(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_adler32_bytes_be_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        let be = adler32_bytes_be(data.as_slice());
+        acc = acc.wrapping_add(((be[0] as u32) << 24) | ((be[3] as u32)));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_bytes_be_64b", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_adler32_combine() {
+    let a1 = adler32(b"Hello, ");
+    let a2 = adler32(b"World!");
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        acc = acc.wrapping_add(adler32_combine(a1, a2.wrapping_add(i as u32), (i % 1024) as u64));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_combine", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_adler32_roll() {
+    let mut acc: u32 = 0;
+    let w = adler32(b"abcdefgh");
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        acc = acc.wrapping_add(adler32_roll(w, 8, (i & 0xff) as u8, (i >> 4) as u8));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_roll", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_adler32_update_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let prev = adler32(data.as_slice());
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(adler32_update(prev, data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adler32_update_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_adler32_8b();
+    bench_adler32_1kb();
+    bench_adler32_bytes_be_64b();
+    bench_adler32_combine();
+    bench_adler32_roll();
+    bench_adler32_update_1kb();
+}

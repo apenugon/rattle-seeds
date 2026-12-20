@@ -1,0 +1,176 @@
+#![targets("x86_64-linux")]
+
+use net_headers::{
+    internet_checksum, parse_eth, parse_ipv4, parse_packet, parse_tcp, parse_udp,
+    IPPROTO_UDP,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 500000;
+const ITERS_CSUM: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a valid Ethernet II + IPv4 + UDP packet (46 bytes).
+#[unconfined]
+fn make_udp_packet() -> Vec<u8> {
+    let mut pkt = vec![0u8; 46];
+    pkt[12] = 0x08;
+    pkt[13] = 0x00; // IPv4
+    // IPv4 header at 14..34 (20B), total_len = 32
+    pkt[14] = 0x45;
+    pkt[16] = 0;
+    pkt[17] = 32;
+    pkt[22] = 64;
+    pkt[23] = IPPROTO_UDP;
+    pkt[26] = 10;
+    pkt[27] = 0;
+    pkt[28] = 0;
+    pkt[29] = 1;
+    pkt[30] = 10;
+    pkt[31] = 0;
+    pkt[32] = 0;
+    pkt[33] = 2;
+    let csum = internet_checksum(&pkt[14..34]);
+    pkt[24] = (csum >> 8) as u8;
+    pkt[25] = (csum & 0xFF) as u8;
+    // UDP header at 34..42
+    pkt[34] = 0x04;
+    pkt[35] = 0xD2;
+    pkt[36] = 0x01;
+    pkt[37] = 0xBB;
+    pkt[38] = 0;
+    pkt[39] = 12;
+    pkt[42] = b'p';
+    pkt[43] = b'i';
+    pkt[44] = b'n';
+    pkt[45] = b'g';
+    pkt
+}
+
+#[unconfined]
+fn bench_internet_checksum_20b() {
+    let pkt = make_udp_packet();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CSUM {
+        let slice = &pkt[14..34];
+        acc = acc.wrapping_add(internet_checksum(slice) as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("internet_checksum_20b", ns, ITERS_CSUM);
+}
+
+#[unconfined]
+fn bench_parse_eth() {
+    let pkt = make_udp_packet();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok((eth, len)) = parse_eth(&pkt) {
+            acc = acc.wrapping_add(eth.ethertype as u64).wrapping_add(len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_eth", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_ipv4() {
+    let pkt = make_udp_packet();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok((ip, len)) = parse_ipv4(&pkt[14..]) {
+            acc = acc.wrapping_add(ip.total_len as u64).wrapping_add(len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_ipv4", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_udp() {
+    let pkt = make_udp_packet();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok((u, len)) = parse_udp(&pkt[34..]) {
+            acc = acc.wrapping_add(u.src_port as u64).wrapping_add(len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_udp", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_tcp() {
+    // Build minimal TCP header (20 bytes)
+    let mut tcp = [0u8; 20];
+    tcp[0] = 0x04;
+    tcp[1] = 0xD2; // src port 1234
+    tcp[2] = 0x01;
+    tcp[3] = 0xBB; // dst port 443
+    tcp[12] = 0x50; // data offset = 20 (5 << 4)
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok((t, len)) = parse_tcp(&tcp) {
+            acc = acc.wrapping_add(t.src_port as u64).wrapping_add(len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_tcp", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_packet() {
+    let pkt = make_udp_packet();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(p) = parse_packet(&pkt) {
+            acc = acc.wrapping_add(p.payload_offset as u64).wrapping_add(p.payload_len as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_packet_full", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_internet_checksum_20b();
+    bench_parse_eth();
+    bench_parse_ipv4();
+    bench_parse_udp();
+    bench_parse_tcp();
+    bench_parse_packet();
+}

@@ -1,0 +1,136 @@
+#![targets("x86_64-linux")]
+
+use align_math::{
+    addr_to_pfn, align_down, align_up, dma_crosses_boundary, page_align_down, page_align_up,
+    page_count, pfn_to_addr, regions_overlap,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 10000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_align_up() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let addr = (i as u64).wrapping_mul(37) + 1234;
+        match align_up(addr, 4096) {
+            Some(a) => acc = acc.wrapping_add(a),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("align_up", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_align_down() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        acc = acc.wrapping_add(align_down((i as u64).wrapping_mul(91) + 7, 4096));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("align_down", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_page_align_up() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let addr = (i as u64).wrapping_mul(53) + 9;
+        match page_align_up(addr) {
+            Some(a) => acc = acc.wrapping_add(a),
+            None => acc = acc.wrapping_add(1),
+        }
+        acc = acc.wrapping_add(page_align_down(addr.wrapping_add(0x1fff)));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("page_align_up", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_page_count() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let len = (i as u64).wrapping_mul(7919) + 1;
+        match page_count(len, 4096) {
+            Some(c) => acc = acc.wrapping_add(c),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("page_count", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_pfn_roundtrip() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let addr = (i as u64).wrapping_mul(4099) + 4095;
+        acc = acc.wrapping_add(addr_to_pfn(addr));
+        match pfn_to_addr(addr_to_pfn(addr)) {
+            Some(a) => acc = acc.wrapping_add(a),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("pfn_roundtrip", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_dma_crosses_boundary() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let addr = (i as u64).wrapping_mul(31);
+        let len = 1 + ((i >> 2) & 0xfff);
+        acc = acc.wrapping_add(dma_crosses_boundary(addr, len, 4096) as u64);
+        acc = acc.wrapping_add(regions_overlap(addr, len, addr + 2048, 1024) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("dma_crosses_boundary", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_align_up();
+    bench_align_down();
+    bench_page_align_up();
+    bench_page_count();
+    bench_pfn_roundtrip();
+    bench_dma_crosses_boundary();
+}

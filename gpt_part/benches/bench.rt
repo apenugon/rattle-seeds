@@ -1,0 +1,153 @@
+#![targets("x86_64-linux")]
+
+use gpt_part::{parse_header, parse_partitions, partitions_non_overlapping};
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a valid 512-byte GPT header (LBA 1) and a 512-byte 4-entry partition array.
+#[unconfined]
+fn make_gpt() -> (Vec<u8>, Vec<u8>) {
+    // 4-entry partition array with 2 active partitions
+    let mut entries = vec![0u8; 512];
+    // Partition 0: LBA 2048..4095
+    entries[0] = 0x28;
+    entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entries[40..48].copy_from_slice(&4095u64.to_le_bytes());
+    // Partition 1: LBA 4096..8191
+    entries[128] = 0x0F;
+    entries[160..168].copy_from_slice(&4096u64.to_le_bytes());
+    entries[168..176].copy_from_slice(&8191u64.to_le_bytes());
+    let entries_crc = crc32_inline(&entries);
+
+    // 92-byte GPT header
+    let mut lba1 = vec![0u8; 512];
+    lba1[0..8].copy_from_slice(b"EFI PART");
+    lba1[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    lba1[12..16].copy_from_slice(&92u32.to_le_bytes());
+    lba1[24..32].copy_from_slice(&1u64.to_le_bytes());
+    lba1[32..40].copy_from_slice(&10000u64.to_le_bytes());
+    lba1[40..48].copy_from_slice(&34u64.to_le_bytes());
+    lba1[48..56].copy_from_slice(&9966u64.to_le_bytes());
+    lba1[72..80].copy_from_slice(&2u64.to_le_bytes());
+    lba1[80..84].copy_from_slice(&4u32.to_le_bytes());
+    lba1[84..88].copy_from_slice(&128u32.to_le_bytes());
+    lba1[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+    let hcrc = crc32_inline(&lba1[0..92]);
+    lba1[16..20].copy_from_slice(&hcrc.to_le_bytes());
+    (lba1, entries)
+}
+
+/// Inline CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320) for GPT setup.
+#[unconfined]
+fn crc32_inline(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for i in 0..data.len() {
+        crc ^= data[i] as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc = crc >> 1;
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+#[unconfined]
+fn bench_parse_header() {
+    let (lba1, _) = make_gpt();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(h) = parse_header(&lba1) {
+            acc = acc.wrapping_add(h.my_lba).wrapping_add(h.last_usable_lba);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_header_crc32", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_partitions() {
+    let (lba1, entries) = make_gpt();
+    let hdr = parse_header(&lba1).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(parts) = parse_partitions(&hdr, &entries) {
+            for p in parts {
+                acc = acc.wrapping_add(p.first_lba).wrapping_add(p.last_lba);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_partitions_crc32", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_partitions_non_overlapping() {
+    let (lba1, entries) = make_gpt();
+    let hdr = parse_header(&lba1).unwrap();
+    let parts = parse_partitions(&hdr, &entries).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if partitions_non_overlapping(&parts) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("partitions_non_overlapping", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_full_gpt_parse() {
+    let (lba1, entries) = make_gpt();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(h) = parse_header(&lba1) {
+            if let Ok(parts) = parse_partitions(&h, &entries) {
+                if partitions_non_overlapping(&parts) {
+                    acc = acc.wrapping_add(parts.len() as u64);
+                }
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("full_gpt_parse", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_header();
+    bench_parse_partitions();
+    bench_partitions_non_overlapping();
+    bench_full_gpt_parse();
+}

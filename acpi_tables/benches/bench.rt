@@ -1,0 +1,190 @@
+#![targets("x86_64-linux")]
+
+use acpi_tables::{
+    acpi_checksum, parse_madt_entries, parse_mcfg_entries, parse_rsdp, parse_sdt_header,
+    verify_checksum,
+};
+use std::time::Instant;
+
+const ITERS_CHECKSUM: u64 = 500000;
+const ITERS_PARSE: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a valid 256-byte ACPI table with correct checksum.
+#[unconfined]
+fn make_table(sig: &[u8; 4]) -> Vec<u8> {
+    let mut t = vec![0u8; 256];
+    t[0] = sig[0];
+    t[1] = sig[1];
+    t[2] = sig[2];
+    t[3] = sig[3];
+    t[4] = 0; t[5] = 1; // length = 256 (little-endian)
+    let cs = acpi_checksum(&t);
+    t[9] = 0u8.wrapping_sub(cs); // checksum at offset 9
+    t
+}
+
+#[unconfined]
+fn bench_acpi_checksum_256() {
+    let mut data = vec![0u8; 256];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CHECKSUM {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(acpi_checksum(data.as_slice()) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("acpi_checksum_256b", ns, ITERS_CHECKSUM);
+}
+
+#[unconfined]
+fn bench_verify_checksum() {
+    let madt = make_table(b"APIC");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        if verify_checksum(&madt) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("verify_checksum_256b", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_parse_rsdp() {
+    // Build valid RSDP v2 (36 bytes)
+    let mut rsdp = [0u8; 36];
+    rsdp[0..8].copy_from_slice(b"RSD PTR ");
+    rsdp[15] = 2; // ACPI v2
+    rsdp[20] = 36; // length
+    rsdp[24] = 0x00;
+    rsdp[25] = 0x10; // xsdt = 0x1000
+    let c1 = acpi_checksum(&rsdp[0..20]);
+    rsdp[8] = 0u8.wrapping_sub(c1);
+    let c2 = acpi_checksum(&rsdp);
+    rsdp[32] = 0u8.wrapping_sub(c2);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        if let Ok(info) = parse_rsdp(&rsdp) {
+            acc = acc.wrapping_add(info.revision as u64).wrapping_add(info.xsdt_addr);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_rsdp_v2", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_parse_sdt_header() {
+    let sdt = make_table(b"DSDT");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        if let Ok(h) = parse_sdt_header(&sdt) {
+            acc = acc.wrapping_add(h.length as u64).wrapping_add(h.revision as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_sdt_header", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_parse_madt_entries() {
+    // Build a MADT table with 2 entries: LocalApic + IoApic, checksum valid
+    let mut madt = [0u8; 64];
+    madt[0] = b'A';
+    madt[1] = b'P';
+    madt[2] = b'I';
+    madt[3] = b'C';
+    madt[4] = 64; // length
+    // Entry 0: LocalApic (type 0, len 8) at 44..52
+    madt[44] = 0;
+    madt[45] = 8;
+    madt[46] = 1;
+    madt[47] = 2;
+    madt[48] = 1;
+    // Entry 1: IoApic (type 1, len 12) at 52..64
+    madt[52] = 1;
+    madt[53] = 12;
+    madt[54] = 0;
+    madt[58] = 0xC0;
+    madt[59] = 0xFE;
+    let cm = acpi_checksum(&madt);
+    madt[9] = 0u8.wrapping_sub(cm);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        if let Ok(es) = parse_madt_entries(&madt) {
+            acc = acc.wrapping_add(es.len() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_madt_entries", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_parse_mcfg_entries() {
+    // Build MCFG table: 44-byte header + 1 entry (16 bytes) = 60 bytes, padded to 64
+    let mut mcfg = [0u8; 64];
+    mcfg[0] = b'M';
+    mcfg[1] = b'C';
+    mcfg[2] = b'F';
+    mcfg[3] = b'G';
+    mcfg[4] = 64; // length
+    mcfg[44] = 0x00;
+    mcfg[45] = 0x00; // base addr lo
+    mcfg[52] = 0; // segment group lo
+    mcfg[54] = 0; // start bus
+    mcfg[55] = 0xFF; // end bus
+    let cm = acpi_checksum(&mcfg);
+    mcfg[9] = 0u8.wrapping_sub(cm);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        if let Ok(es) = parse_mcfg_entries(&mcfg) {
+            acc = acc.wrapping_add(es.len() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_mcfg_entries", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_acpi_checksum_256();
+    bench_verify_checksum();
+    bench_parse_rsdp();
+    bench_parse_sdt_header();
+    bench_parse_madt_entries();
+    bench_parse_mcfg_entries();
+}

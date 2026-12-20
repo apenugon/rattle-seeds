@@ -1,0 +1,139 @@
+#![targets("x86_64-linux")]
+
+use xxhash::{fnv1a_32, fnv1a_64, fxhash64, xxh64, xxh64_avalanche, xxh64_round};
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 2000000;
+const ITERS_1KB: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_xxh64_32b() {
+    let mut data = [0u8; 32];
+    for i in 0usize..32usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(xxh64(data.as_slice(), 0));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("xxh64_32b", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_xxh64_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(xxh64(data.as_slice(), 0x9e37_79b1));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("xxh64_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_fxhash64_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(fxhash64(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("fxhash64_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_fnv1a_32_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(fnv1a_32(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("fnv1a_32_64b", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_fnv1a_64_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(fnv1a_64(data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("fnv1a_64_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_xxh64_round_avalanche() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let r = xxh64_round(i as u64, i.wrapping_mul(0x9e37_79b1_85eb_ca87));
+        acc = acc.wrapping_add(xxh64_avalanche(r));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("xxh64_round_avalanche", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_xxh64_32b();
+    bench_xxh64_1kb();
+    bench_fxhash64_1kb();
+    bench_fnv1a_32_64b();
+    bench_fnv1a_64_1kb();
+    bench_xxh64_round_avalanche();
+}
