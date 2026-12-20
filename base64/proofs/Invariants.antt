@@ -3,15 +3,54 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌+◌
-from Rattle.base64.crate.given {𝓁} use encode-given
-from Rattle.base64.specs use EncodedLen
-from native.List use length
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.base64.crate.given use
+    encode_simd_bytes-given,
+    encode-given,
+    decode-given
+from Rattle.base64.specs use
+    encode_byte_at, all_b64_chars, decode_byte_at
+from native.List use get_elem?, length
+from std.Bool use true
+from std.Option use some
 from std.Path use ◌≡◌
 
-abbrev pub encode : encode-given
+abbrev pub encode_simd_bytes : encode_simd_bytes-given {𝓁, _}
+encode_simd_bytes = record {
+  loop-c = λ now.
+    (now.c ≤ now.simd_chunks)
+    × (length now.dst.old ≡ now.out_len)
+    × ((j : ℕ) → j < now.c * 16 → get_elem? now.dst.old j ≡ some (encode_byte_at now.args.data.now j));
+  loop-c-measure = λ now. now.simd_chunks - now.c;
+  loop-t = λ now.
+    (now.t ≤ now.total_trip)
+    × (length now.dst.old ≡ now.out_len)
+    × ((j : ℕ) → j < now.t * 4 → get_elem? now.dst.old j ≡ some (encode_byte_at now.args.data.now j));
+  loop-t-measure = λ now. now.total_trip - now.t;
+}
+
+abbrev pub encode : encode-given {𝓁, _}
 encode = record {
-  loop-rest = λ now.
-      length now.out + EncodedLen (length now.rest.now) ≡ EncodedLen (length now.args.data.now);
-  loop-rest-measure = λ now. length now.rest;
+  loop-t = λ now.
+    (now.t ≤ now.total_trip)
+    × (length now.out ≡ now.t * 4)
+    × ((j : ℕ) → j < now.t * 4 → get_elem? now.out j ≡ some (encode_byte_at now.args.data.now j));
+  loop-t-measure = λ now. now.total_trip - now.t;
+}
+
+abbrev pub decode : decode-given {𝓁, _}
+decode = record {
+  loop-c = λ now.
+    (now.c ≤ now.simd_chunks)
+    × (length now.dst.old ≡ now.out_len)
+    × (all_b64_chars now.args.input.now 0 (now.c * 16) ≡ true)
+    × ((j : ℕ) → j < now.c * 12 → get_elem? now.dst.old j ≡ some (decode_byte_at now.args.input.now j));
+  loop-c-measure = λ now. now.simd_chunks - now.c;
+  loop-q = λ now.
+    (now.q ≤ now.full_quads)
+    × (length now.dst.old ≡ now.out_len)
+    × (all_b64_chars now.args.input.now 0 (now.q * 4) ≡ true)
+    × ((j : ℕ) → j < now.q * 3 → get_elem? now.dst.old j ≡ some (decode_byte_at now.args.input.now j));
+  loop-q-measure = λ now. now.full_quads - now.q;
 }

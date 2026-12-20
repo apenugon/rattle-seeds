@@ -1,14 +1,28 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for RFC 4648 standard Base64 encoding.
-from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from native.Bool use ltb, eqb
-from std.Bool use cond
+-- Complete RFC 4648 Section 4 & 5 mathematical specification for `base64` v0.4.0:
+--   1. Exact 6-bit sextet <-> ASCII alphabet bijection (`sextet_to_ascii`, `ascii_to_sextet`)
+--   2. Exact 3-byte <-> 4-sextet bit packing (`pack_triplet_spec`, `unpack_quad_spec`)
+--   3. Exact byte-for-byte RFC 4648 padded Base64 encoder (`encode_byte_at`, `EncodedLen`)
+--   4. Exact byte-for-byte RFC 4648 Base64 decoder (`decode_tag`, `decode_len_spec`, `decode_byte_at`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
-from std.List use List, [], ◌∷◌, length, ◌++◌
 from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 bs i = elim (get_elem? bs i) [
+  | none ↦ 0
+  | some b ↦ b
+]
 
 -- RFC 4648 padded Base64 output length: 4 * ceil(n / 3) = ((n + 2) / 3) * 4.
 abbrev pub EncodedLen : ℕ → ℕ
@@ -18,7 +32,7 @@ EncodedLen n = ((n + 2) / 3) * 4
 abbrev pub ValidBase64Len : ℕ → Type 0
 ValidBase64Len k = k % 4 ≡ 0
 
--- RFC 4648 standard alphabet character mapping (6-bit sextet to ASCII code).
+-- RFC 4648 standard alphabet character mapping (6-bit sextet 0..63 to ASCII code).
 abbrev pub sextet_to_ascii : ℕ → ℕ
 sextet_to_ascii v =
   cond (ltb v 26) (65 + v)
@@ -29,23 +43,39 @@ sextet_to_ascii v =
 
 -- Character validation for standard RFC 4648 Base64 alphabet.
 abbrev pub IsBase64Char : ℕ → Type 0
-IsBase64Char b = 
-  ((65 ≤ b) × (b ≤ 90)) ⊎ 
-  ((97 ≤ b) × (b ≤ 122)) ⊎ 
-  ((48 ≤ b) × (b ≤ 57)) ⊎ 
+IsBase64Char b =
+  ((65 ≤ b) × (b ≤ 90)) ⊎
+  ((97 ≤ b) × (b ≤ 122)) ⊎
+  ((48 ≤ b) × (b ≤ 57)) ⊎
   (b ≡ 43) ⊎ (b ≡ 47)
 
--- ASCII to sextet decoding (inverse of sextet_to_ascii, Option ℕ for padding/out-of-range).
+abbrev pub is_b64_char : ℕ → Bool
+is_b64_char b =
+  (leb 65 b && leb b 90)
+  || (leb 97 b && leb b 122)
+  || (leb 48 b && leb b 57)
+  || eqb b 43
+  || eqb b 47
+
+-- RFC 4648 Section 4 exact ASCII -> 6-bit sextet decoding (true inverse of `sextet_to_ascii`).
 abbrev pub ascii_to_sextet : ℕ → Option ℕ
 ascii_to_sextet b =
-  cond (ltb b 48) none
-    (cond (ltb b 58) (some (b - 48 + 52))
-      (cond (ltb b 65) (cond (ltb b 43) (some 62) none)
-        (cond (ltb b 91) (some (b - 65))
-          (cond (ltb b 97) (cond (ltb b 47) none (some (b - 71)))
-            (cond (ltb b 123) (some (b - 97)) none)))))
+  cond (eqb b 43) (some 62)
+    (cond (eqb b 47) (some 63)
+      (cond (ltb b 48) none
+        (cond (ltb b 58) (some (b + 4))
+          (cond (ltb b 65) none
+            (cond (ltb b 91) (some (b - 65))
+              (cond (ltb b 97) none
+                (cond (ltb b 123) (some (b - 71)) none)))))))
 
--- RFC 4648 Base64 packing and unpacking (6-bit to 8-bit and back).
+abbrev pub sextet_val : ℕ → ℕ
+sextet_val b = elim (ascii_to_sextet b) [
+  | none ↦ 0
+  | some v ↦ v
+]
+
+-- RFC 4648 Base64 packing and unpacking (8-bit <-> 6-bit).
 abbrev pub pack_triplet_0 : ℕ → ℕ → ℕ → ℕ
 pack_triplet_0 b0 b1 b2 = b0 / 4
 
@@ -59,7 +89,7 @@ abbrev pub pack_triplet_3 : ℕ → ℕ → ℕ → ℕ
 pack_triplet_3 b0 b1 b2 = b2 % 64
 
 abbrev pub unpack_quad_0 : ℕ → ℕ → ℕ → ℕ → ℕ
-unpack_quad_0 v0 v1 v2 v3 = (v0 * 262144 + v1 * 4096 + v2 * 64 + v3)
+unpack_quad_0 v0 v1 v2 v3 = v0 * 262144 + v1 * 4096 + v2 * 64 + v3
 
 abbrev pub unpack_quad_1 : ℕ → ℕ → ℕ → ℕ → ℕ
 unpack_quad_1 v0 v1 v2 v3 = unpack_quad_0 v0 v1 v2 v3 / 65536 % 256
@@ -70,11 +100,6 @@ unpack_quad_2 v0 v1 v2 v3 = unpack_quad_0 v0 v1 v2 v3 / 256 % 256
 abbrev pub unpack_quad_3 : ℕ → ℕ → ℕ → ℕ → ℕ
 unpack_quad_3 v0 v1 v2 v3 = unpack_quad_0 v0 v1 v2 v3 % 256
 
--- ---------------------------------------------------------------------------
--- RFC 4648 Base64 encode/decode fold specifications (for loop invariants).
--- ---------------------------------------------------------------------------
-
--- RFC 4648 §4: pack a triplet of bytes into 4 sextets as a list.
 abbrev pub pack_triplet_spec : ℕ → ℕ → ℕ → List ℕ
 pack_triplet_spec b0 b1 b2 =
   [ pack_triplet_0 b0 b1 b2
@@ -83,7 +108,6 @@ pack_triplet_spec b0 b1 b2 =
   , pack_triplet_3 b0 b1 b2
   ]
 
--- RFC 4648 §5: unpack a quadruple of sextets into 3 bytes as a list.
 abbrev pub unpack_quad_spec : ℕ → ℕ → ℕ → ℕ → List ℕ
 unpack_quad_spec v0 v1 v2 v3 =
   [ unpack_quad_1 v0 v1 v2 v3
@@ -91,46 +115,97 @@ unpack_quad_spec v0 v1 v2 v3 =
   , unpack_quad_3 v0 v1 v2 v3
   ]
 
--- ---------------------------------------------------------------------------
--- Encode fold specification (for while-let loop invariant recipe).
--- ---------------------------------------------------------------------------
+-- ── Exact RFC 4648 byte-for-byte encoder spec ───────────────────────────────
 
--- RFC 4648 §4: encode one full 3-byte group into 4 ASCII chars.
-abbrev pub encode_group_full : ℕ → ℕ → ℕ → List ℕ
-encode_group_full b0 b1 b2 =
-  [ sextet_to_ascii (pack_triplet_0 b0 b1 b2)
-  , sextet_to_ascii (pack_triplet_1 b0 b1 b2)
-  , sextet_to_ascii (pack_triplet_2 b0 b1 b2)
-  , sextet_to_ascii (pack_triplet_3 b0 b1 b2)
-  ]
+abbrev pub encode_triplet_byte : ℕ → ℕ → ℕ → ℕ → ℕ
+encode_triplet_byte b0 b1 b2 r =
+  cond (eqb r 0) (sextet_to_ascii (pack_triplet_0 b0 b1 b2))
+    (cond (eqb r 1) (sextet_to_ascii (pack_triplet_1 b0 b1 b2))
+      (cond (eqb r 2) (sextet_to_ascii (pack_triplet_2 b0 b1 b2))
+        (sextet_to_ascii (pack_triplet_3 b0 b1 b2))))
 
--- RFC 4648 §4: encode a 1-byte remainder (with 2 padding chars).
-abbrev pub encode_group_one : ℕ → List ℕ
-encode_group_one b0 =
-  [ sextet_to_ascii (pack_triplet_0 b0 0 0)
-  , sextet_to_ascii (pack_triplet_1 b0 0 0)
-  , 61  -- '=' character
-  , 61
-  ]
+-- Exact j-th byte of RFC 4648 standard Base64 encoding of `bs` (for j < EncodedLen (length bs)).
+abbrev pub encode_byte_at : List ℕ → ℕ → ℕ
+encode_byte_at bs j =
+  let n = length bs in
+  let base = (j / 4) * 3 in
+  let r = j % 4 in
+  cond (leb (base + 3) n)
+    (encode_triplet_byte (idx_u8 bs base) (idx_u8 bs (base + 1)) (idx_u8 bs (base + 2)) r)
+    (cond (eqb (base + 1) n)
+      (cond (eqb r 0) (sextet_to_ascii (pack_triplet_0 (idx_u8 bs base) 0 0))
+        (cond (eqb r 1) (sextet_to_ascii (pack_triplet_1 (idx_u8 bs base) 0 0)) 61))
+      (cond (eqb r 0) (sextet_to_ascii (pack_triplet_0 (idx_u8 bs base) (idx_u8 bs (base + 1)) 0))
+        (cond (eqb r 1) (sextet_to_ascii (pack_triplet_1 (idx_u8 bs base) (idx_u8 bs (base + 1)) 0))
+          (cond (eqb r 2) (sextet_to_ascii (pack_triplet_2 (idx_u8 bs base) (idx_u8 bs (base + 1)) 0))
+            61))))
 
--- RFC 4648 §4: encode a 2-byte remainder (with 1 padding char).
-abbrev pub encode_group_two : ℕ → ℕ → List ℕ
-encode_group_two b0 b1 =
-  [ sextet_to_ascii (pack_triplet_0 b0 b1 0)
-  , sextet_to_ascii (pack_triplet_1 b0 b1 0)
-  , sextet_to_ascii (pack_triplet_2 b0 b1 0)
-  , 61
-  ]
+-- ── Exact RFC 4648 byte-for-byte decoder spec ───────────────────────────────
 
--- Full encode fold: process input list byte-by-byte in groups of 3.
-unfoldable pub encode_fold : List ℕ → List ℕ
-encode_fold [] = []
-encode_fold (b0 ∷ b1 ∷ b2 ∷ rest) =
-  encode_fold rest ++ encode_group_full b0 b1 b2
-encode_fold (b0 ∷ []) = encode_group_one b0
-encode_fold (b0 ∷ b1 ∷ []) = encode_group_two b0 b1
+-- Number of trailing '=' bytes (clamped to 3 when >=3, which signals InvalidPadding).
+abbrev pub pad_count_spec : List ℕ → ℕ
+pad_count_spec bs =
+  let n = length bs in
+  cond (leb 1 n && eqb (idx_u8 bs (n - 1)) 61)
+    (cond (leb 2 n && eqb (idx_u8 bs (n - 2)) 61)
+      (cond (leb 3 n && eqb (idx_u8 bs (n - 3)) 61) 3 2)
+      1)
+    0
 
--- Full encode specification.
-abbrev pub encode_spec : List ℕ → List ℕ
-encode_spec bytes = encode_fold bytes
+-- True iff every byte in `bs[i .. i + rem)` is a valid RFC 4648 Base64 alphabet character.
+unfoldable pub all_b64_chars : List ℕ → ℕ → ℕ → Bool
+all_b64_chars _ _ zero = true
+all_b64_chars bs i (suc rem) = is_b64_char (idx_u8 bs i) && all_b64_chars bs (i + 1) rem
 
+-- Full decoder status tag:
+--   0 = Ok
+--   1 = Error.InvalidLength
+--   2 = Error.InvalidCharacter
+--   3 = Error.InvalidPadding
+abbrev pub decode_tag : List ℕ → ℕ
+decode_tag bs =
+  let n = length bs in
+  cond (eqb n 0) 0
+    (let p = pad_count_spec bs in
+     cond (eqb p 3) 3
+       (let unpadded = n - p in
+        let rem4 = unpadded % 4 in
+        cond (eqb rem4 1) 1
+          (cond (ltb 0 p && (cond (eqb (n % 4) 0) false true)) 3
+            (cond (all_b64_chars bs 0 unpadded) 0 2))))
+
+-- Exact decoded byte length for a valid Base64 input `bs`.
+abbrev pub decode_len_spec : List ℕ → ℕ
+decode_len_spec bs =
+  let n = length bs in
+  cond (eqb n 0) 0
+    (let unpadded = n - pad_count_spec bs in
+     let rem4 = unpadded % 4 in
+     (unpadded / 4) * 3 + cond (eqb rem4 2) 1 (cond (eqb rem4 3) 2 0))
+
+-- Exact byte `r ∈ {0, 1, 2}` decoded from a 4-char Base64 quad `(c0, c1, c2, c3)`.
+abbrev pub decode_quad_byte : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+decode_quad_byte c0 c1 c2 c3 r =
+  let v0 = sextet_val c0 in
+  let v1 = sextet_val c1 in
+  let v2 = sextet_val c2 in
+  let v3 = sextet_val c3 in
+  cond (eqb r 0) (unpack_quad_1 v0 v1 v2 v3)
+    (cond (eqb r 1) (unpack_quad_2 v0 v1 v2 v3)
+      (unpack_quad_3 v0 v1 v2 v3))
+
+-- Exact j-th decoded byte of a valid Base64 input `bs` (for j < decode_len_spec bs).
+abbrev pub decode_byte_at : List ℕ → ℕ → ℕ
+decode_byte_at bs j =
+  let unpadded = length bs - pad_count_spec bs in
+  let full_quads = unpadded / 4 in
+  let q = j / 3 in
+  let r = j % 3 in
+  let base = q * 4 in
+  cond (ltb q full_quads)
+    (decode_quad_byte (idx_u8 bs base) (idx_u8 bs (base + 1)) (idx_u8 bs (base + 2)) (idx_u8 bs (base + 3)) r)
+    (cond (eqb (unpadded % 4) 2)
+      (((sextet_val (idx_u8 bs base) * 4) + (sextet_val (idx_u8 bs (base + 1)) / 16)) % 256)
+      (cond (eqb r 0)
+        (((sextet_val (idx_u8 bs base) * 4) + (sextet_val (idx_u8 bs (base + 1)) / 16)) % 256)
+        ((((sextet_val (idx_u8 bs (base + 1)) % 16) * 16) + (sextet_val (idx_u8 bs (base + 2)) / 4)) % 256)))

@@ -1,4 +1,1136 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌⊎◌
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base64.crate.needs use
+    simd_encode_12-returns-goal,
+    simd_decode_16-returns-then-not-all-goal,
+    simd_decode_16-returns-goal,
+    encode_simd_bytes-loop-c-preserved-goal,
+    encode_simd_bytes-loop-t-preserved-goal,
+    encode_simd_bytes-returns-goal,
+    encode-loop-t-preserved-goal,
+    encode-returns-goal,
+    decode-loop-c-init-goal,
+    decode-returns-in-None-goal,
+    decode-loop-c-preserved-goal,
+    decode-returns-then-v3-ge64-goal,
+    decode-loop-q-preserved-goal,
+    decode-returns-then-v1-ge64-goal,
+    decode-returns-then-v2-ge64-goal,
+    decode-returns-goal
+from Rattle.base64.specs use
+    idx_u8, ascii_to_sextet, sextet_to_ascii, sextet_val, is_b64_char,
+    EncodedLen, pack_triplet_0, pack_triplet_1, pack_triplet_2, pack_triplet_3,
+    unpack_quad_0, unpack_quad_1, unpack_quad_2, unpack_quad_3,
+    encode_triplet_byte, encode_byte_at,
+    pad_count_spec, all_b64_chars, decode_tag, decode_len_spec,
+    decode_quad_byte, decode_byte_at
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Simd use all as simd_all, bools, get_or, replicate, select_lanes
+from native.Bits use bit_and-two-pow-sub-one, bit_or_comm, mul-two-pow-bit_or
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Control-flow splitters ──────────────────────────────────────────────────
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt {P} a b f g = split_lt_go {P = P} a b (ltb a b) refl f g
+
+split_bool_go : {P : Type 0} → (b c : Bool) → (b ≡ c) → ((b ≡ true) → P) → ((b ≡ false) → P) → P
+split_bool_go b true hc f g = f hc
+split_bool_go b false hc f g = g hc
+
+split_bool : {P : Type 0} → (b : Bool) → ((b ≡ true) → P) → ((b ≡ false) → P) → P
+split_bool {P} b f g = split_bool_go {P = P} b b refl f g
+
+-- ── Bitwise & little-endian lemmas ──────────────────────────────────────────
+
+and_24_mask : (x : ℕ) → bit_and x 16777215 ≡ x % 16777216
+and_24_mask x =
+  let h = bit_and-two-pow-sub-one 24 x in
+  grind_qf
+
+and_6_mask : (x : ℕ) → bit_and x 63 ≡ x % 64
+and_6_mask x =
+  let h = bit_and-two-pow-sub-one 6 x in
+  grind_qf
+
+and_8_mask : (x : ℕ) → bit_and x 255 ≡ x % 256
+and_8_mask x =
+  let h = bit_and-two-pow-sub-one 8 x in
+  grind_qf
+
+or_shift : (lo hi k : ℕ) → (lo < 2 ^ k) → bit_or lo (hi * 2 ^ k) ≡ lo + hi * 2 ^ k
+or_shift lo hi k hlo =
+  let h1 = bit_or_comm lo (hi * 2 ^ k) in
+  let h2 = mul-two-pow-bit_or k hi lo hlo in
+  grind_qf
+
+pack4_bytes : (s0 s1 s2 s3 : ℕ)
+  → (s0 < 256) → (s1 < 256) → (s2 < 256) → (s3 < 256)
+  → bit_or (bit_or (bit_or s0 (s1 * 256)) (s2 * 65536)) (s3 * 16777216)
+      ≡ s0 + s1 * 256 + s2 * 65536 + s3 * 16777216
+pack4_bytes s0 s1 s2 s3 h0 h1 h2 h3 =
+  let e1 = or_shift s0 s1 8 h0 in
+  let e2 = or_shift (s0 + s1 * 256) s2 16 (grind_qf) in
+  let e3 = or_shift (s0 + s1 * 256 + s2 * 65536) s3 24 (grind_qf) in
+  grind_qf
+
+pack4_sextets : (s0 s1 s2 s3 : ℕ)
+  → (s0 < 64) → (s1 < 64) → (s2 < 64) → (s3 < 64)
+  → bit_or (bit_or (bit_or (s0 * 262144) (s1 * 4096)) (s2 * 64)) s3
+      ≡ s0 * 262144 + s1 * 4096 + s2 * 64 + s3
+pack4_sextets s0 s1 s2 s3 h0 h1 h2 h3 =
+  let f1 = mul-two-pow-bit_or 18 s0 (s1 * 4096) (grind_qf) in
+  let f2 = mul-two-pow-bit_or 12 (s0 * 64 + s1) (s2 * 64) (grind_qf) in
+  let f3 = mul-two-pow-bit_or 6 (s0 * 4096 + s1 * 64 + s2) s3 h3 in
+  grind_qf
+
+le4_to_nat : (u b0 b1 b2 b3 : ℕ)
+  → (u < 4294967296) → (b0 < 256) → (b1 < 256) → (b2 < 256) → (b3 < 256)
+  → little_endian 4 u ≡ (b0 ∷ b1 ∷ b2 ∷ b3 ∷ [])
+  → u ≡ b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+le4_to_nat u b0 b1 b2 b3 hu h0 h1 h2 h3 hle = grind_qf
+
+-- ── Wojciech Mula VPSHUFB 1-lane arithmetic lemmas ──────────────────────────
+
+mula_enc_lane : (s : ℕ) → (s < 64)
+  → let sub51 = cond (ltb 51 s) ((s + 256 - 51) % 256) 0 in
+    let idx = cond (ltb s 26) 13 sub51 in
+    let tbl : List ℕ = 71 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 252 ∷ 237 ∷ 240 ∷ 65 ∷ 0 ∷ 0 ∷ [] in
+    (s + get_or tbl idx 0) % 256 ≡ sextet_to_ascii s
+mula_enc_lane s hs = grind_qf
+
+mula_dec_lane : (b : ℕ) → (b < 256) → (is_b64_char b ≡ true)
+  → let is_u = leb 65 b && leb b 90 in
+    let is_l = leb 97 b && leb b 122 in
+    let is_d = leb 48 b && leb b 57 in
+    let is_p = eqb b 43 in
+    let is_s = eqb b 47 in
+    let o1 = cond is_u 191 0 in
+    let o2 = cond is_l 185 o1 in
+    let o3 = cond is_d 4 o2 in
+    let o4 = cond is_p 19 o3 in
+    let o5 = cond is_s 16 o4 in
+    ((b + o5) % 256 ≡ sextet_val b) × ((b + o5) % 256 < 64)
+mula_dec_lane b hb hok = grind_qf
+
+-- ── List / slice indexing helpers ───────────────────────────────────────────
+
+get_elem_map : {A B : Type 0} → (f : A → B) → (xs : List A) → (i : ℕ) → (i < length xs)
+  → elim (get_elem? xs i) [ | none ↦ ⊥ | some x ↦ get_elem? (map f xs) i ≡ some (f x) ]
+unfolding map
+get_elem_map f [] i hi = grind_qf
+get_elem_map f (x ∷ xs) zero hi = grind_qf
+get_elem_map f (x ∷ xs) (suc i) hi =
+  let ih = get_elem_map f xs i (grind_qf) in
+  grind_qf
+
+get_elem_zip_with : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B) → (i : ℕ)
+  → (i < length xs) → (i < length ys)
+  → elim (get_elem? xs i) [
+      | none ↦ ⊥
+      | some x ↦ elim (get_elem? ys i) [
+          | none ↦ ⊥
+          | some y ↦ get_elem? (zip_with f xs ys) i ≡ some (f x y)
+        ]
+    ]
+unfolding zip_with
+get_elem_zip_with f [] ys i hx hy = grind_qf
+get_elem_zip_with f (x ∷ xs) [] i hx hy = grind_qf
+get_elem_zip_with f (x ∷ xs) (y ∷ ys) zero hx hy = grind_qf
+get_elem_zip_with f (x ∷ xs) (y ∷ ys) (suc i) hx hy =
+  let ih = get_elem_zip_with f xs ys i (grind_qf) (grind_qf) in
+  grind_qf
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B) → (i : ℕ)
+  → (a : A) → (b : B) → (get_elem? xs i ≡ some a) → (get_elem? ys i ≡ some b)
+  → get_elem? (zip_with f xs ys) i ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys i a b ha hb = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] i a b ha hb = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b ha hb = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc i) a b ha hb =
+  let ih = get_elem_zip_with_eq f xs ys i a b ha hb in
+  grind_qf
+
+get_elem_map_eq : {A B : Type 0} → (f : A → B) → (xs : List A) → (i : ℕ)
+  → (a : A) → (get_elem? xs i ≡ some a)
+  → get_elem? (map f xs) i ≡ some (f a)
+unfolding map
+get_elem_map_eq f [] i a ha = grind_qf
+get_elem_map_eq f (x ∷ xs) zero a ha = grind_qf
+get_elem_map_eq f (x ∷ xs) (suc i) a ha =
+  let ih = get_elem_map_eq f xs i a ha in
+  grind_qf
+
+get_elem_select_lanes : {A : Type 0} → (ms : List Bool) → (ts fs : List A) → (i : ℕ)
+  → (c : Bool) → (t f : A)
+  → (get_elem? ms i ≡ some c) → (get_elem? ts i ≡ some t) → (get_elem? fs i ≡ some f)
+  → get_elem? (select_lanes ms ts fs) i ≡ some (cond c t f)
+unfolding select_lanes
+get_elem_select_lanes [] ts fs i c t f hm ht hf = grind_qf
+get_elem_select_lanes (m ∷ ms) [] fs i c t f hm ht hf = grind_qf
+get_elem_select_lanes (m ∷ ms) (x ∷ ts) [] i c t f hm ht hf = grind_qf
+get_elem_select_lanes (m ∷ ms) (x ∷ ts) (y ∷ fs) zero c t f hm ht hf = grind_qf
+get_elem_select_lanes (m ∷ ms) (x ∷ ts) (y ∷ fs) (suc i) c t f hm ht hf =
+  let ih = get_elem_select_lanes ms ts fs i c t f hm ht hf in
+  grind_qf
+
+len_zip_with : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (length xs ≡ length ys) → length (zip_with f xs ys) ≡ length xs
+unfolding zip_with
+len_zip_with f [] [] h = grind_qf
+len_zip_with f [] (y ∷ ys) h = grind_qf
+len_zip_with f (x ∷ xs) [] h = grind_qf
+len_zip_with f (x ∷ xs) (y ∷ ys) h =
+  let ih = len_zip_with f xs ys (grind_qf) in
+  grind_qf
+
+get_elem_replicate : (n : ℕ) → (x : ℕ) → (i : ℕ) → (i < n)
+  → get_elem? (replicate n x) i ≡ some x
+get_elem_replicate n x i hi = at_replicate n i x hi
+
+get_elem_append_left : {A : Type 0} → (xs ys : List A) → (i : ℕ) → (i < length xs)
+  → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+get_elem_append_left [] ys i hi = grind_qf
+get_elem_append_left (x ∷ xs) ys zero hi = grind_qf
+get_elem_append_left (x ∷ xs) ys (suc i) hi =
+  let ih = get_elem_append_left xs ys i (grind_qf) in
+  grind_qf
+
+get_elem_append_right : {A : Type 0} → (xs ys : List A) → (i : ℕ) → (length xs ≤ i)
+  → get_elem? (xs ++ ys) i ≡ get_elem? ys (i - length xs)
+get_elem_append_right [] ys i hi = grind_qf
+get_elem_append_right (x ∷ xs) ys zero hi = grind_qf
+get_elem_append_right (x ∷ xs) ys (suc i) hi =
+  let ih = get_elem_append_right xs ys i (grind_qf) in
+  grind_qf
+
+get_elem_take : {A : Type 0} → (n : ℕ) → (xs : List A) → (i : ℕ) → (i < n)
+  → get_elem? (take n xs) i ≡ get_elem? xs i
+get_elem_take zero xs i hi = grind_qf
+get_elem_take (suc n) [] i hi = grind_qf
+get_elem_take (suc n) (x ∷ xs) zero hi = grind_qf
+get_elem_take (suc n) (x ∷ xs) (suc i) hi =
+  let ih = get_elem_take n xs i (grind_qf) in
+  grind_qf
+
+get_elem_drop : {A : Type 0} → (n : ℕ) → (xs : List A) → (i : ℕ)
+  → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+get_elem_drop zero xs i = grind_qf
+get_elem_drop (suc n) [] i = grind_qf
+get_elem_drop (suc n) (x ∷ xs) i =
+  let ih = get_elem_drop n xs i in
+  grind_qf
+
+len_take : {A : Type 0} → (n : ℕ) → (xs : List A) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+len_drop : {A : Type 0} → (n : ℕ) → (xs : List A) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+len_append : {A : Type 0} → (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+len_append [] ys = grind_qf
+len_append (x ∷ xs) ys =
+  let ih = len_append xs ys in
+  grind_qf
+
+get_elem_set : {A : Type 0} → (xs : List A) → (p : ℕ) → (v : A) → (j : ℕ) → (p < length xs)
+  → get_elem? (set xs p v) j ≡ cond (eqb j p) (some v) (get_elem? xs j)
+get_elem_set [] p v j hp = grind_qf
+get_elem_set (x ∷ xs) zero v zero hp = grind_qf
+get_elem_set (x ∷ xs) zero v (suc j) hp = grind_qf
+get_elem_set (x ∷ xs) (suc p) v zero hp = grind_qf
+get_elem_set (x ∷ xs) (suc p) v (suc j) hp =
+  let ih = get_elem_set xs p v j (grind_qf) in
+  grind_qf
+
+len_set : {A : Type 0} → (xs : List A) → (p : ℕ) → (v : A) → length (set xs p v) ≡ length xs
+len_set [] p v = grind_qf
+len_set (x ∷ xs) zero v = grind_qf
+len_set (x ∷ xs) (suc p) v =
+  let ih = len_set xs p v in
+  grind_qf
+
+get_or_from_elem : (xs : List ℕ) → (i : ℕ) → (v : ℕ)
+  → (get_elem? xs i ≡ some v) → get_or xs i 0 ≡ v
+get_or_from_elem [] i v h = grind_qf
+get_or_from_elem (x ∷ xs) zero v h = grind_qf
+get_or_from_elem (x ∷ xs) (suc i) v h =
+  let ih = get_or_from_elem xs i v h in
+  grind_qf
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i hi = grind_qf
+elem_of_lt (x ∷ xs) zero hi = grind_qf
+elem_of_lt (x ∷ xs) (suc i) hi =
+  let ih = elem_of_lt xs i (grind_qf) in
+  grind_qf
+
+take4_eq : (xs : List ℕ) → (off b0 b1 b2 b3 : ℕ)
+  → (take 4 (drop off xs) ≡ (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []))
+  → (get_elem? xs off ≡ some b0)
+    × (get_elem? xs (off + 1) ≡ some b1)
+    × (get_elem? xs (off + 2) ≡ some b2)
+    × (get_elem? xs (off + 3) ≡ some b3)
+take4_eq xs off b0 b1 b2 b3 h =
+  let e0 = get_elem_take 4 (drop off xs) 0 (grind_qf) in
+  let d0 = get_elem_drop off xs 0 in
+  let e1 = get_elem_take 4 (drop off xs) 1 (grind_qf) in
+  let d1 = get_elem_drop off xs 1 in
+  let e2 = get_elem_take 4 (drop off xs) 2 (grind_qf) in
+  let d2 = get_elem_drop off xs 2 in
+  let e3 = get_elem_take 4 (drop off xs) 3 (grind_qf) in
+  let d3 = get_elem_drop off xs 3 in
+  grind_qf
+
+-- ── `simd_all` <-> `all_b64_chars` bridge ───────────────────────────────────
+
+simd_all_eq_all_b64 : (bs : List ℕ) → (ms : List Bool) → (off rem : ℕ)
+  → (length ms ≡ rem)
+  → ((k : ℕ) → k < rem → get_elem? ms k ≡ some (is_b64_char (idx_u8 bs (off + k))))
+  → simd_all ms ≡ all_b64_chars bs off rem
+unfolding all_b64_chars
+simd_all_eq_all_b64 bs [] off zero hl he = grind_qf
+simd_all_eq_all_b64 bs [] off (suc r) hl he = grind_qf
+simd_all_eq_all_b64 bs (m ∷ ms) off zero hl he = grind_qf
+simd_all_eq_all_b64 bs (m ∷ ms) off (suc r) hl he =
+  let h0 = he 0 (grind_qf) in
+  let ih = simd_all_eq_all_b64 bs ms (off + 1) r (grind_qf) (λ k hk.
+    let hk1 = he (suc k) (grind_qf) in
+    grind_qf) in
+  grind_qf
+
+all_b64_at : (bs : List ℕ) → (i rem k : ℕ) → (k < rem)
+  → (all_b64_chars bs i rem ≡ true)
+  → is_b64_char (idx_u8 bs (i + k)) ≡ true
+unfolding all_b64_chars
+all_b64_at bs i zero k hk ha = grind_qf
+all_b64_at bs i (suc r) zero hk ha = grind_qf
+all_b64_at bs i (suc r) (suc k) hk ha =
+  let ih = all_b64_at bs (i + 1) r k (grind_qf) (grind_qf) in
+  grind_qf
+
+-- ── `all_b64_chars` lemmas ──────────────────────────────────────────────────
+
+all_b64_concat : (bs : List ℕ) → (i a b : ℕ)
+  → all_b64_chars bs i (a + b) ≡ (all_b64_chars bs i a && all_b64_chars bs (i + a) b)
+unfolding all_b64_chars
+all_b64_concat bs i zero b = grind_qf
+all_b64_concat bs i (suc a) b =
+  let ih = all_b64_concat bs (i + 1) a b in
+  grind_qf
+
+all_b64_ext : (xs ys : List ℕ) → (ix iy rem : ℕ)
+  → ((k : ℕ) → k < rem → get_elem? xs (ix + k) ≡ get_elem? ys (iy + k))
+  → all_b64_chars xs ix rem ≡ all_b64_chars ys iy rem
+unfolding all_b64_chars
+all_b64_ext xs ys ix iy zero h = grind_qf
+all_b64_ext xs ys ix iy (suc r) h =
+  let h0 = h 0 (grind_qf) in
+  let ih = all_b64_ext xs ys (ix + 1) (iy + 1) r (λ k hk.
+    let hk1 = h (suc k) (grind_qf) in
+    grind_qf) in
+  grind_qf
+
+all_b64_false_at : (bs : List ℕ) → (i n k : ℕ) → (k < n)
+  → (is_b64_char (idx_u8 bs (i + k)) ≡ false)
+  → all_b64_chars bs i n ≡ false
+unfolding all_b64_chars
+all_b64_false_at bs i zero k hk h = grind_qf
+all_b64_false_at bs i (suc r) zero hk h = grind_qf
+all_b64_false_at bs i (suc r) (suc k) hk h =
+  let ih = all_b64_false_at bs (i + 1) r k (grind_qf) (grind_qf) in
+  grind_qf
+
+all_b64_step4 : (bs : List ℕ) → (i : ℕ)
+  → (is_b64_char (idx_u8 bs i) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 1)) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 2)) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 3)) ≡ true)
+  → all_b64_chars bs i 4 ≡ true
+unfolding all_b64_chars
+all_b64_step4 bs i h0 h1 h2 h3 = grind_qf
+
+all_b64_step2 : (bs : List ℕ) → (i : ℕ)
+  → (is_b64_char (idx_u8 bs i) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 1)) ≡ true)
+  → all_b64_chars bs i 2 ≡ true
+unfolding all_b64_chars
+all_b64_step2 bs i h0 h1 = grind_qf
+
+all_b64_step3 : (bs : List ℕ) → (i : ℕ)
+  → (is_b64_char (idx_u8 bs i) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 1)) ≡ true)
+  → (is_b64_char (idx_u8 bs (i + 2)) ≡ true)
+  → all_b64_chars bs i 3 ≡ true
+unfolding all_b64_chars
+all_b64_step3 bs i h0 h1 h2 = grind_qf
+
+-- ── Shuffle slice helpers for 4 lanes ───────────────────────────────────────
+
+sw_enc_4 : (v : List ℕ) → (t : ℕ) → (t < 4)
+  → let shuf : List ℕ = 2 ∷ 1 ∷ 0 ∷ 15 ∷ 5 ∷ 4 ∷ 3 ∷ 15 ∷ 8 ∷ 7 ∷ 6 ∷ 15 ∷ 11 ∷ 10 ∷ 9 ∷ 15 ∷ [] in
+    take 4 (drop (4 * t) (map (λ idx. get_or v idx 0) shuf))
+      ≡ (get_or v (3 * t + 2) 0 ∷ get_or v (3 * t + 1) 0 ∷ get_or v (3 * t) 0 ∷ get_or v 15 0 ∷ [])
+unfolding map
+sw_enc_4 v zero ht = grind_qf
+sw_enc_4 v (suc zero) ht = grind_qf
+sw_enc_4 v (suc (suc zero)) ht = grind_qf
+sw_enc_4 v (suc (suc (suc zero))) ht = grind_qf
+sw_enc_4 v (suc (suc (suc (suc _)))) ht = grind_qf
+
+sw_dec_idx : (k : ℕ) → (k < 12)
+  → let shuf : List ℕ = 2 ∷ 1 ∷ 0 ∷ 6 ∷ 5 ∷ 4 ∷ 10 ∷ 9 ∷ 8 ∷ 14 ∷ 13 ∷ 12 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [] in
+    get_elem? shuf k ≡ some ((k / 3) * 4 + (2 - k % 3))
+sw_dec_idx zero hk = grind_qf
+sw_dec_idx (suc zero) hk = grind_qf
+sw_dec_idx (suc (suc zero)) hk = grind_qf
+sw_dec_idx (suc (suc (suc zero))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc zero)))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc zero))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc zero)))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc zero))))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) hk = grind_qf
+sw_dec_idx (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))) hk = grind_qf
+
+-- ── SIMD `VPSHUFB` encoder proof ────────────────────────────────────────────
+
+pub simd_encode_12-returns : simd_encode_12-returns-goal {𝓁}
+simd_encode_12-returns known k hk =
+  let t = k / 4 in
+  let r = k % 4 in
+  let b0 = get_or known.args.v_in (3 * t) 0 in
+  let b1 = get_or known.args.v_in (3 * t + 1) 0 in
+  let b2 = get_or known.args.v_in (3 * t + 2) 0 in
+  let b15 = get_or known.args.v_in 15 0 in
+  let eb0 = elem_of_lt known.args.v_in (3 * t) (grind_qf) in
+  let eb1 = elem_of_lt known.args.v_in (3 * t + 1) (grind_qf) in
+  let eb2 = elem_of_lt known.args.v_in (3 * t + 2) (grind_qf) in
+  let hb0 = known.ranges.v_in-lanes (3 * t) (grind_qf) in
+  let hb1 = known.ranges.v_in-lanes (3 * t + 1) (grind_qf) in
+  let hb2 = known.ranges.v_in-lanes (3 * t + 2) (grind_qf) in
+  let hb15 = known.ranges.v_in-lanes 15 (grind_qf) in
+  let hsw = sw_enc_4 known.args.v_in t (grind_qf) in
+  let hflb = known.from_le_bytes.ensures.value t (grind_qf) in
+  let u = get_or known.from_le_bytes.result t 0 in
+  let eu = elem_of_lt known.from_le_bytes.result t (grind_qf) in
+  let hu_rng = known.from_le_bytes.range-lanes t (grind_qf) in
+  let hu = le4_to_nat u b2 b1 b0 b15 (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let er_m24 = get_elem_replicate 4 16777215 t (grind_qf) in
+  let ew = get_elem_zip_with_eq bit_and known.from_le_bytes.result known.splat.result t u 16777215 eu (grind_qf) in
+  let hm24 = and_24_mask u in
+  let w = b2 + b1 * 256 + b0 * 65536 in
+  let er_m6 = get_elem_replicate 4 63 t (grind_qf) in
+  let er_18 = get_elem_replicate 4 18 t (grind_qf) in
+  let er_12 = get_elem_replicate 4 12 t (grind_qf) in
+  let er_6 = get_elem_replicate 4 6 t (grind_qf) in
+  let eshr0 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.bitand-w.result known.splat-2.result t w 18 (grind_qf) (grind_qf) in
+  let eshr1 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.bitand-w.result known.splat-3.result t w 12 (grind_qf) (grind_qf) in
+  let eshr2 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.bitand-w.result known.splat-4.result t w 6 (grind_qf) (grind_qf) in
+  let es0 = get_elem_zip_with_eq bit_and known.shr.result known.splat-m6.result t (w / 262144) 63 (grind_qf) (grind_qf) in
+  let es1 = get_elem_zip_with_eq bit_and known.shr-2.result known.splat-m6.result t (w / 4096) 63 (grind_qf) (grind_qf) in
+  let es2 = get_elem_zip_with_eq bit_and known.shr-3.result known.splat-m6.result t (w / 64) 63 (grind_qf) (grind_qf) in
+  let es3 = get_elem_zip_with_eq bit_and known.bitand-w.result known.splat-m6.result t w 63 (grind_qf) (grind_qf) in
+  let ha0 = and_6_mask (w / 262144) in
+  let ha1 = and_6_mask (w / 4096) in
+  let ha2 = and_6_mask (w / 64) in
+  let ha3 = and_6_mask w in
+  let s0 = pack_triplet_0 b0 b1 b2 in
+  let s1 = pack_triplet_1 b0 b1 b2 in
+  let s2 = pack_triplet_2 b0 b1 b2 in
+  let s3 = pack_triplet_3 b0 b1 b2 in
+  let er_8 = get_elem_replicate 4 8 t (grind_qf) in
+  let er_16 = get_elem_replicate 4 16 t (grind_qf) in
+  let er_24 = get_elem_replicate 4 24 t (grind_qf) in
+  let eshl1 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s1.result known.splat-5.result t s1 8 (grind_qf) (grind_qf) in
+  let eshl2 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s2.result known.splat-6.result t s2 16 (grind_qf) (grind_qf) in
+  let eshl3 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s3.result known.splat-7.result t s3 24 (grind_qf) (grind_qf) in
+  let eor1 = get_elem_zip_with_eq bit_or known.bitand-s0.result known.shl.result t s0 (s1 * 256) (grind_qf) (grind_qf) in
+  let eor2 = get_elem_zip_with_eq bit_or known.bitor.result known.shl-2.result t (bit_or s0 (s1 * 256)) (s2 * 65536) (grind_qf) (grind_qf) in
+  let eor3 = get_elem_zip_with_eq bit_or known.bitor-2.result known.shl-3.result t (bit_or (bit_or s0 (s1 * 256)) (s2 * 65536)) (s3 * 16777216) (grind_qf) (grind_qf) in
+  let hpack = pack4_bytes s0 s1 s2 s3 (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let hgor = get_or_from_elem known.bitor-3.result t (s0 + s1 * 256 + s2 * 65536 + s3 * 16777216) (grind_qf) in
+  let htlb = known.to_le_bytes-packed.ensures.value t (grind_qf) in
+  let ht4 = take4_eq known.to_le_bytes-packed.result (4 * t) s0 s1 s2 s3 (grind_qf) in
+  let sk = cond (eqb r 0) s0 (cond (eqb r 1) s1 (cond (eqb r 2) s2 s3)) in
+  let epk : get_elem? known.to_le_bytes-packed.result k ≡ some sk = grind_qf in
+  let er51 = get_elem_replicate 16 51 k hk in
+  let er0 = get_elem_replicate 16 0 k hk in
+  let er26 = get_elem_replicate 16 26 k hk in
+  let er13 = get_elem_replicate 16 13 k hk in
+  let egt = get_elem_zip_with_eq ltb known.splat-8.result known.to_le_bytes-packed.result k 51 sk (grind_qf) epk in
+  let esub = get_elem_zip_with_eq (λ a b. (a + 256 - b) % 256) known.to_le_bytes-packed.result known.splat-9.result k sk 51 epk (grind_qf) in
+  let esel1 = get_elem_select_lanes (bools known.simd_gt.result) known.sub.result known.splat-10.result k (ltb 51 sk) ((sk + 256 - 51) % 256) 0 (grind_qf) (grind_qf) (grind_qf) in
+  let sub51v = cond (ltb 51 sk) ((sk + 256 - 51) % 256) 0 in
+  let elt = get_elem_zip_with_eq ltb known.to_le_bytes-packed.result known.splat-11.result k sk 26 epk (grind_qf) in
+  let esel2 = get_elem_select_lanes (bools known.simd_lt.result) known.splat-12.result known.select-sub51.result k (ltb sk 26) 13 sub51v (grind_qf) (grind_qf) (grind_qf) in
+  let idxv = cond (ltb sk 26) 13 sub51v in
+  let esw2 = get_elem_map_eq (λ ix. get_or known.from_array-offsets.result ix 0) known.select-idx.result k idxv (grind_qf) in
+  let eadd = get_elem_zip_with_eq (λ a b. (a + b) % 256) known.to_le_bytes-packed.result known.swizzle_dyn-2.result k sk (get_or known.from_array-offsets.result idxv 0) epk (grind_qf) in
+  let hmula = mula_enc_lane sk (grind_qf) in
+  grind_qf
+
+-- ── SIMD `VPSHUFB` decoder proofs ───────────────────────────────────────────
+
+pub simd_decode_16-returns-then-not-all : simd_decode_16-returns-then-not-all-goal {𝓁}
+simd_decode_16-returns-then-not-all known =
+  let hmask : (k : ℕ) → k < 16 → get_elem? (bools known.bitor-4.result) k ≡ some (is_b64_char (idx_u8 known.args.v k)) = λ k hk.
+    let bk = get_or known.args.v k 0 in
+    let ebk = elem_of_lt known.args.v k (grind_qf) in
+    let rA = get_elem_replicate 16 65 k hk in
+    let rZ = get_elem_replicate 16 90 k hk in
+    let ra = get_elem_replicate 16 97 k hk in
+    let rz = get_elem_replicate 16 122 k hk in
+    let r0 = get_elem_replicate 16 48 k hk in
+    let r9 = get_elem_replicate 16 57 k hk in
+    let rp = get_elem_replicate 16 43 k hk in
+    let rs = get_elem_replicate 16 47 k hk in
+    let ege1 = get_elem_zip_with_eq leb known.splat.result known.args.v k 65 bk (grind_qf) ebk in
+    let ele1 = get_elem_zip_with_eq leb known.args.v known.splat-2.result k bk 90 ebk (grind_qf) in
+    let eu = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 65 bk) (leb bk 90) (grind_qf) (grind_qf) in
+    let ege2 = get_elem_zip_with_eq leb known.splat-3.result known.args.v k 97 bk (grind_qf) ebk in
+    let ele2 = get_elem_zip_with_eq leb known.args.v known.splat-4.result k bk 122 ebk (grind_qf) in
+    let el = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) k (leb 97 bk) (leb bk 122) (grind_qf) (grind_qf) in
+    let ege3 = get_elem_zip_with_eq leb known.splat-5.result known.args.v k 48 bk (grind_qf) ebk in
+    let ele3 = get_elem_zip_with_eq leb known.args.v known.splat-6.result k bk 57 ebk (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) k (leb 48 bk) (leb bk 57) (grind_qf) (grind_qf) in
+    let ep = get_elem_zip_with_eq eqb known.args.v known.splat-7.result k bk 43 ebk (grind_qf) in
+    let es = get_elem_zip_with_eq eqb known.args.v known.splat-8.result k bk 47 ebk (grind_qf) in
+    let eo1 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitand-is_upper.result) (bools known.bitand-is_lower.result) k (leb 65 bk && leb bk 90) (leb 97 bk && leb bk 122) (grind_qf) (grind_qf) in
+    let eo2 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor.result) (bools known.bitand-is_digit.result) k ((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) (leb 48 bk && leb bk 57) (grind_qf) (grind_qf) in
+    let eo3 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-is_plus.result) k (((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) || (leb 48 bk && leb bk 57)) (eqb bk 43) (grind_qf) (grind_qf) in
+    let eo4 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-3.result) (bools known.simd_eq-is_slash.result) k ((((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) || (leb 48 bk && leb bk 57)) || eqb bk 43) (eqb bk 47) (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  let lge1 = len_zip_with leb known.splat.result known.args.v (grind_qf) in
+  let lle1 = len_zip_with leb known.args.v known.splat-2.result (grind_qf) in
+  let lu = len_zip_with (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) (grind_qf) in
+  let lge2 = len_zip_with leb known.splat-3.result known.args.v (grind_qf) in
+  let lle2 = len_zip_with leb known.args.v known.splat-4.result (grind_qf) in
+  let ll = len_zip_with (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) (grind_qf) in
+  let lge3 = len_zip_with leb known.splat-5.result known.args.v (grind_qf) in
+  let lle3 = len_zip_with leb known.args.v known.splat-6.result (grind_qf) in
+  let ld = len_zip_with (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) (grind_qf) in
+  let lp = len_zip_with eqb known.args.v known.splat-7.result (grind_qf) in
+  let ls = len_zip_with eqb known.args.v known.splat-8.result (grind_qf) in
+  let lo1 = len_zip_with (λ a b. a || b) (bools known.bitand-is_upper.result) (bools known.bitand-is_lower.result) (grind_qf) in
+  let lo2 = len_zip_with (λ a b. a || b) (bools known.bitor.result) (bools known.bitand-is_digit.result) (grind_qf) in
+  let lo3 = len_zip_with (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-is_plus.result) (grind_qf) in
+  let lo4 = len_zip_with (λ a b. a || b) (bools known.bitor-3.result) (bools known.simd_eq-is_slash.result) (grind_qf) in
+  let hall = simd_all_eq_all_b64 known.args.v (bools known.bitor-4.result) 0 16 (grind_qf) (λ k hk. let h = hmask k hk in grind_qf) in
+  grind_qf
+
+pub simd_decode_16-returns : simd_decode_16-returns-goal {𝓁}
+simd_decode_16-returns known =
+  let hmask : (k : ℕ) → k < 16 → get_elem? (bools known.bitor-4.result) k ≡ some (is_b64_char (idx_u8 known.args.v k)) = λ k hk.
+    let bk = get_or known.args.v k 0 in
+    let ebk = elem_of_lt known.args.v k (grind_qf) in
+    let rA = get_elem_replicate 16 65 k hk in
+    let rZ = get_elem_replicate 16 90 k hk in
+    let ra = get_elem_replicate 16 97 k hk in
+    let rz = get_elem_replicate 16 122 k hk in
+    let r0 = get_elem_replicate 16 48 k hk in
+    let r9 = get_elem_replicate 16 57 k hk in
+    let rp = get_elem_replicate 16 43 k hk in
+    let rs = get_elem_replicate 16 47 k hk in
+    let ege1 = get_elem_zip_with_eq leb known.splat.result known.args.v k 65 bk (grind_qf) ebk in
+    let ele1 = get_elem_zip_with_eq leb known.args.v known.splat-2.result k bk 90 ebk (grind_qf) in
+    let eu = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 65 bk) (leb bk 90) (grind_qf) (grind_qf) in
+    let ege2 = get_elem_zip_with_eq leb known.splat-3.result known.args.v k 97 bk (grind_qf) ebk in
+    let ele2 = get_elem_zip_with_eq leb known.args.v known.splat-4.result k bk 122 ebk (grind_qf) in
+    let el = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) k (leb 97 bk) (leb bk 122) (grind_qf) (grind_qf) in
+    let ege3 = get_elem_zip_with_eq leb known.splat-5.result known.args.v k 48 bk (grind_qf) ebk in
+    let ele3 = get_elem_zip_with_eq leb known.args.v known.splat-6.result k bk 57 ebk (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) k (leb 48 bk) (leb bk 57) (grind_qf) (grind_qf) in
+    let ep = get_elem_zip_with_eq eqb known.args.v known.splat-7.result k bk 43 ebk (grind_qf) in
+    let es = get_elem_zip_with_eq eqb known.args.v known.splat-8.result k bk 47 ebk (grind_qf) in
+    let eo1 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitand-is_upper.result) (bools known.bitand-is_lower.result) k (leb 65 bk && leb bk 90) (leb 97 bk && leb bk 122) (grind_qf) (grind_qf) in
+    let eo2 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor.result) (bools known.bitand-is_digit.result) k ((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) (leb 48 bk && leb bk 57) (grind_qf) (grind_qf) in
+    let eo3 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-is_plus.result) k (((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) || (leb 48 bk && leb bk 57)) (eqb bk 43) (grind_qf) (grind_qf) in
+    let eo4 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-3.result) (bools known.simd_eq-is_slash.result) k ((((leb 65 bk && leb bk 90) || (leb 97 bk && leb bk 122)) || (leb 48 bk && leb bk 57)) || eqb bk 43) (eqb bk 47) (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  let lge1 = len_zip_with leb known.splat.result known.args.v (grind_qf) in
+  let lle1 = len_zip_with leb known.args.v known.splat-2.result (grind_qf) in
+  let lu = len_zip_with (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) (grind_qf) in
+  let lge2 = len_zip_with leb known.splat-3.result known.args.v (grind_qf) in
+  let lle2 = len_zip_with leb known.args.v known.splat-4.result (grind_qf) in
+  let ll = len_zip_with (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) (grind_qf) in
+  let lge3 = len_zip_with leb known.splat-5.result known.args.v (grind_qf) in
+  let lle3 = len_zip_with leb known.args.v known.splat-6.result (grind_qf) in
+  let ld = len_zip_with (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) (grind_qf) in
+  let lp = len_zip_with eqb known.args.v known.splat-7.result (grind_qf) in
+  let ls = len_zip_with eqb known.args.v known.splat-8.result (grind_qf) in
+  let lo1 = len_zip_with (λ a b. a || b) (bools known.bitand-is_upper.result) (bools known.bitand-is_lower.result) (grind_qf) in
+  let lo2 = len_zip_with (λ a b. a || b) (bools known.bitor.result) (bools known.bitand-is_digit.result) (grind_qf) in
+  let lo3 = len_zip_with (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-is_plus.result) (grind_qf) in
+  let lo4 = len_zip_with (λ a b. a || b) (bools known.bitor-3.result) (bools known.simd_eq-is_slash.result) (grind_qf) in
+  let hall = simd_all_eq_all_b64 known.args.v (bools known.bitor-4.result) 0 16 (grind_qf) (λ k hk. let h = hmask k hk in grind_qf) in
+  let hall_true : all_b64_chars known.args.v 0 16 ≡ true = grind_qf in
+  let hsex : (i : ℕ) → i < 16 → (get_elem? known.add-sextets.result i ≡ some (sextet_val (idx_u8 known.args.v i))) × (sextet_val (idx_u8 known.args.v i) < 64) = λ i hi.
+    let bi = get_or known.args.v i 0 in
+    let ebi = elem_of_lt known.args.v i (grind_qf) in
+    let hbi = known.ranges.v-lanes i hi in
+    let hok = all_b64_at known.args.v 0 16 i hi hall_true in
+    let rA = get_elem_replicate 16 65 i hi in
+    let rZ = get_elem_replicate 16 90 i hi in
+    let ra = get_elem_replicate 16 97 i hi in
+    let rz = get_elem_replicate 16 122 i hi in
+    let r0 = get_elem_replicate 16 48 i hi in
+    let r9 = get_elem_replicate 16 57 i hi in
+    let rp = get_elem_replicate 16 43 i hi in
+    let rs = get_elem_replicate 16 47 i hi in
+    let ege1 = get_elem_zip_with_eq leb known.splat.result known.args.v i 65 bi (grind_qf) ebi in
+    let ele1 = get_elem_zip_with_eq leb known.args.v known.splat-2.result i bi 90 ebi (grind_qf) in
+    let eu = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) i (leb 65 bi) (leb bi 90) (grind_qf) (grind_qf) in
+    let ege2 = get_elem_zip_with_eq leb known.splat-3.result known.args.v i 97 bi (grind_qf) ebi in
+    let ele2 = get_elem_zip_with_eq leb known.args.v known.splat-4.result i bi 122 ebi (grind_qf) in
+    let el = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) i (leb 97 bi) (leb bi 122) (grind_qf) (grind_qf) in
+    let ege3 = get_elem_zip_with_eq leb known.splat-5.result known.args.v i 48 bi (grind_qf) ebi in
+    let ele3 = get_elem_zip_with_eq leb known.args.v known.splat-6.result i bi 57 ebi (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) i (leb 48 bi) (leb bi 57) (grind_qf) (grind_qf) in
+    let ep = get_elem_zip_with_eq eqb known.args.v known.splat-7.result i bi 43 ebi (grind_qf) in
+    let es = get_elem_zip_with_eq eqb known.args.v known.splat-8.result i bi 47 ebi (grind_qf) in
+    let ro0 = get_elem_replicate 16 0 i hi in
+    let ro1 = get_elem_replicate 16 191 i hi in
+    let ro2 = get_elem_replicate 16 185 i hi in
+    let ro3 = get_elem_replicate 16 4 i hi in
+    let ro4 = get_elem_replicate 16 19 i hi in
+    let ro5 = get_elem_replicate 16 16 i hi in
+    let is_u = leb 65 bi && leb bi 90 in
+    let is_l = leb 97 bi && leb bi 122 in
+    let is_d = leb 48 bi && leb bi 57 in
+    let is_p = eqb bi 43 in
+    let is_s = eqb bi 47 in
+    let o1 = cond is_u 191 0 in
+    let o2 = cond is_l 185 o1 in
+    let o3 = cond is_d 4 o2 in
+    let o4 = cond is_p 19 o3 in
+    let o5 = cond is_s 16 o4 in
+    let es1 = get_elem_select_lanes (bools known.bitand-is_upper.result) known.splat-9.result known.splat-off.result i is_u 191 0 (grind_qf) (grind_qf) (grind_qf) in
+    let es2 = get_elem_select_lanes (bools known.bitand-is_lower.result) known.splat-10.result known.select-off.result i is_l 185 o1 (grind_qf) (grind_qf) (grind_qf) in
+    let es3 = get_elem_select_lanes (bools known.bitand-is_digit.result) known.splat-11.result known.select-off-2.result i is_d 4 o2 (grind_qf) (grind_qf) (grind_qf) in
+    let es4 = get_elem_select_lanes (bools known.simd_eq-is_plus.result) known.splat-12.result known.select-off-3.result i is_p 19 o3 (grind_qf) (grind_qf) (grind_qf) in
+    let es5 = get_elem_select_lanes (bools known.simd_eq-is_slash.result) known.splat-13.result known.select-off-4.result i is_s 16 o4 (grind_qf) (grind_qf) (grind_qf) in
+    let eadd = get_elem_zip_with_eq (λ a b. (a + b) % 256) known.args.v known.select-off-5.result i bi o5 ebi (grind_qf) in
+    let hmula = mula_dec_lane bi (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  let hbytes : (k : ℕ) → k < 12 → get_elem? known.to_array.result k ≡ some (decode_quad_byte (idx_u8 known.args.v ((k / 3) * 4)) (idx_u8 known.args.v ((k / 3) * 4 + 1)) (idx_u8 known.args.v ((k / 3) * 4 + 2)) (idx_u8 known.args.v ((k / 3) * 4 + 3)) (k % 3)) = λ k hk.
+    let q = k / 3 in
+    let v0 = sextet_val (idx_u8 known.args.v (q * 4)) in
+    let v1 = sextet_val (idx_u8 known.args.v (q * 4 + 1)) in
+    let v2 = sextet_val (idx_u8 known.args.v (q * 4 + 2)) in
+    let v3 = sextet_val (idx_u8 known.args.v (q * 4 + 3)) in
+    let hs0 = hsex (q * 4) (grind_qf) in
+    let hs1 = hsex (q * 4 + 1) (grind_qf) in
+    let hs2 = hsex (q * 4 + 2) (grind_qf) in
+    let hs3 = hsex (q * 4 + 3) (grind_qf) in
+    let hflb = known.from_le_bytes-w.ensures.value q (grind_qf) in
+    let wq = get_or known.from_le_bytes-w.result q 0 in
+    let ewq = elem_of_lt known.from_le_bytes-w.result q (grind_qf) in
+    let hw_rng = known.from_le_bytes-w.range-lanes q (grind_qf) in
+    let ht4 = take4_eq known.add-sextets.result (4 * q) (wq % 256) (wq / 256 % 256) (wq / 65536 % 256) (wq / 16777216 % 256) (grind_qf) in
+    let hwq = le4_to_nat wq v0 v1 v2 v3 (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+    let rm8 = get_elem_replicate 4 255 q (grind_qf) in
+    let r8 = get_elem_replicate 4 8 q (grind_qf) in
+    let r16 = get_elem_replicate 4 16 q (grind_qf) in
+    let r24 = get_elem_replicate 4 24 q (grind_qf) in
+    let es0 = get_elem_zip_with_eq bit_and known.from_le_bytes-w.result known.splat-m8.result q wq 255 ewq (grind_qf) in
+    let eshr1 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.from_le_bytes-w.result known.splat-14.result q wq 8 ewq (grind_qf) in
+    let es1 = get_elem_zip_with_eq bit_and known.shr.result known.splat-m8.result q (wq / 256) 255 (grind_qf) (grind_qf) in
+    let eshr2 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.from_le_bytes-w.result known.splat-15.result q wq 16 ewq (grind_qf) in
+    let es2 = get_elem_zip_with_eq bit_and known.shr-2.result known.splat-m8.result q (wq / 65536) 255 (grind_qf) (grind_qf) in
+    let es3 = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.from_le_bytes-w.result known.splat-16.result q wq 24 ewq (grind_qf) in
+    let ha0 = and_8_mask wq in
+    let ha1 = and_8_mask (wq / 256) in
+    let ha2 = and_8_mask (wq / 65536) in
+    let r18 = get_elem_replicate 4 18 q (grind_qf) in
+    let r12 = get_elem_replicate 4 12 q (grind_qf) in
+    let r6 = get_elem_replicate 4 6 q (grind_qf) in
+    let eshl0 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s0.result known.splat-17.result q v0 18 (grind_qf) (grind_qf) in
+    let eshl1 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s1.result known.splat-18.result q v1 12 (grind_qf) (grind_qf) in
+    let eshl2 = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.bitand-s2.result known.splat-19.result q v2 6 (grind_qf) (grind_qf) in
+    let eor1 = get_elem_zip_with_eq bit_or known.shl.result known.shl-2.result q (v0 * 262144) (v1 * 4096) (grind_qf) (grind_qf) in
+    let eor2 = get_elem_zip_with_eq bit_or known.bitor-5.result known.shl-3.result q (bit_or (v0 * 262144) (v1 * 4096)) (v2 * 64) (grind_qf) (grind_qf) in
+    let eor3 = get_elem_zip_with_eq bit_or known.bitor-6.result known.shr-s3.result q (bit_or (bit_or (v0 * 262144) (v1 * 4096)) (v2 * 64)) v3 (grind_qf) (grind_qf) in
+    let hpack = pack4_sextets v0 v1 v2 v3 (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+    let comb = unpack_quad_0 v0 v1 v2 v3 in
+    let hgor = get_or_from_elem known.bitor-combined.result q comb (grind_qf) in
+    let htlb = known.to_le_bytes.ensures.value q (grind_qf) in
+    let htb = take4_eq known.to_le_bytes.result (4 * q) (comb % 256) (comb / 256 % 256) (comb / 65536 % 256) (comb / 16777216 % 256) (grind_qf) in
+    let hix = sw_dec_idx k hk in
+    let esw = get_elem_map_eq (λ ix. get_or known.to_le_bytes.result ix 0) known.from_array-pack_shuf.result k (q * 4 + (2 - k % 3)) (grind_qf) in
+    let hg0 = get_or_from_elem known.to_le_bytes.result (4 * q) (comb % 256) (grind_qf) in
+    let hg1 = get_or_from_elem known.to_le_bytes.result (4 * q + 1) (comb / 256 % 256) (grind_qf) in
+    let hg2 = get_or_from_elem known.to_le_bytes.result (4 * q + 2) (comb / 65536 % 256) (grind_qf) in
+    grind_qf
+  in
+  (hall_true, hbytes)
+
+-- ── Non-SIMD loop proofs (`encode_simd_bytes`, `encode`, `decode`) ──────────
+
+pub encode_simd_bytes-loop-c-preserved : encode_simd_bytes-loop-c-preserved-goal {𝓁}
+encode_simd_bytes-loop-c-preserved known =
+  let start = known.loop-c.c * 16 in
+  let hlen_t = len_take start known.loop-c.dst (grind_qf) in
+  let hlen_d = len_drop (start + 16) known.loop-c.dst in
+  let hlen1 = len_append (take start known.loop-c.dst) known.to_array-chunk_at_mut.result in
+  let hlen2 = len_append (take start known.loop-c.dst ++ known.to_array-chunk_at_mut.result) (drop (start + 16) known.loop-c.dst) in
+  let hlen_ok : length known.borrow-chunk_at_mut.new ≡ known.out_len.result = grind_qf in
+  let hbytes : (j : ℕ) → j < known.c.result * 16 → get_elem? known.borrow-chunk_at_mut.new j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+    let ha1 = get_elem_append_left (take start known.loop-c.dst ++ known.to_array-chunk_at_mut.result) (drop (start + 16) known.loop-c.dst) j (grind_qf) in
+    split_lt j start
+      (λ hlt.
+        let ha2 = get_elem_append_left (take start known.loop-c.dst) known.to_array-chunk_at_mut.result j (grind_qf) in
+        let ht = get_elem_take start known.loop-c.dst j (grind_qf) in
+        let hp = known.loop-c.invariant.2 j (grind_qf) in
+        grind_qf)
+      (λ hge.
+        let k = j - start in
+        let ha2 = get_elem_append_right (take start known.loop-c.dst) known.to_array-chunk_at_mut.result j (grind_qf) in
+        let hs = known.simd_encode_12-ascii.ensures.value k (grind_qf) in
+        let d0 = get_elem_drop (known.loop-c.c * 12) known.args.data.now ((k / 4) * 3) in
+        let d1 = get_elem_drop (known.loop-c.c * 12) known.args.data.now ((k / 4) * 3 + 1) in
+        let d2 = get_elem_drop (known.loop-c.c * 12) known.args.data.now ((k / 4) * 3 + 2) in
+        let t0 = get_elem_take 16 (drop (known.loop-c.c * 12) known.args.data.now) ((k / 4) * 3) (grind_qf) in
+        let t1 = get_elem_take 16 (drop (known.loop-c.c * 12) known.args.data.now) ((k / 4) * 3 + 1) (grind_qf) in
+        let t2 = get_elem_take 16 (drop (known.loop-c.c * 12) known.args.data.now) ((k / 4) * 3 + 2) (grind_qf) in
+        grind_qf)
+  in
+  (grind_qf, hlen_ok, hbytes)
+
+pub encode_simd_bytes-loop-t-preserved : encode_simd_bytes-loop-t-preserved-goal {𝓁}
+encode_simd_bytes-loop-t-preserved known =
+  let d0 = known.d_off.result in
+  let l0 = len_set known.loop-t.dst d0 known.alpha_lut-dst.result in
+  let l1 = len_set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result in
+  let l2 = len_set (set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result) (d0 + 2) known.alpha_lut-dst-3.result in
+  let l3 = len_set (set (set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result) (d0 + 2) known.alpha_lut-dst-3.result) (d0 + 3) known.alpha_lut-dst-4.result in
+  let hbytes : (j : ℕ) → j < known.t.result * 4 →
+    get_elem? (set (set (set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result) (d0 + 2) known.alpha_lut-dst-3.result) (d0 + 3) known.alpha_lut-dst-4.result) j
+      ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+    let s3 = get_elem_set (set (set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result) (d0 + 2) known.alpha_lut-dst-3.result) (d0 + 3) known.alpha_lut-dst-4.result j (grind_qf) in
+    let s2 = get_elem_set (set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result) (d0 + 2) known.alpha_lut-dst-3.result j (grind_qf) in
+    let s1 = get_elem_set (set known.loop-t.dst d0 known.alpha_lut-dst.result) (d0 + 1) known.alpha_lut-dst-2.result j (grind_qf) in
+    let s0 = get_elem_set known.loop-t.dst d0 known.alpha_lut-dst.result j (grind_qf) in
+    split_lt j d0
+      (λ hlt.
+        let hp = known.loop-t.invariant.2 j (grind_qf) in
+        grind_qf)
+      (λ hge. grind_qf)
+  in
+  (grind_qf, grind_qf, hbytes)
+
+pub encode_simd_bytes-returns : encode_simd_bytes-returns-goal {𝓁}
+encode_simd_bytes-returns known =
+  let d0 = known.d_off.result in
+  elim known.if-rem-eq1.branch [
+    | inl w1 ↦
+        let l0 = len_set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result in
+        let l1 = len_set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result in
+        let l2 = len_set (set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result) (d0 + 2) 61 in
+        let l3 = len_set (set (set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result) (d0 + 2) 61) (d0 + 3) 61 in
+        let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.borrow-as_mut_slice.new j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+          let s3 = get_elem_set (set (set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result) (d0 + 2) 61) (d0 + 3) 61 j (grind_qf) in
+          let s2 = get_elem_set (set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result) (d0 + 2) 61 j (grind_qf) in
+          let s1 = get_elem_set (set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result) (d0 + 1) w1.alpha_lut-dst-then-rem-eq1-2.result j (grind_qf) in
+          let s0 = get_elem_set known.loop-t.dst d0 w1.alpha_lut-dst-then-rem-eq1.result j (grind_qf) in
+          split_lt j d0 (λ hlt. let hp = known.loop-t.invariant.2 j (grind_qf) in grind_qf) (λ hge. grind_qf)
+        in
+        (grind_qf, hbytes)
+    | inr wno1 ↦
+        elim wno1.if-rem-eq2.branch [
+          | inl w2 ↦
+              let l0 = len_set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result in
+              let l1 = len_set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result in
+              let l2 = len_set (set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result) (d0 + 2) w2.alpha_lut-dst-then-rem-eq2-3.result in
+              let l3 = len_set (set (set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result) (d0 + 2) w2.alpha_lut-dst-then-rem-eq2-3.result) (d0 + 3) 61 in
+              let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.borrow-as_mut_slice.new j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+                let s3 = get_elem_set (set (set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result) (d0 + 2) w2.alpha_lut-dst-then-rem-eq2-3.result) (d0 + 3) 61 j (grind_qf) in
+                let s2 = get_elem_set (set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result) (d0 + 2) w2.alpha_lut-dst-then-rem-eq2-3.result j (grind_qf) in
+                let s1 = get_elem_set (set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result) (d0 + 1) w2.alpha_lut-dst-then-rem-eq2-2.result j (grind_qf) in
+                let s0 = get_elem_set known.loop-t.dst d0 w2.alpha_lut-dst-then-rem-eq2.result j (grind_qf) in
+                split_lt j d0 (λ hlt. let hp = known.loop-t.invariant.2 j (grind_qf) in grind_qf) (λ hge. grind_qf)
+              in
+              (grind_qf, hbytes)
+          | inr w0 ↦
+              let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.borrow-as_mut_slice.new j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+                let hp = known.loop-t.invariant.2 j (grind_qf) in
+                grind_qf
+              in
+              (grind_qf, hbytes)
+        ]
+  ]
+
+pub encode-loop-t-preserved : encode-loop-t-preserved-goal {𝓁}
+encode-loop-t-preserved known =
+  let l1 = len_append known.loop-t.out (known.alpha_lut.result ∷ []) in
+  let l2 = len_append known.borrow-push.new (known.alpha_lut-2.result ∷ []) in
+  let l3 = len_append known.borrow-push-2.new (known.alpha_lut-3.result ∷ []) in
+  let l4 = len_append known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) in
+  let hbytes : (j : ℕ) → j < known.t.result * 4 → get_elem? known.borrow-push-4.new j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+    let base = known.loop-t.t * 4 in
+    split_lt j base
+      (λ hlt.
+        let a4 = get_elem_append_left known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) j (grind_qf) in
+        let a3 = get_elem_append_left known.borrow-push-2.new (known.alpha_lut-3.result ∷ []) j (grind_qf) in
+        let a2 = get_elem_append_left known.borrow-push.new (known.alpha_lut-2.result ∷ []) j (grind_qf) in
+        let a1 = get_elem_append_left known.loop-t.out (known.alpha_lut.result ∷ []) j (grind_qf) in
+        let hp = known.loop-t.invariant.2 j hlt in
+        grind_qf)
+      (λ hge.
+        split_lt j (base + 1)
+          (λ h0.
+            let a4 = get_elem_append_left known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) j (grind_qf) in
+            let a3 = get_elem_append_left known.borrow-push-2.new (known.alpha_lut-3.result ∷ []) j (grind_qf) in
+            let a2 = get_elem_append_left known.borrow-push.new (known.alpha_lut-2.result ∷ []) j (grind_qf) in
+            let a1 = get_elem_append_right known.loop-t.out (known.alpha_lut.result ∷ []) j (grind_qf) in
+            grind_qf)
+          (λ h0g.
+            split_lt j (base + 2)
+              (λ h1.
+                let a4 = get_elem_append_left known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) j (grind_qf) in
+                let a3 = get_elem_append_left known.borrow-push-2.new (known.alpha_lut-3.result ∷ []) j (grind_qf) in
+                let a2 = get_elem_append_right known.borrow-push.new (known.alpha_lut-2.result ∷ []) j (grind_qf) in
+                grind_qf)
+              (λ h1g.
+                split_lt j (base + 3)
+                  (λ h2.
+                    let a4 = get_elem_append_left known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) j (grind_qf) in
+                    let a3 = get_elem_append_right known.borrow-push-2.new (known.alpha_lut-3.result ∷ []) j (grind_qf) in
+                    grind_qf)
+                  (λ h2g.
+                    let a4 = get_elem_append_right known.borrow-push-3.new (known.alpha_lut-4.result ∷ []) j (grind_qf) in
+                    grind_qf))))
+  in
+  (grind_qf, grind_qf, hbytes)
+
+pub encode-returns : encode-returns-goal {𝓁}
+encode-returns known =
+  let base = known.loop-t.t * 4 in
+  elim known.if-rem-eq1.branch [
+    | inl w1 ↦
+        let l1 = len_append known.loop-t.out (w1.alpha_lut-then-rem-eq1.result ∷ []) in
+        let l2 = len_append w1.borrow-push-then-rem-eq1.new (w1.alpha_lut-then-rem-eq1-2.result ∷ []) in
+        let l3 = len_append w1.borrow-push-then-rem-eq1-2.new (61 ∷ []) in
+        let l4 = len_append w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) in
+        let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.if-rem-eq1.out j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+          split_lt j base
+            (λ hlt.
+              let a4 = get_elem_append_left w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) j (grind_qf) in
+              let a3 = get_elem_append_left w1.borrow-push-then-rem-eq1-2.new (61 ∷ []) j (grind_qf) in
+              let a2 = get_elem_append_left w1.borrow-push-then-rem-eq1.new (w1.alpha_lut-then-rem-eq1-2.result ∷ []) j (grind_qf) in
+              let a1 = get_elem_append_left known.loop-t.out (w1.alpha_lut-then-rem-eq1.result ∷ []) j (grind_qf) in
+              let hp = known.loop-t.invariant.2 j hlt in
+              grind_qf)
+            (λ hge.
+              split_lt j (base + 1)
+                (λ h0.
+                  let a4 = get_elem_append_left w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) j (grind_qf) in
+                  let a3 = get_elem_append_left w1.borrow-push-then-rem-eq1-2.new (61 ∷ []) j (grind_qf) in
+                  let a2 = get_elem_append_left w1.borrow-push-then-rem-eq1.new (w1.alpha_lut-then-rem-eq1-2.result ∷ []) j (grind_qf) in
+                  let a1 = get_elem_append_right known.loop-t.out (w1.alpha_lut-then-rem-eq1.result ∷ []) j (grind_qf) in
+                  grind_qf)
+                (λ h0g.
+                  split_lt j (base + 2)
+                    (λ h1.
+                      let a4 = get_elem_append_left w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) j (grind_qf) in
+                      let a3 = get_elem_append_left w1.borrow-push-then-rem-eq1-2.new (61 ∷ []) j (grind_qf) in
+                      let a2 = get_elem_append_right w1.borrow-push-then-rem-eq1.new (w1.alpha_lut-then-rem-eq1-2.result ∷ []) j (grind_qf) in
+                      grind_qf)
+                    (λ h1g.
+                      split_lt j (base + 3)
+                        (λ h2.
+                          let a4 = get_elem_append_left w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) j (grind_qf) in
+                          let a3 = get_elem_append_right w1.borrow-push-then-rem-eq1-2.new (61 ∷ []) j (grind_qf) in
+                          grind_qf)
+                        (λ h2g.
+                          let a4 = get_elem_append_right w1.borrow-push-then-rem-eq1-3.new (61 ∷ []) j (grind_qf) in
+                          grind_qf))))
+        in
+        (grind_qf, hbytes)
+    | inr wno1 ↦
+        elim wno1.if-rem-eq2.branch [
+          | inl w2 ↦
+              let l1 = len_append known.loop-t.out (w2.alpha_lut-then-rem-eq2.result ∷ []) in
+              let l2 = len_append w2.borrow-push-then-rem-eq2.new (w2.alpha_lut-then-rem-eq2-2.result ∷ []) in
+              let l3 = len_append w2.borrow-push-then-rem-eq2-2.new (w2.alpha_lut-then-rem-eq2-3.result ∷ []) in
+              let l4 = len_append w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) in
+              let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.if-rem-eq1.out j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+                split_lt j base
+                  (λ hlt.
+                    let a4 = get_elem_append_left w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) j (grind_qf) in
+                    let a3 = get_elem_append_left w2.borrow-push-then-rem-eq2-2.new (w2.alpha_lut-then-rem-eq2-3.result ∷ []) j (grind_qf) in
+                    let a2 = get_elem_append_left w2.borrow-push-then-rem-eq2.new (w2.alpha_lut-then-rem-eq2-2.result ∷ []) j (grind_qf) in
+                    let a1 = get_elem_append_left known.loop-t.out (w2.alpha_lut-then-rem-eq2.result ∷ []) j (grind_qf) in
+                    let hp = known.loop-t.invariant.2 j hlt in
+                    grind_qf)
+                  (λ hge.
+                    split_lt j (base + 1)
+                      (λ h0.
+                        let a4 = get_elem_append_left w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) j (grind_qf) in
+                        let a3 = get_elem_append_left w2.borrow-push-then-rem-eq2-2.new (w2.alpha_lut-then-rem-eq2-3.result ∷ []) j (grind_qf) in
+                        let a2 = get_elem_append_left w2.borrow-push-then-rem-eq2.new (w2.alpha_lut-then-rem-eq2-2.result ∷ []) j (grind_qf) in
+                        let a1 = get_elem_append_right known.loop-t.out (w2.alpha_lut-then-rem-eq2.result ∷ []) j (grind_qf) in
+                        grind_qf)
+                      (λ h0g.
+                        split_lt j (base + 2)
+                          (λ h1.
+                            let a4 = get_elem_append_left w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) j (grind_qf) in
+                            let a3 = get_elem_append_left w2.borrow-push-then-rem-eq2-2.new (w2.alpha_lut-then-rem-eq2-3.result ∷ []) j (grind_qf) in
+                            let a2 = get_elem_append_right w2.borrow-push-then-rem-eq2.new (w2.alpha_lut-then-rem-eq2-2.result ∷ []) j (grind_qf) in
+                            grind_qf)
+                          (λ h1g.
+                            split_lt j (base + 3)
+                              (λ h2.
+                                let a4 = get_elem_append_left w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) j (grind_qf) in
+                                let a3 = get_elem_append_right w2.borrow-push-then-rem-eq2-2.new (w2.alpha_lut-then-rem-eq2-3.result ∷ []) j (grind_qf) in
+                                grind_qf)
+                              (λ h2g.
+                                let a4 = get_elem_append_right w2.borrow-push-then-rem-eq2-3.new (61 ∷ []) j (grind_qf) in
+                                grind_qf))))
+              in
+              (grind_qf, hbytes)
+          | inr w0 ↦
+              let hbytes : (j : ℕ) → j < EncodedLen (length known.args.data.now) → get_elem? known.if-rem-eq1.out j ≡ some (encode_byte_at known.args.data.now j) = λ j hj.
+                let hp = known.loop-t.invariant.2 j (grind_qf) in
+                grind_qf
+              in
+              (grind_qf, hbytes)
+        ]
+  ]
+
+pub decode-loop-c-init : decode-loop-c-init-goal {𝓁}
+unfolding all_b64_chars
+decode-loop-c-init known = grind_qf
+
+pub decode-returns-in-None : decode-returns-in-None-goal {𝓁}
+decode-returns-in-None known =
+  let hext = all_b64_ext known.from_slice-v.result known.args.input.now 0 (known.loop-c.c * 16) 16 (λ k hk.
+    let ht = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) k hk in
+    let hd = get_elem_drop (known.loop-c.c * 16) known.args.input.now k in
+    grind_qf) in
+  let h1 = all_b64_concat known.args.input.now 0 (known.loop-c.c * 16) (known.unpadded.result - known.loop-c.c * 16) in
+  let h2 = all_b64_concat known.args.input.now (known.loop-c.c * 16) 16 (known.unpadded.result - known.loop-c.c * 16 - 16) in
+  grind_qf
+
+simd_dec_some : (o : Option (List ℕ)) → (v arr : List ℕ)
+  → (o ≡ some arr)
+  → (elim o [
+      | none ↦ all_b64_chars v 0 16 ≡ false
+      | some a ↦
+          (all_b64_chars v 0 16 ≡ true)
+          × ((k : ℕ) → k < 12 →
+              get_elem? a k ≡ some (decode_quad_byte
+                  (idx_u8 v ((k / 3) * 4))
+                  (idx_u8 v ((k / 3) * 4 + 1))
+                  (idx_u8 v ((k / 3) * 4 + 2))
+                  (idx_u8 v ((k / 3) * 4 + 3))
+                  (k % 3)))
+    ])
+  → (all_b64_chars v 0 16 ≡ true)
+    × ((k : ℕ) → k < 12 →
+        get_elem? arr k ≡ some (decode_quad_byte
+            (idx_u8 v ((k / 3) * 4))
+            (idx_u8 v ((k / 3) * 4 + 1))
+            (idx_u8 v ((k / 3) * 4 + 2))
+            (idx_u8 v ((k / 3) * 4 + 3))
+            (k % 3)))
+simd_dec_some none v arr heq hp = grind_qf
+simd_dec_some (some a) v arr heq hp =
+  let h1 : all_b64_chars v 0 16 ≡ true = hp.0 in
+  let h2 : (k : ℕ) → k < 12 → get_elem? arr k ≡ some (decode_quad_byte (idx_u8 v ((k / 3) * 4)) (idx_u8 v ((k / 3) * 4 + 1)) (idx_u8 v ((k / 3) * 4 + 2)) (idx_u8 v ((k / 3) * 4 + 3)) (k % 3)) = λ k hk.
+    let hk0 = hp.1 k hk in
+    grind_qf
+  in
+  (h1, h2)
+
+decode_tag_invalid_char : (bs : List ℕ) → (p : ℕ)
+  → (0 < length bs) → (pad_count_spec bs ≡ p) → (p < 3)
+  → ((length bs - p) % 4 ≡ 0 ⊎ (length bs - p) % 4 ≡ 2 ⊎ (length bs - p) % 4 ≡ 3)
+  → ((p ≡ 0) ⊎ (length bs % 4 ≡ 0))
+  → (all_b64_chars bs 0 (length bs - p) ≡ false)
+  → decode_tag bs ≡ 2
+decode_tag_invalid_char bs p hn hp hp3 hrem hpad hall = grind_qf
+
+decode_quad_write : (bs dst : List ℕ) → (q full_quads v0 v1 v2 v3 comb j : ℕ)
+  → (q < full_quads) → (full_quads ≡ (length bs - pad_count_spec bs) / 4)
+  → (q * 3 ≤ j) → (j < (q + 1) * 3)
+  → (v0 ≡ sextet_val (idx_u8 bs (q * 4)))
+  → (v1 ≡ sextet_val (idx_u8 bs (q * 4 + 1)))
+  → (v2 ≡ sextet_val (idx_u8 bs (q * 4 + 2)))
+  → (v3 ≡ sextet_val (idx_u8 bs (q * 4 + 3)))
+  → (comb ≡ v0 * 262144 + v1 * 4096 + v2 * 64 + v3)
+  → (q * 3 + 2 < length dst)
+  → get_elem? (set (set (set dst (q * 3) ((comb / 65536) % 256)) (q * 3 + 1) ((comb / 256) % 256)) (q * 3 + 2) (comb % 256)) j
+      ≡ some (decode_byte_at bs j)
+decode_quad_write bs dst q fq v0 v1 v2 v3 comb j hq hfq hj1 hj2 hv0 hv1 hv2 hv3 hcomb hlen =
+  let d0 = q * 3 in
+  let l0 = len_set dst d0 ((comb / 65536) % 256) in
+  let l1 = len_set (set dst d0 ((comb / 65536) % 256)) (d0 + 1) ((comb / 256) % 256) in
+  let s2 = get_elem_set (set (set dst d0 ((comb / 65536) % 256)) (d0 + 1) ((comb / 256) % 256)) (d0 + 2) (comb % 256) j (grind_qf) in
+  let s1 = get_elem_set (set dst d0 ((comb / 65536) % 256)) (d0 + 1) ((comb / 256) % 256) j (grind_qf) in
+  let s0 = get_elem_set dst d0 ((comb / 65536) % 256) j (grind_qf) in
+  grind_qf
+
+pub decode-loop-c-preserved : decode-loop-c-preserved-goal {𝓁}
+decode-loop-c-preserved known =
+  let start = known.loop-c.c * 12 in
+  let hlen_t = len_take start known.loop-c.dst (grind_qf) in
+  let hlen_d = len_drop (start + 16) known.loop-c.dst in
+  let hlen1 = len_append (take start known.loop-c.dst) known.in-Some.field-0 in
+  let hlen2 = len_append (take start known.loop-c.dst ++ known.in-Some.field-0) (drop (start + 16) known.loop-c.dst) in
+  let hext = all_b64_ext known.from_slice-v.result known.args.input.now 0 (known.loop-c.c * 16) 16 (λ k hk.
+    let ht = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) k hk in
+    let hd = get_elem_drop (known.loop-c.c * 16) known.args.input.now k in
+    grind_qf) in
+  let hdec = simd_dec_some known.simd_decode_16.result known.from_slice-v.result known.in-Some.field-0 known.in-Some.is known.simd_decode_16.ensures.value in
+  let hall = all_b64_concat known.args.input.now 0 (known.loop-c.c * 16) 16 in
+  let hbytes : (j : ℕ) → j < known.c.result * 12 → get_elem? known.borrow-chunk_at_mut.new j ≡ some (decode_byte_at known.args.input.now j) = λ j hj.
+    let ha1 = get_elem_append_left (take start known.loop-c.dst ++ known.in-Some.field-0) (drop (start + 16) known.loop-c.dst) j (grind_qf) in
+    split_lt j start
+      (λ hlt.
+        let ha2 = get_elem_append_left (take start known.loop-c.dst) known.in-Some.field-0 j (grind_qf) in
+        let ht = get_elem_take start known.loop-c.dst j (grind_qf) in
+        let hp = known.loop-c.invariant.3 j (grind_qf) in
+        grind_qf)
+      (λ hge.
+        let k = j - start in
+        let ha2 = get_elem_append_right (take start known.loop-c.dst) known.in-Some.field-0 j (grind_qf) in
+        let hs = hdec.1 k (grind_qf) in
+        let d0 = get_elem_drop (known.loop-c.c * 16) known.args.input.now ((k / 3) * 4) in
+        let d1 = get_elem_drop (known.loop-c.c * 16) known.args.input.now ((k / 3) * 4 + 1) in
+        let d2 = get_elem_drop (known.loop-c.c * 16) known.args.input.now ((k / 3) * 4 + 2) in
+        let d3 = get_elem_drop (known.loop-c.c * 16) known.args.input.now ((k / 3) * 4 + 3) in
+        let t0 = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) ((k / 3) * 4) (grind_qf) in
+        let t1 = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) ((k / 3) * 4 + 1) (grind_qf) in
+        let t2 = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) ((k / 3) * 4 + 2) (grind_qf) in
+        let t3 = get_elem_take 16 (drop (known.loop-c.c * 16) known.args.input.now) ((k / 3) * 4 + 3) (grind_qf) in
+        grind_qf)
+  in
+  (grind_qf, grind_qf, grind_qf, hbytes)
+
+pub decode-returns-then-v3-ge64 : decode-returns-then-v3-ge64-goal {𝓁}
+decode-returns-then-v3-ge64 known =
+  let hf : all_b64_chars known.args.input.now 0 known.unpadded.result ≡ false =
+    split_bool (is_b64_char (idx_u8 known.args.input.now known.s_off.result))
+      (λ h0. split_bool (is_b64_char (idx_u8 known.args.input.now (known.s_off.result + 1)))
+        (λ h1. split_bool (is_b64_char (idx_u8 known.args.input.now (known.s_off.result + 2)))
+          (λ h2. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_off.result + 3) (grind_qf) (grind_qf))
+          (λ h2. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_off.result + 2) (grind_qf) (grind_qf)))
+        (λ h1. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_off.result + 1) (grind_qf) (grind_qf)))
+      (λ h0. all_b64_false_at known.args.input.now 0 known.unpadded.result known.s_off.result (grind_qf) (grind_qf))
+  in
+  let htag = decode_tag_invalid_char known.args.input.now known.after-if-n-ge1.pad_count (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf only (htag)
+
+pub decode-loop-q-preserved : decode-loop-q-preserved-goal {𝓁}
+decode-loop-q-preserved known =
+  let d0 = known.d_off.result in
+  let l0 = len_set known.loop-q.dst d0 ((known.comb.result / 65536) % 256) in
+  let l1 = len_set (set known.loop-q.dst d0 ((known.comb.result / 65536) % 256)) (d0 + 1) ((known.comb.result / 256) % 256) in
+  let l2 = len_set (set (set known.loop-q.dst d0 ((known.comb.result / 65536) % 256)) (d0 + 1) ((known.comb.result / 256) % 256)) (d0 + 2) (known.comb.result % 256) in
+  let h4 = all_b64_step4 known.args.input.now known.s_off.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let hall = all_b64_concat known.args.input.now 0 (known.loop-q.q * 4) 4 in
+  let hbytes : (j : ℕ) → j < known.q.result * 3 →
+    get_elem? (set (set (set known.loop-q.dst d0 ((known.comb.result / 65536) % 256)) (d0 + 1) ((known.comb.result / 256) % 256)) (d0 + 2) (known.comb.result % 256)) j
+      ≡ some (decode_byte_at known.args.input.now j) = λ j hj.
+    split_lt j d0
+      (λ hlt.
+        let s2 = get_elem_set (set (set known.loop-q.dst d0 ((known.comb.result / 65536) % 256)) (d0 + 1) ((known.comb.result / 256) % 256)) (d0 + 2) (known.comb.result % 256) j (grind_qf) in
+        let s1 = get_elem_set (set known.loop-q.dst d0 ((known.comb.result / 65536) % 256)) (d0 + 1) ((known.comb.result / 256) % 256) j (grind_qf) in
+        let s0 = get_elem_set known.loop-q.dst d0 ((known.comb.result / 65536) % 256) j (grind_qf) in
+        let hp = known.loop-q.invariant.3 j (grind_qf) in
+        grind_qf)
+      (λ hge.
+        let hq = decode_quad_write known.args.input.now known.loop-q.dst known.loop-q.q known.full_quads.result known.decode_lut-v0.result known.decode_lut-v1.result known.decode_lut-v2.result known.decode_lut-v3.result known.comb.result j (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+        grind_qf only (hq, known.d_off))
+  in
+  (grind_qf, grind_qf, grind_qf, hbytes)
+
+pub decode-returns-then-v1-ge64 : decode-returns-then-v1-ge64-goal {𝓁}
+decode-returns-then-v1-ge64 known =
+  let hf : all_b64_chars known.args.input.now 0 known.unpadded.result ≡ false =
+    split_bool (is_b64_char (idx_u8 known.args.input.now known.s_tail.result))
+      (λ h0. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_tail.result + 1) (grind_qf) (grind_qf))
+      (λ h0. all_b64_false_at known.args.input.now 0 known.unpadded.result known.s_tail.result (grind_qf) (grind_qf))
+  in
+  grind_qf
+
+pub decode-returns-then-v2-ge64 : decode-returns-then-v2-ge64-goal {𝓁}
+decode-returns-then-v2-ge64 known =
+  let hf : all_b64_chars known.args.input.now 0 known.unpadded.result ≡ false =
+    split_bool (is_b64_char (idx_u8 known.args.input.now known.s_tail.result))
+      (λ h0. split_bool (is_b64_char (idx_u8 known.args.input.now (known.s_tail.result + 1)))
+        (λ h1. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_tail.result + 2) (grind_qf) (grind_qf))
+        (λ h1. all_b64_false_at known.args.input.now 0 known.unpadded.result (known.s_tail.result + 1) (grind_qf) (grind_qf)))
+      (λ h0. all_b64_false_at known.args.input.now 0 known.unpadded.result known.s_tail.result (grind_qf) (grind_qf))
+  in
+  grind_qf
+
+pub decode-returns : decode-returns-goal {𝓁}
+decode-returns known =
+  let d0 = known.d_tail.result in
+  elim known.if-rem4-eq2-2.branch [
+    | inl w2 ↦
+        let h2 = all_b64_step2 known.args.input.now known.s_tail.result (grind_qf) (grind_qf) in
+        let hall = all_b64_concat known.args.input.now 0 (known.full_quads.result * 4) 2 in
+        let b0 = (w2.decode_lut-v0-then-rem4-eq2.result * 4 + w2.decode_lut-v1-then-rem4-eq2.result / 16) % 256 in
+        let l0 = len_set known.loop-q.dst d0 b0 in
+        let hbytes : (j : ℕ) → j < length known.borrow-as_mut_slice.new → get_elem? known.borrow-as_mut_slice.new j ≡ some (decode_byte_at known.args.input.now j) = λ j hj.
+          let s0 = get_elem_set known.loop-q.dst d0 b0 j (grind_qf) in
+          split_lt j d0 (λ hlt. let hp = known.loop-q.invariant.3 j (grind_qf) in grind_qf) (λ hge. grind_qf)
+        in
+        (grind_qf, grind_qf, hbytes)
+    | inr wno2 ↦
+        elim wno2.if-rem4-eq3-else-rem4-eq2.branch [
+          | inl w3 ↦
+              let h3 = all_b64_step3 known.args.input.now known.s_tail.result (grind_qf) (grind_qf) (grind_qf) in
+              let hall = all_b64_concat known.args.input.now 0 (known.full_quads.result * 4) 3 in
+              let b0 = (w3.decode_lut-v0-then-rem4-eq3.result * 4 + w3.decode_lut-v1-then-rem4-eq3.result / 16) % 256 in
+              let b1 = ((w3.decode_lut-v1-then-rem4-eq3.result % 16) * 16 + w3.decode_lut-v2-then-rem4-eq3.result / 4) % 256 in
+              let l0 = len_set known.loop-q.dst d0 b0 in
+              let l1 = len_set (set known.loop-q.dst d0 b0) (d0 + 1) b1 in
+              let hbytes : (j : ℕ) → j < length known.borrow-as_mut_slice.new → get_elem? known.borrow-as_mut_slice.new j ≡ some (decode_byte_at known.args.input.now j) = λ j hj.
+                let s1 = get_elem_set (set known.loop-q.dst d0 b0) (d0 + 1) b1 j (grind_qf) in
+                let s0 = get_elem_set known.loop-q.dst d0 b0 j (grind_qf) in
+                split_lt j d0 (λ hlt. let hp = known.loop-q.invariant.3 j (grind_qf) in grind_qf) (λ hge. grind_qf)
+              in
+              (grind_qf, grind_qf, hbytes)
+          | inr w0 ↦
+              let hbytes : (j : ℕ) → j < length known.borrow-as_mut_slice.new → get_elem? known.borrow-as_mut_slice.new j ≡ some (decode_byte_at known.args.input.now j) = λ j hj.
+                let hp = known.loop-q.invariant.3 j (grind_qf) in
+                grind_qf
+              in
+              (grind_qf, grind_qf, hbytes)
+        ]
+  ]
