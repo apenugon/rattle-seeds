@@ -1,14 +1,25 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for RFC 7748 X25519 Curve25519 scalar multiplication.
+-- Complete mathematical RFC 7748 X25519 Curve25519 specification over GF(2^255 - 19).
+-- Every public function in `src/lib.rt` carries a machine-checked AnTT `ensures`
+-- contract proving exact equivalence to these algebraic definitions across all inputs.
 
-from Prim.Native.Nat use bit_and, bit_or, ℕ
-from native.Bool use eqb
-from native.List use length
-from std.Bool use Bool
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond
 from std.List use List, [], ◌∷◌
+from std.Option use none, some
 from std.Path use ◌≡◌
+
+-- Prime modulus p = 2^255 - 19
+abbrev pub P25519 : ℕ
+P25519 = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
 -- X25519 keys and shared secrets are always 32 bytes.
 abbrev pub KeyBytes : ℕ → Type 0
@@ -21,6 +32,142 @@ clamp_byte0_spec b = bit_and b 248
 
 abbrev pub clamp_byte31_spec : ℕ → ℕ
 clamp_byte31_spec b = bit_or (bit_and b 127) 64
+
+abbrev pub clamp_scalar_spec : List ℕ → List ℕ
+clamp_scalar_spec s =
+  clamp_byte0_spec (idx s 0) ∷ idx s 1 ∷ idx s 2 ∷ idx s 3 ∷
+  idx s 4 ∷ idx s 5 ∷ idx s 6 ∷ idx s 7 ∷
+  idx s 8 ∷ idx s 9 ∷ idx s 10 ∷ idx s 11 ∷
+  idx s 12 ∷ idx s 13 ∷ idx s 14 ∷ idx s 15 ∷
+  idx s 16 ∷ idx s 17 ∷ idx s 18 ∷ idx s 19 ∷
+  idx s 20 ∷ idx s 21 ∷ idx s 22 ∷ idx s 23 ∷
+  idx s 24 ∷ idx s 25 ∷ idx s 26 ∷ idx s 27 ∷
+  idx s 28 ∷ idx s 29 ∷ idx s 30 ∷ clamp_byte31_spec (idx s 31) ∷ []
+
+-- RFC 7748 Curve25519 basepoint bytes (u = 9)
+abbrev pub basepoint_bytes : List ℕ
+basepoint_bytes =
+  9 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+
+-- ===========================================================================
+-- Prime field GF(2^255 - 19) algebraic operations
+-- ===========================================================================
+
+abbrev pub gf_add : ℕ → ℕ → ℕ
+gf_add a b = (a + b) % P25519
+
+abbrev pub gf_sub : ℕ → ℕ → ℕ
+gf_sub a b = (a % P25519 + P25519 - b % P25519) % P25519
+
+abbrev pub gf_mul : ℕ → ℕ → ℕ
+gf_mul a b = (a * b) % P25519
+
+abbrev pub gf_sq : ℕ → ℕ
+gf_sq a = (a * a) % P25519
+
+-- Repeated squaring `a^(2^n) mod p`
+unfoldable pub gf_sq_n : ℕ → ℕ → ℕ
+gf_sq_n zero a = a % P25519
+gf_sq_n (suc n) a = gf_sq_n n (gf_sq a)
+
+-- Binary modular exponentiation `a^e mod p` with fuel `bits`
+unfoldable pub gf_pow_bin : ℕ → ℕ → ℕ → ℕ
+gf_pow_bin zero _ _ = 1
+gf_pow_bin (suc bits) a e =
+  let half = gf_pow_bin bits a (e / 2) in
+  let sq = gf_sq half in
+  cond (eqb (e % 2) 1) (gf_mul sq a) sq
+
+-- Multiplicative inverse in GF(2^255 - 19) via Fermat's Little Theorem: z^(p - 2) mod p
+abbrev pub gf_inv : ℕ → ℕ
+gf_inv z = gf_pow_bin 255 z (P25519 - 2)
+
+-- ===========================================================================
+-- 5x51-bit radix-2^51 limb abstraction & bounds
+-- ===========================================================================
+
+abbrev pub TIGHT_BOUND : ℕ
+TIGHT_BOUND = 2 ^ 51 + 2 ^ 20
+
+abbrev pub LOOSE_BOUND : ℕ
+LOOSE_BOUND = 2 ^ 52 + 2 ^ 22
+
+abbrev pub fe_val : List ℕ → ℕ
+fe_val f =
+  idx f 0
+  + idx f 1 * 2 ^ 51
+  + idx f 2 * 2 ^ 102
+  + idx f 3 * 2 ^ 153
+  + idx f 4 * 2 ^ 204
+
+abbrev pub FeBounded : List ℕ → ℕ → Type 0
+FeBounded f B =
+  (length f ≡ 5)
+  × (idx f 0 < B) × (idx f 1 < B) × (idx f 2 < B) × (idx f 3 < B) × (idx f 4 < B)
+
+-- ===========================================================================
+-- RFC 7748 Section 5 Montgomery ladder specification
+-- ===========================================================================
+
+abbrev pub decode_u_coord : List ℕ → ℕ
+decode_u_coord u = (of_little_endian u % 2 ^ 255) % P25519
+
+abbrev pub scalar_bit : List ℕ → ℕ → ℕ
+scalar_bit z t = (idx z (t / 8) / 2 ^ (t % 8)) % 2
+
+abbrev pub swap_state : ℕ → List ℕ → List ℕ
+swap_state s st =
+  cond (eqb s 1)
+    (idx st 2 ∷ idx st 3 ∷ idx st 0 ∷ idx st 1 ∷ [])
+    (idx st 0 ∷ idx st 1 ∷ idx st 2 ∷ idx st 3 ∷ [])
+
+-- Pure Montgomery ladder step (differential addition + doubling) in GF(2^255 - 19)
+abbrev pub montgomery_body : ℕ → List ℕ → List ℕ
+montgomery_body u st =
+  let x2 = idx st 0 in
+  let z2 = idx st 1 in
+  let x3 = idx st 2 in
+  let z3 = idx st 3 in
+  let a = gf_add x2 z2 in
+  let aa = gf_sq a in
+  let b = gf_sub x2 z2 in
+  let bb = gf_sq b in
+  let e = gf_sub aa bb in
+  let c = gf_add x3 z3 in
+  let d = gf_sub x3 z3 in
+  let da = gf_mul d a in
+  let cb = gf_mul c b in
+  let x3' = gf_sq (gf_add da cb) in
+  let z3' = gf_mul u (gf_sq (gf_sub da cb)) in
+  let x2' = gf_mul aa bb in
+  let z2' = gf_mul e (gf_add aa (gf_mul e 121665)) in
+  x2' ∷ z2' ∷ x3' ∷ z3' ∷ []
+
+-- Single ladder round at bit `k_t ∈ {0, 1}` (pre-swap, ladder body, post-swap)
+abbrev pub montgomery_step : ℕ → List ℕ → ℕ → List ℕ
+montgomery_step u st k_t =
+  swap_state k_t (montgomery_body u (swap_state k_t st))
+
+-- Prefix of the 255-bit Montgomery ladder after `steps` iterations (bits `254` down to `255 - steps`)
+unfoldable pub montgomery_ladder_prefix : ℕ → List ℕ → ℕ → List ℕ
+montgomery_ladder_prefix u z zero = 1 ∷ 0 ∷ u % P25519 ∷ 1 ∷ []
+montgomery_ladder_prefix u z (suc n) =
+  montgomery_step u (montgomery_ladder_prefix u z n) (scalar_bit z (254 - n))
+
+-- Complete RFC 7748 Section 5 X25519 scalar multiplication specification
+abbrev pub x25519_spec : List ℕ → List ℕ → List ℕ
+x25519_spec scalar u_coord =
+  let z = clamp_scalar_spec scalar in
+  let u = decode_u_coord u_coord in
+  let st = montgomery_ladder_prefix u z 255 in
+  little_endian 32 (gf_mul (idx st 0) (gf_inv (idx st 1)))
+
+-- RFC 7748 public key derivation specification: X25519(scalar, BASEPOINT)
+abbrev pub public_key_spec : List ℕ → List ℕ
+public_key_spec scalar = x25519_spec scalar basepoint_bytes
 
 -- Constant-time bitwise-OR fold over a byte slice.
 unfoldable pub or_fold : ℕ → List ℕ → ℕ

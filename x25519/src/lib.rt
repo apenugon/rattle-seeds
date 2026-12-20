@@ -3,14 +3,26 @@
 
 //! Formally verified RFC 7748 X25519 Diffie-Hellman key exchange over Curve25519.
 //!
-//! Uses constant-time 16-limb `i64` field arithmetic modulo `2^255 - 19` (no secret-dependent
-//! branches or table lookups). Every function is `#[total]` — guaranteed to terminate and
-//! never panic.
+//! Uses constant-time 5x51-bit radix-`2^51` `u64`/`u128` field arithmetic modulo
+//! `p = 2^255 - 19` (zero secret-dependent branches or table lookups, zero `unsafe`).
+//! Every public function carries machine-checked AnTT `ensures` contracts proving
+//! exact equivalence to the algebraic RFC 7748 specification in `specs/Lib.antt`
+//! (`7/7 full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-ghost { from Rattle.x25519.specs use KeyBytes, clamp_byte0_spec, clamp_byte31_spec, or_fold, is_all_zero_spec };
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from std.Logic use ◌⊎◌ };
+ghost {
+    from Rattle.x25519.specs use
+        FeBounded, KeyBytes, LOOSE_BOUND, P25519, TIGHT_BOUND,
+        basepoint_bytes, clamp_byte0_spec, clamp_byte31_spec, clamp_scalar_spec,
+        decode_u_coord, fe_val, gf_add, gf_inv, gf_mul, gf_sq, gf_sq_n, gf_sub,
+        idx, is_all_zero_spec, montgomery_body, or_fold, public_key_spec, x25519_spec
+};
 
 /// Field element in `GF(2^255 - 19)` represented in 5 unsigned 64-bit limbs (radix `2^51`,
 /// identical representation to `curve25519-dalek` / BoringSSL).
@@ -28,32 +40,45 @@ pub const BASEPOINT: [u8; 32] = [
 #[inline(always)]
 fn read_le_u64(n: &[u8; 32], off: usize) -> u64
     requires { off + 8 ≤ 32 }
+    ensures {
+        result ≡ of_little_endian (
+            idx n.now off ∷ idx n.now (off + 1) ∷ idx n.now (off + 2) ∷ idx n.now (off + 3) ∷
+            idx n.now (off + 4) ∷ idx n.now (off + 5) ∷ idx n.now (off + 6) ∷ idx n.now (off + 7) ∷ []
+        )
+    }
 {
-    (n[off] as u64)
-        | ((n[off + 1] as u64) << 8)
-        | ((n[off + 2] as u64) << 16)
-        | ((n[off + 3] as u64) << 24)
-        | ((n[off + 4] as u64) << 32)
-        | ((n[off + 5] as u64) << 40)
-        | ((n[off + 6] as u64) << 48)
-        | ((n[off + 7] as u64) << 56)
+    u64::from_le_bytes([
+        n[off], n[off + 1], n[off + 2], n[off + 3],
+        n[off + 4], n[off + 5], n[off + 6], n[off + 7],
+    ])
 }
 
 #[total]
 #[inline(always)]
-fn fe_zero() -> Fe {
+fn fe_zero() -> Fe
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ 0 }
+{
     [0, 0, 0, 0, 0]
 }
 
 #[total]
 #[inline(always)]
-fn fe_one() -> Fe {
+fn fe_one() -> Fe
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ 1 }
+{
     [1, 0, 0, 0, 0]
 }
 
 #[total]
 #[inline(always)]
-fn fe_reduce(mut h0: u128, mut h1: u128, mut h2: u128, mut h3: u128, mut h4: u128) -> Fe {
+fn fe_reduce(mut h0: u128, mut h1: u128, mut h2: u128, mut h3: u128, mut h4: u128) -> Fe
+    requires { (h0 < 2 ^ 115) × (h1 < 2 ^ 115) × (h2 < 2 ^ 115) × (h3 < 2 ^ 115) × (h4 < 2 ^ 115) }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { (idx result 0 < 2 ^ 51) × (idx result 2 < 2 ^ 51) × (idx result 3 < 2 ^ 51) × (idx result 4 < 2 ^ 51) }
+    ensures { fe_val result % P25519 ≡ (h0 + h1 * 2 ^ 51 + h2 * 2 ^ 102 + h3 * 2 ^ 153 + h4 * 2 ^ 204) % P25519 }
+{
     let mut c: u128;
     c = h0 >> 51; h0 &= M51 as u128; h1 = h1.wrapping_add(c);
     c = h1 >> 51; h1 &= M51 as u128; h2 = h2.wrapping_add(c);
@@ -66,7 +91,11 @@ fn fe_reduce(mut h0: u128, mut h1: u128, mut h2: u128, mut h3: u128, mut h4: u12
 
 #[total]
 #[inline(always)]
-fn cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
+fn cswap(a: &mut Fe, b: &mut Fe, swap: u64)
+    requires { (swap ≡ 0) ⊎ (swap ≡ 1) }
+    ensures { a.new ≡ cond (eqb swap 1) b.old a.old }
+    ensures { b.new ≡ cond (eqb swap 1) a.old b.old }
+{
     let mask = 0u64.wrapping_sub(swap);
     let t0 = mask & (a[0] ^ b[0]); a[0] ^= t0; b[0] ^= t0;
     let t1 = mask & (a[1] ^ b[1]); a[1] ^= t1; b[1] ^= t1;
@@ -77,7 +106,10 @@ fn cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
 
 #[total]
 #[inline(always)]
-fn unpack25519(n: &[u8; 32]) -> Fe {
+fn unpack25519(n: &[u8; 32]) -> Fe
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ decode_u_coord n.now }
+{
     let l0 = read_le_u64(n, 0);
     let l1 = read_le_u64(n, 8);
     let l2 = read_le_u64(n, 16);
@@ -92,7 +124,10 @@ fn unpack25519(n: &[u8; 32]) -> Fe {
 
 #[total]
 #[inline(always)]
-fn pack25519(n: &Fe) -> [u8; 32] {
+fn pack25519(n: &Fe) -> [u8; 32]
+    requires { FeBounded n.now TIGHT_BOUND }
+    ensures { result ≡ little_endian 32 (fe_val n.now % P25519) }
+{
     let r = fe_reduce(n[0] as u128, n[1] as u128, n[2] as u128, n[3] as u128, n[4] as u128);
     let mut h0 = r[0];
     let mut h1 = r[1];
@@ -118,6 +153,7 @@ fn pack25519(n: &Fe) -> [u8; 32] {
     let w1 = (h1 >> 13) | (h2 << 38);
     let w2 = (h2 >> 26) | (h3 << 25);
     let w3 = (h3 >> 39) | (h4 << 12);
+
     let b0 = w0.to_le_bytes();
     let b1 = w1.to_le_bytes();
     let b2 = w2.to_le_bytes();
@@ -132,7 +168,12 @@ fn pack25519(n: &Fe) -> [u8; 32] {
 
 #[total]
 #[inline(always)]
-fn fe_add(a: &Fe, b: &Fe) -> Fe {
+fn fe_add(a: &Fe, b: &Fe) -> Fe
+    requires { FeBounded a.now TIGHT_BOUND }
+    requires { FeBounded b.now TIGHT_BOUND }
+    ensures { FeBounded result LOOSE_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_add (fe_val a.now) (fe_val b.now) }
+{
     [
         a[0].wrapping_add(b[0]),
         a[1].wrapping_add(b[1]),
@@ -144,8 +185,13 @@ fn fe_add(a: &Fe, b: &Fe) -> Fe {
 
 #[total]
 #[inline(always)]
-fn fe_sub(a: &Fe, b: &Fe) -> Fe {
-    // Add 4*p so subtraction never underflows even for unreduced limbs < 2^53
+fn fe_sub(a: &Fe, b: &Fe) -> Fe
+    requires { FeBounded a.now LOOSE_BOUND }
+    requires { FeBounded b.now LOOSE_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_sub (fe_val a.now) (fe_val b.now) }
+{
+    // Add 4*p so subtraction never underflows even for unreduced limbs < LOOSE_BOUND
     let t0 = (a[0].wrapping_add(0x001F_FFFF_FFFF_FFB4)).wrapping_sub(b[0]);
     let t1 = (a[1].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[1]);
     let t2 = (a[2].wrapping_add(0x001F_FFFF_FFFF_FFFC)).wrapping_sub(b[2]);
@@ -156,7 +202,12 @@ fn fe_sub(a: &Fe, b: &Fe) -> Fe {
 
 #[total]
 #[inline(always)]
-fn fe_mul(a: &Fe, b: &Fe) -> Fe {
+fn fe_mul(a: &Fe, b: &Fe) -> Fe
+    requires { FeBounded a.now LOOSE_BOUND }
+    requires { FeBounded b.now LOOSE_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_mul (fe_val a.now) (fe_val b.now) }
+{
     let a0 = a[0] as u128; let a1 = a[1] as u128; let a2 = a[2] as u128; let a3 = a[3] as u128; let a4 = a[4] as u128;
     let b0 = b[0] as u128; let b1 = b[1] as u128; let b2 = b[2] as u128; let b3 = b[3] as u128; let b4 = b[4] as u128;
     let b1_19 = b1.wrapping_mul(19);
@@ -194,7 +245,11 @@ fn fe_mul(a: &Fe, b: &Fe) -> Fe {
 
 #[total]
 #[inline(always)]
-fn fe_sq(a: &Fe) -> Fe {
+fn fe_sq(a: &Fe) -> Fe
+    requires { FeBounded a.now LOOSE_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_sq (fe_val a.now) }
+{
     let a0 = a[0] as u128; let a1 = a[1] as u128; let a2 = a[2] as u128; let a3 = a[3] as u128; let a4 = a[4] as u128;
     let a0_2 = a0.wrapping_mul(2);
     let a1_2 = a1.wrapping_mul(2);
@@ -223,7 +278,11 @@ fn fe_sq(a: &Fe) -> Fe {
 
 #[total]
 #[inline(always)]
-fn fe_mul_121665(a: &Fe) -> Fe {
+fn fe_mul_121665(a: &Fe) -> Fe
+    requires { FeBounded a.now LOOSE_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_mul (fe_val a.now) 121665 }
+{
     let k: u128 = 121665;
     fe_reduce(
         (a[0] as u128).wrapping_mul(k),
@@ -236,17 +295,26 @@ fn fe_mul_121665(a: &Fe) -> Fe {
 
 #[total]
 #[inline(always)]
-fn fe_sq_n(mut a: Fe, n: usize) -> Fe {
-    for _ in 0..n {
+fn fe_sq_n(mut a: Fe, n: usize) -> Fe
+    requires { FeBounded a TIGHT_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_sq_n n (fe_val a) }
+{
+    for _i in 0..n {
         a = fe_sq(&a);
     }
     a
 }
 
-/// Bernstein's optimal 11-mul + 250-sq addition chain for `z^(2^255 - 21) mod p`.
+/// Bernstein's optimal 11-mul + 250-sq addition chain for `z^(2^255 - 21) mod p`,
+/// proved algebraically equal to `gf_inv (fe_val z.now)` (Fermat's Little Theorem).
 #[total]
 #[inline]
-fn inv25519(z: &Fe) -> Fe {
+fn inv25519(z: &Fe) -> Fe
+    requires { FeBounded z.now TIGHT_BOUND }
+    ensures { FeBounded result TIGHT_BOUND }
+    ensures { fe_val result % P25519 ≡ gf_inv (fe_val z.now) }
+{
     let t0 = fe_sq(z);                // 2
     let t1 = fe_sq(&fe_sq(&t0));      // 8
     let t1 = fe_mul(&t1, z);          // 9
@@ -290,6 +358,7 @@ pub fn clamp_byte31(b: u8) -> u8
 /// RFC 7748 Section 5 scalar clamping across all 32 bytes.
 #[total]
 pub fn clamp_scalar(scalar: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ clamp_scalar_spec scalar.now }
     ensures { KeyBytes (length result) }
 {
     let mut z = *scalar;
@@ -300,9 +369,11 @@ pub fn clamp_scalar(scalar: &[u8; 32]) -> [u8; 32]
 
 /// RFC 7748 X25519 scalar multiplication: `X25519(scalar, u_coord) -> [u8; 32]`.
 /// Clamps `scalar` per RFC 7748 Section 5 before executing the constant-time 5x51-bit Montgomery ladder.
+/// Proved bit-for-bit identical to `x25519_spec scalar.now u_coord.now`.
 #[total]
 #[inline]
 pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ x25519_spec scalar.now u_coord.now }
     ensures { KeyBytes (length result) }
 {
     let z = clamp_scalar(scalar);
@@ -349,6 +420,7 @@ pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32]
 /// Derive the X25519 public key from a 32-byte private scalar (`x25519(scalar, BASEPOINT)`).
 #[total]
 pub fn public_key(scalar: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ public_key_spec scalar.now }
     ensures { KeyBytes (length result) }
 {
     x25519(scalar, &BASEPOINT)

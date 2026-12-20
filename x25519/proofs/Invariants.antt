@@ -1,16 +1,48 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Rattle.x25519.crate.given {𝓁} use bytes_or_fold-given
-from Rattle.x25519.specs use or_fold
+
+from Prim.Native.Nat use ◌%◌, ◌-◌
+from Rattle.x25519.crate.given {𝓁} use
+    fe_sq_n-given, x25519-given, bytes_or_fold-given, from_hex_32-given
+from Rattle.x25519.specs use
+    FeBounded, P25519, TIGHT_BOUND, clamp_scalar_spec, decode_u_coord,
+    fe_val, gf_sq_n, montgomery_ladder_prefix, or_fold, swap_state
 from native.List use length
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
+
+abbrev pub fe_sq_n : fe_sq_n-given
+fe_sq_n = record {
+  loop-_i = λ now.
+    FeBounded now.a TIGHT_BOUND
+    × (gf_sq_n (now.args.n - now._i) (fe_val now.a) ≡ gf_sq_n now.args.n (fe_val now.args.a));
+}
+
+abbrev pub x25519 : x25519-given
+x25519 = record {
+  loop-step = λ now.
+    FeBounded now.x_2 TIGHT_BOUND
+    × FeBounded now.z_2 TIGHT_BOUND
+    × FeBounded now.x_3 TIGHT_BOUND
+    × FeBounded now.z_3 TIGHT_BOUND
+    × ((now.swap ≡ 0) ⊎ (now.swap ≡ 1))
+    × (swap_state now.swap
+          (fe_val now.x_2 % P25519 ∷ fe_val now.z_2 % P25519 ∷ fe_val now.x_3 % P25519 ∷ fe_val now.z_3 % P25519 ∷ [])
+        ≡ montgomery_ladder_prefix (decode_u_coord now.args.u_coord.now) (clamp_scalar_spec now.args.scalar.now) now.step);
+}
 
 abbrev pub bytes_or_fold : bytes_or_fold-given
 bytes_or_fold = record {
   loop-rest = λ now.
-      or_fold now.acc now.rest.now ≡ or_fold now.args.acc now.args.rest.now;
+    or_fold now.acc now.rest.now ≡ or_fold now.args.acc now.args.rest.now;
   loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub from_hex_32 : from_hex_32-given
+from_hex_32 = record {
+  loop-i = λ _. ⊤;
 }

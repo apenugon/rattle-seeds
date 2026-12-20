@@ -1,11 +1,1191 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌⊎◌
+
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
-from Rattle.x25519.crate.needs {𝓁} use bytes_or_fold-loop-rest-preserved-goal, bytes_or_fold-returns-goal
-from Rattle.x25519.specs use or_fold
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.x25519.crate.needs {𝓁} use
+  fe_reduce-returns-clause-unnamed-3-goal,
+  cswap-returns-goal,
+  cswap-returns-clause-unnamed-2-goal,
+  unpack25519-returns-clause-unnamed-2-goal,
+  pack25519-returns-goal,
+  fe_mul-fe_reduce-requires-goal,
+  fe_mul-returns-clause-unnamed-2-goal,
+  fe_sq-fe_reduce-requires-goal,
+  fe_sq-returns-clause-unnamed-2-goal,
+  fe_sq_n-loop-_i-preserved-goal,
+  fe_sq_n-returns-clause-unnamed-2-goal,
+  inv25519-returns-clause-unnamed-2-goal,
+  clamp_scalar-returns-goal,
+  x25519-loop-step-init-goal,
+  x25519-cswap-requires-goal,
+  x25519-cswap-2-requires-goal,
+  x25519-loop-step-preserved-goal,
+  x25519-returns-goal,
+  bytes_or_fold-loop-rest-preserved-goal,
+  bytes_or_fold-returns-goal
+from Rattle.x25519.specs use
+  FeBounded, LOOSE_BOUND, P25519, TIGHT_BOUND,
+  clamp_byte0_spec, clamp_byte31_spec, clamp_scalar_spec,
+  decode_u_coord, fe_val, gf_add, gf_inv, gf_mul, gf_pow_bin, gf_sq, gf_sq_n, gf_sub,
+  idx, montgomery_body, montgomery_ladder_prefix, montgomery_step, or_fold,
+  scalar_bit, swap_state, x25519_spec
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+  bit_and-two-pow-sub-one, bit_or_comm, bit_xor-zero, eq_of_test_bit-eq,
+  mul-two-pow-bit_or, test_bit, test_bit_def, test_bit-bit_and, test_bit-bit_xor,
+  test_bit_of_lt-two-pow, zero-test_bit
+from native.Bool use eqb, ltb
+from native.List use length
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, mod-eq_of_lt, mul-add-div
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- ── Arithmetic & Modular Helpers mod P25519 ──────────────────────────────────
+
+mul_le_l : (a b c : ℕ) → (a ≤ b) → a * c ≤ b * c
+mul_le_l a b zero hab = omega
+mul_le_l a b (suc c) hab = let ih = mul_le_l a b c hab in omega
+
+mul_le_r : (a b c : ℕ) → (b ≤ c) → a * b ≤ a * c
+mul_le_r zero b c hbc = omega
+mul_le_r (suc a) b c hbc = let ih = mul_le_r a b c hbc in omega
+
+mul_lt_bound : (a b B : ℕ) → (a < B) → (b < B) → a * b < B * B
+mul_lt_bound a b zero ha hb = absurd (omega ha)
+mul_lt_bound a b (suc B) ha hb =
+  let h1 = mul_le_l a B b (omega ha) in
+  let h2 = mul_le_r B b B (omega hb) in
+  omega (h1, h2)
+
+mod_add_mul_m : (a q m : ℕ) → (0 < m) → (a + q * m) % m ≡ a % m
+mod_add_mul_m a q m hm =
+  let hda1 = div-add-mod (a + q * m) m in
+  let hda2 = div-add-mod a m in
+  let hdiv = mul-add-div {m = m} hm q a in
+  let hmul : (q * m + a) ≡ (a + q * m) = grind default_tactic in
+  let hq : (a + q * m) / m ≡ q + a / m = grind_qf in
+  let hdist : m * (q + a / m) ≡ q * m + m * (a / m) = grind default_tactic in
+  grind_qf
+
+mod_add_mul_p : (a q : ℕ) → (a + q * P25519) % P25519 ≡ a % P25519
+mod_add_mul_p a q = mod_add_mul_m a q P25519 (omega)
+
+mod_255_step : (a q : ℕ) → (a + q * 2 ^ 255) % P25519 ≡ (a + 19 * q) % P25519
+mod_255_step a q =
+  let heq : a + q * 2 ^ 255 ≡ (a + 19 * q) + q * P25519 = grind default_tactic in
+  let hm = mod_add_mul_p (a + 19 * q) q in
+  grind_qf
+
+mod_mod_p : (a : ℕ) → (a % P25519) % P25519 ≡ a % P25519
+mod_mod_p a = mod-eq_of_lt (grind_qf)
+
+mod_add_reduce : (a b : ℕ) → (a + b) % P25519 ≡ (a % P25519 + b % P25519) % P25519
+mod_add_reduce a b =
+  let ha = div-add-mod a P25519 in
+  let hb = div-add-mod b P25519 in
+  let heq : a + b ≡ (a % P25519 + b % P25519) + (a / P25519 + b / P25519) * P25519 = grind default_tactic in
+  let hm = mod_add_mul_p (a % P25519 + b % P25519) (a / P25519 + b / P25519) in
+  grind_qf
+
+mod_mul_reduce : (a b : ℕ) → (a * b) % P25519 ≡ ((a % P25519) * (b % P25519)) % P25519
+mod_mul_reduce a b =
+  let ha = div-add-mod a P25519 in
+  let hb = div-add-mod b P25519 in
+  let qa = a / P25519 in
+  let ra = a % P25519 in
+  let qb = b / P25519 in
+  let rb = b % P25519 in
+  let heq : a * b ≡ ra * rb + (qa * b + ra * qb) * P25519 = grind default_tactic in
+  let hm = mod_add_mul_p (ra * rb) (qa * b + ra * qb) in
+  grind_qf
+
+mod_add_congr : (a b c d : ℕ) → (a % P25519 ≡ b % P25519) → (c % P25519 ≡ d % P25519)
+  → (a + c) % P25519 ≡ (b + d) % P25519
+mod_add_congr a b c d hab hcd =
+  let h1 = mod_add_reduce a c in
+  let h2 = mod_add_reduce b d in
+  grind_qf
+
+mod_mul_congr : (a b c d : ℕ) → (a % P25519 ≡ b % P25519) → (c % P25519 ≡ d % P25519)
+  → (a * c) % P25519 ≡ (b * d) % P25519
+mod_mul_congr a b c d hab hcd =
+  let h1 = mod_mul_reduce a c in
+  let h2 = mod_mul_reduce b d in
+  grind_qf
+
+-- ── List Decomposition Helpers ───────────────────────────────────────────────
+
+list5_decomp : (xs : List ℕ) → length xs ≡ 5
+  → xs ≡ idx xs 0 ∷ idx xs 1 ∷ idx xs 2 ∷ idx xs 3 ∷ idx xs 4 ∷ []
+list5_decomp (a ∷ b ∷ c ∷ d ∷ e ∷ []) _ = refl
+list5_decomp _ h = absurd (omega h)
+
+list32_decomp : (xs : List ℕ) → length xs ≡ 32
+  → xs ≡
+    idx xs 0 ∷ idx xs 1 ∷ idx xs 2 ∷ idx xs 3 ∷ idx xs 4 ∷ idx xs 5 ∷ idx xs 6 ∷ idx xs 7 ∷
+    idx xs 8 ∷ idx xs 9 ∷ idx xs 10 ∷ idx xs 11 ∷ idx xs 12 ∷ idx xs 13 ∷ idx xs 14 ∷ idx xs 15 ∷
+    idx xs 16 ∷ idx xs 17 ∷ idx xs 18 ∷ idx xs 19 ∷ idx xs 20 ∷ idx xs 21 ∷ idx xs 22 ∷ idx xs 23 ∷
+    idx xs 24 ∷ idx xs 25 ∷ idx xs 26 ∷ idx xs 27 ∷ idx xs 28 ∷ idx xs 29 ∷ idx xs 30 ∷ idx xs 31 ∷ []
+list32_decomp
+  (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷
+   b8 ∷ b9 ∷ b10 ∷ b11 ∷ b12 ∷ b13 ∷ b14 ∷ b15 ∷
+   b16 ∷ b17 ∷ b18 ∷ b19 ∷ b20 ∷ b21 ∷ b22 ∷ b23 ∷
+   b24 ∷ b25 ∷ b26 ∷ b27 ∷ b28 ∷ b29 ∷ b30 ∷ b31 ∷ []) _ = refl
+list32_decomp _ h = absurd (omega h)
+
+-- ── `fe_reduce` Proof ────────────────────────────────────────────────────────
+
+pub fe_reduce-returns-clause-unnamed-3 : fe_reduce-returns-clause-unnamed-3-goal
+fe_reduce-returns-clause-unnamed-3 known =
+  let h0 = known.args.h0 in
+  let h1 = known.args.h1 in
+  let h2 = known.args.h2 in
+  let h3 = known.args.h3 in
+  let h4 = known.args.h4 in
+  let m0 = bit_and-two-pow-sub-one 51 h0 in
+  let d0 = div-add-mod h0 (2 ^ 51) in
+  let h1a = h1 + h0 / 2 ^ 51 in
+  let m1 = bit_and-two-pow-sub-one 51 h1a in
+  let d1 = div-add-mod h1a (2 ^ 51) in
+  let h2a = h2 + h1a / 2 ^ 51 in
+  let m2 = bit_and-two-pow-sub-one 51 h2a in
+  let d2 = div-add-mod h2a (2 ^ 51) in
+  let h3a = h3 + h2a / 2 ^ 51 in
+  let m3 = bit_and-two-pow-sub-one 51 h3a in
+  let d3 = div-add-mod h3a (2 ^ 51) in
+  let h4a = h4 + h3a / 2 ^ 51 in
+  let m4 = bit_and-two-pow-sub-one 51 h4a in
+  let d4 = div-add-mod h4a (2 ^ 51) in
+  let c4 = h4a / 2 ^ 51 in
+  let h0b = h0 % 2 ^ 51 + c4 * 19 in
+  let m0b = bit_and-two-pow-sub-one 51 h0b in
+  let d0b = div-add-mod h0b (2 ^ 51) in
+  let r0 = h0b % 2 ^ 51 in
+  let r1 = h1a % 2 ^ 51 + h0b / 2 ^ 51 in
+  let r2 = h2a % 2 ^ 51 in
+  let r3 = h3a % 2 ^ 51 in
+  let r4 = h4a % 2 ^ 51 in
+  let sum_in = h0 + h1 * 2 ^ 51 + h2 * 2 ^ 102 + h3 * 2 ^ 153 + h4 * 2 ^ 204 in
+  let sum_out = r0 + r1 * 2 ^ 51 + r2 * 2 ^ 102 + r3 * 2 ^ 153 + r4 * 2 ^ 204 in
+  let hmid = h0 % 2 ^ 51 + h1a % 2 ^ 51 * 2 ^ 51 + r2 * 2 ^ 102 + r3 * 2 ^ 153 + r4 * 2 ^ 204 in
+  let halg1 : sum_in ≡ hmid + c4 * 2 ^ 255 = grind default_tactic in
+  let halg2 : sum_out ≡ hmid + 19 * c4 = grind default_tactic in
+  let hmod = mod_255_step hmid c4 in
+  grind_qf
+
+-- ── `cswap` Proof ────────────────────────────────────────────────────────────
+
+test_bit_all_ones : (n i : ℕ) → (i < n) → test_bit (2 ^ n - 1) i ≡ true
+test_bit_all_ones zero i hi = absurd (omega hi)
+test_bit_all_ones (suc n) zero hi =
+  let d = test_bit_def (2 ^ suc n - 1) 0 in
+  let hpos : 0 < 2 ^ n = omega in
+  let hpow : 2 ^ suc n ≡ 2 * 2 ^ n = omega in
+  grind_qf
+test_bit_all_ones (suc n) (suc i) hi =
+  let ih = test_bit_all_ones n i (omega hi) in
+  let d1 = test_bit_def (2 ^ suc n - 1) (suc i) in
+  let d2 = test_bit_def (2 ^ n - 1) i in
+  -- Use bit-shift characterization: (2^(n+1)-1) / 2 = 2^n - 1
+  let hdiv : (2 ^ suc n - 1) / 2 ^ suc i ≡ (2 ^ n - 1) / 2 ^ i = grind default_tactic in
+  grind_qf
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt a b = split_lt_go a b (ltb a b) refl
+
+cswap_lane : (x y s : ℕ) → (x < 2 ^ 64) → (y < 2 ^ 64) → ((s ≡ 0) ⊎ (s ≡ 1))
+  → let m = (2 ^ 64 - s) % 2 ^ 64 in
+    let t = bit_and m (bit_xor x y) in
+    (bit_xor x t ≡ cond (eqb s 1) y x) × (bit_xor y t ≡ cond (eqb s 1) x y)
+cswap_lane x y s hx hy hs =
+  elim hs [
+    | inl hs0 ↦
+      let hm : (2 ^ 64 - s) % 2 ^ 64 ≡ 0 = grind_qf in
+      let ht : bit_and 0 (bit_xor x y) ≡ 0 =
+        eq_of_test_bit-eq (bit_and 0 (bit_xor x y)) 0 (λ i.
+          let h1 = test_bit-bit_and 0 (bit_xor x y) i in
+          let h2 = zero-test_bit i in
+          grind_qf)
+      in
+      let zx = bit_xor-zero x in
+      let zy = bit_xor-zero y in
+      grind_qf
+    | inr hs1 ↦
+      let hm : (2 ^ 64 - s) % 2 ^ 64 ≡ 2 ^ 64 - 1 = grind_qf in
+      let h1 : bit_xor x (bit_and (2 ^ 64 - 1) (bit_xor x y)) ≡ y =
+        eq_of_test_bit-eq _ _ (λ i.
+          let t1 = test_bit-bit_xor x (bit_and (2 ^ 64 - 1) (bit_xor x y)) i in
+          let t2 = test_bit-bit_and (2 ^ 64 - 1) (bit_xor x y) i in
+          let t3 = test_bit-bit_xor x y i in
+          split_lt i 64
+            (λ hlt. let ha = test_bit_all_ones 64 i hlt in grind_qf)
+            (λ hge.
+              let zx = test_bit_of_lt-two-pow 64 x i hx hge in
+              let zy = test_bit_of_lt-two-pow 64 y i hy hge in
+              grind_qf))
+      in
+      let h2 : bit_xor y (bit_and (2 ^ 64 - 1) (bit_xor x y)) ≡ x =
+        eq_of_test_bit-eq _ _ (λ i.
+          let t1 = test_bit-bit_xor y (bit_and (2 ^ 64 - 1) (bit_xor x y)) i in
+          let t2 = test_bit-bit_and (2 ^ 64 - 1) (bit_xor x y) i in
+          let t3 = test_bit-bit_xor x y i in
+          split_lt i 64
+            (λ hlt. let ha = test_bit_all_ones 64 i hlt in grind_qf)
+            (λ hge.
+              let zx = test_bit_of_lt-two-pow 64 x i hx hge in
+              let zy = test_bit_of_lt-two-pow 64 y i hy hge in
+              grind_qf))
+      in
+      grind_qf
+  ]
+
+pub cswap-returns : cswap-returns-goal
+cswap-returns known =
+  let ha = list5_decomp known.args.a.old known.ranges.a-length in
+  let hb = list5_decomp known.args.b.old known.ranges.b-length in
+  let l0 = cswap_lane (idx known.args.a.old 0) (idx known.args.b.old 0) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l1 = cswap_lane (idx known.args.a.old 1) (idx known.args.b.old 1) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l2 = cswap_lane (idx known.args.a.old 2) (idx known.args.b.old 2) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l3 = cswap_lane (idx known.args.a.old 3) (idx known.args.b.old 3) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l4 = cswap_lane (idx known.args.a.old 4) (idx known.args.b.old 4) known.args.swap (grind_qf) (grind_qf) known.requires in
+  grind_qf
+
+pub cswap-returns-clause-unnamed-2 : cswap-returns-clause-unnamed-2-goal
+cswap-returns-clause-unnamed-2 known =
+  let ha = list5_decomp known.args.a.old known.ranges.a-length in
+  let hb = list5_decomp known.args.b.old known.ranges.b-length in
+  let l0 = cswap_lane (idx known.args.a.old 0) (idx known.args.b.old 0) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l1 = cswap_lane (idx known.args.a.old 1) (idx known.args.b.old 1) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l2 = cswap_lane (idx known.args.a.old 2) (idx known.args.b.old 2) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l3 = cswap_lane (idx known.args.a.old 3) (idx known.args.b.old 3) known.args.swap (grind_qf) (grind_qf) known.requires in
+  let l4 = cswap_lane (idx known.args.a.old 4) (idx known.args.b.old 4) known.args.swap (grind_qf) (grind_qf) known.requires in
+  grind_qf
+
+-- ── `unpack25519` Proof ──────────────────────────────────────────────────────
+
+pub unpack25519-returns-clause-unnamed-2 : unpack25519-returns-clause-unnamed-2-goal
+unpack25519-returns-clause-unnamed-2 known =
+  let hn = list32_decomp known.args.n.now known.ranges.n-length in
+  let l0 = known.read_le_u64-l0.result in
+  let l1 = known.read_le_u64-l1.result in
+  let l2 = known.read_le_u64-l2.result in
+  let l3 = known.read_le_u64-l3.result in
+  let hfull : of_little_endian known.args.n.now ≡ l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192 =
+    grind default_tactic
+  in
+  let m0 = bit_and-two-pow-sub-one 51 l0 in
+  let or1 = mul-two-pow-bit_or 13 (l1 % 2 ^ 51) (l0 / 2 ^ 51) (grind_qf) in
+  let cm1 = bit_or_comm (l0 / 2 ^ 51) ((l1 % 2 ^ 51) * 2 ^ 13) in
+  let m1 = bit_and-two-pow-sub-one 51 (bit_or (l0 / 2 ^ 51) ((l1 * 2 ^ 13) % 2 ^ 64)) in
+  let or2 = mul-two-pow-bit_or 26 (l2 % 2 ^ 38) (l1 / 2 ^ 38) (grind_qf) in
+  let cm2 = bit_or_comm (l1 / 2 ^ 38) ((l2 % 2 ^ 38) * 2 ^ 26) in
+  let m2 = bit_and-two-pow-sub-one 51 (bit_or (l1 / 2 ^ 38) ((l2 * 2 ^ 26) % 2 ^ 64)) in
+  let or3 = mul-two-pow-bit_or 39 (l3 % 2 ^ 25) (l2 / 2 ^ 25) (grind_qf) in
+  let cm3 = bit_or_comm (l2 / 2 ^ 25) ((l3 % 2 ^ 25) * 2 ^ 39) in
+  let m3 = bit_and-two-pow-sub-one 51 (bit_or (l2 / 2 ^ 25) ((l3 * 2 ^ 39) % 2 ^ 64)) in
+  let m4 = bit_and-two-pow-sub-one 51 (l3 / 2 ^ 12) in
+  let d0 = div-add-mod l0 (2 ^ 51) in
+  let d1 = div-add-mod l1 (2 ^ 38) in
+  let d2 = div-add-mod l2 (2 ^ 25) in
+  let d3 = div-add-mod l3 (2 ^ 12) in
+  let d3b = div-add-mod (l3 / 2 ^ 12) (2 ^ 51) in
+  let hf_eq :
+      known.f0.result + known.f1.result * 2 ^ 51 + known.f2.result * 2 ^ 102
+      + known.f3.result * 2 ^ 153 + known.f4.result * 2 ^ 204
+      ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) % 2 ^ 255 =
+    let hval :
+        l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192
+        ≡ (known.f0.result + known.f1.result * 2 ^ 51 + known.f2.result * 2 ^ 102
+           + known.f3.result * 2 ^ 153 + known.f4.result * 2 ^ 204)
+          + ((l3 / 2 ^ 12) / 2 ^ 51) * 2 ^ 255 = grind default_tactic in
+    let hmod = mod_add_mul_m
+      (known.f0.result + known.f1.result * 2 ^ 51 + known.f2.result * 2 ^ 102
+       + known.f3.result * 2 ^ 153 + known.f4.result * 2 ^ 204)
+      ((l3 / 2 ^ 12) / 2 ^ 51) (2 ^ 255) (omega) in
+    let hlt = mod-eq_of_lt {n = known.f0.result + known.f1.result * 2 ^ 51 + known.f2.result * 2 ^ 102 + known.f3.result * 2 ^ 153 + known.f4.result * 2 ^ 204} {m = 2 ^ 255} (grind_qf) in
+    grind_qf
+  in
+  grind_qf
+
+-- ── `pack25519` Proof ────────────────────────────────────────────────────────
+
+le32_of_4x64 : (w0 w1 w2 w3 : ℕ) → (w0 < 2 ^ 64) → (w1 < 2 ^ 64) → (w2 < 2 ^ 64) → (w3 < 2 ^ 64)
+  → let H = w0 + w1 * 2 ^ 64 + w2 * 2 ^ 128 + w3 * 2 ^ 192 in
+    let b0 = little_endian 8 w0 in
+    let b1 = little_endian 8 w1 in
+    let b2 = little_endian 8 w2 in
+    let b3 = little_endian 8 w3 in
+    idx b0 0 ∷ idx b0 1 ∷ idx b0 2 ∷ idx b0 3 ∷ idx b0 4 ∷ idx b0 5 ∷ idx b0 6 ∷ idx b0 7 ∷
+    idx b1 0 ∷ idx b1 1 ∷ idx b1 2 ∷ idx b1 3 ∷ idx b1 4 ∷ idx b1 5 ∷ idx b1 6 ∷ idx b1 7 ∷
+    idx b2 0 ∷ idx b2 1 ∷ idx b2 2 ∷ idx b2 3 ∷ idx b2 4 ∷ idx b2 5 ∷ idx b2 6 ∷ idx b2 7 ∷
+    idx b3 0 ∷ idx b3 1 ∷ idx b3 2 ∷ idx b3 3 ∷ idx b3 4 ∷ idx b3 5 ∷ idx b3 6 ∷ idx b3 7 ∷ []
+    ≡ little_endian 32 H
+le32_of_4x64 w0 w1 w2 w3 h0 h1 h2 h3 = grind_qf
+
+pub pack25519-returns : pack25519-returns-goal
+pack25519-returns known =
+  let hr = list5_decomp known.fe_reduce-r.result (grind_qf) in
+  let r0 = known.element-r.value in
+  let r1 = known.element-r-2.value in
+  let r2 = known.element-r-3.value in
+  let r3 = known.element-r-4.value in
+  let r4 = known.element-r-5.value in
+  let R = r0 + r1 * 2 ^ 51 + r2 * 2 ^ 102 + r3 * 2 ^ 153 + r4 * 2 ^ 204 in
+  -- Step 1: q = (R + 19) / 2^255 ∈ {0, 1}
+  let dq0 = div-add-mod (r0 + 19) (2 ^ 51) in
+  let dq1 = div-add-mod (r1 + (r0 + 19) / 2 ^ 51) (2 ^ 51) in
+  let dq2 = div-add-mod (r2 + (r1 + (r0 + 19) / 2 ^ 51) / 2 ^ 51) (2 ^ 51) in
+  let dq3 = div-add-mod (r3 + (r2 + (r1 + (r0 + 19) / 2 ^ 51) / 2 ^ 51) / 2 ^ 51) (2 ^ 51) in
+  let dq4 = div-add-mod (r4 + (r3 + (r2 + (r1 + (r0 + 19) / 2 ^ 51) / 2 ^ 51) / 2 ^ 51) / 2 ^ 51) (2 ^ 51) in
+  let q = known.q-5.result in
+  let hq_eq : q ≡ (R + 19) / 2 ^ 255 =
+    let hda = div-add-mod (R + 19) (2 ^ 255) in
+    grind_qf
+  in
+  -- Step 2: After adding 19*q and masking limbs to 51 bits, H = (R + 19*q) % 2^255 = R % P25519
+  let m0 = bit_and-two-pow-sub-one 51 (r0 + 19 * q) in
+  let dc0 = div-add-mod (r0 + 19 * q) (2 ^ 51) in
+  let s1 = r1 + (r0 + 19 * q) / 2 ^ 51 in
+  let m1 = bit_and-two-pow-sub-one 51 s1 in
+  let dc1 = div-add-mod s1 (2 ^ 51) in
+  let s2 = r2 + s1 / 2 ^ 51 in
+  let m2 = bit_and-two-pow-sub-one 51 s2 in
+  let dc2 = div-add-mod s2 (2 ^ 51) in
+  let s3 = r3 + s2 / 2 ^ 51 in
+  let m3 = bit_and-two-pow-sub-one 51 s3 in
+  let dc3 = div-add-mod s3 (2 ^ 51) in
+  let s4 = r4 + s3 / 2 ^ 51 in
+  let m4 = bit_and-two-pow-sub-one 51 s4 in
+  let dc4 = div-add-mod s4 (2 ^ 51) in
+  let h0 = known.h0.result in
+  let h1 = known.h1.result in
+  let h2 = known.h2.result in
+  let h3 = known.h3.result in
+  let h4 = known.h4.result in
+  let H = h0 + h1 * 2 ^ 51 + h2 * 2 ^ 102 + h3 * 2 ^ 153 + h4 * 2 ^ 204 in
+  let hH_eq : H ≡ R % P25519 =
+    let hR_lt : R < 2 * P25519 = grind_qf in
+    let hq_lt : q < 2 = grind_qf in
+    let hsum : R + 19 * q ≡ H + (s4 / 2 ^ 51) * 2 ^ 255 = grind_qf in
+    split_lt R P25519
+      (λ hlt. let hm = mod-eq_of_lt hlt in grind_qf)
+      (λ hge.
+        let hm1 = mod_add_mul_p (R - P25519) 1 in
+        let hm2 = mod-eq_of_lt {n = R - P25519} {m = P25519} (omega (hR_lt, hge)) in
+        grind_qf)
+  in
+  -- Step 3: Pack 5x51-bit limbs h0..h4 into 4x64-bit words w0..w3 -> little_endian 32 H
+  let ow0 = mul-two-pow-bit_or 51 (h1 % 2 ^ 13) h0 (grind_qf) in
+  let cw0 = bit_or_comm h0 ((h1 % 2 ^ 13) * 2 ^ 51) in
+  let ow1 = mul-two-pow-bit_or 38 (h2 % 2 ^ 26) (h1 / 2 ^ 13) (grind_qf) in
+  let cw1 = bit_or_comm (h1 / 2 ^ 13) ((h2 % 2 ^ 26) * 2 ^ 38) in
+  let ow2 = mul-two-pow-bit_or 25 (h3 % 2 ^ 39) (h2 / 2 ^ 26) (grind_qf) in
+  let cw2 = bit_or_comm (h2 / 2 ^ 26) ((h3 % 2 ^ 39) * 2 ^ 25) in
+  let ow3 = mul-two-pow-bit_or 12 h4 (h3 / 2 ^ 39) (grind_qf) in
+  let cw3 = bit_or_comm (h3 / 2 ^ 39) (h4 * 2 ^ 12) in
+  let dh1 = div-add-mod h1 (2 ^ 13) in
+  let dh2 = div-add-mod h2 (2 ^ 26) in
+  let dh3 = div-add-mod h3 (2 ^ 39) in
+  let hH_words : H ≡ known.w0.result + known.w1.result * 2 ^ 64 + known.w2.result * 2 ^ 128 + known.w3.result * 2 ^ 192 =
+    grind_qf
+  in
+  let hle32 = le32_of_4x64 known.w0.result known.w1.result known.w2.result known.w3.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let hfe_r : fe_val known.fe_reduce-r.result % P25519 ≡ fe_val known.args.n.now % P25519 =
+    let hn = list5_decomp known.args.n.now known.requires.0 in
+    grind_qf only (known.fe_reduce-r.ensures.unnamed-3, hn, known.element-n.is, known.element-n-2.is, known.element-n-3.is, known.element-n-4.is, known.element-n-5.is)
+  in
+  let hH_fin : H ≡ fe_val known.args.n.now % P25519 =
+    grind_qf only (hH_eq, hfe_r, hr, known.element-r.is, known.element-r-2.is, known.element-r-3.is, known.element-r-4.is, known.element-r-5.is)
+  in
+  grind_qf only (
+    hle32, hH_words, hH_fin,
+    known.to_le_bytes-b0.ensures.value, known.to_le_bytes-b1.ensures.value,
+    known.to_le_bytes-b2.ensures.value, known.to_le_bytes-b3.ensures.value,
+    known.element-b0.is, known.element-b0-2.is, known.element-b0-3.is, known.element-b0-4.is,
+    known.element-b0-5.is, known.element-b0-6.is, known.element-b0-7.is, known.element-b0-8.is,
+    known.element-b1.is, known.element-b1-2.is, known.element-b1-3.is, known.element-b1-4.is,
+    known.element-b1-5.is, known.element-b1-6.is, known.element-b1-7.is, known.element-b1-8.is,
+    known.element-b2.is, known.element-b2-2.is, known.element-b2-3.is, known.element-b2-4.is,
+    known.element-b2-5.is, known.element-b2-6.is, known.element-b2-7.is, known.element-b2-8.is,
+    known.element-b3.is, known.element-b3-2.is, known.element-b3-3.is, known.element-b3-4.is,
+    known.element-b3-5.is, known.element-b3-6.is, known.element-b3-7.is, known.element-b3-8.is
+  )
+
+-- ── `fe_mul` and `fe_sq` Proofs ──────────────────────────────────────────────
+
+fe_mul_poly_id : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 : ℕ) →
+  let lo =
+    (a0 * b0)
+    + (a0 * b1 + a1 * b0) * 2 ^ 51
+    + (a0 * b2 + a1 * b1 + a2 * b0) * 2 ^ 102
+    + (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0) * 2 ^ 153
+    + (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) * 2 ^ 204
+  in
+  let hi =
+    (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1)
+    + (a2 * b4 + a3 * b3 + a4 * b2) * 2 ^ 51
+    + (a3 * b4 + a4 * b3) * 2 ^ 102
+    + (a4 * b4) * 2 ^ 153
+  in
+  let h0 = a0 * b0 + a1 * (b4 * 19) + a2 * (b3 * 19) + a3 * (b2 * 19) + a4 * (b1 * 19) in
+  let h1 = a0 * b1 + a1 * b0 + a2 * (b4 * 19) + a3 * (b3 * 19) + a4 * (b2 * 19) in
+  let h2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * (b4 * 19) + a4 * (b3 * 19) in
+  let h3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * (b4 * 19) in
+  let h4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 in
+  ((a0 + a1 * 2 ^ 51 + a2 * 2 ^ 102 + a3 * 2 ^ 153 + a4 * 2 ^ 204)
+   * (b0 + b1 * 2 ^ 51 + b2 * 2 ^ 102 + b3 * 2 ^ 153 + b4 * 2 ^ 204)
+   ≡ lo + hi * 2 ^ 255)
+  × (h0 + h1 * 2 ^ 51 + h2 * 2 ^ 102 + h3 * 2 ^ 153 + h4 * 2 ^ 204 ≡ lo + 19 * hi)
+fe_mul_poly_id a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 = (grind default_tactic, grind default_tactic)
+
+fe_sq_poly_id : (a0 a1 a2 a3 a4 : ℕ) →
+  let lo =
+    (a0 * a0)
+    + (2 * a0 * a1) * 2 ^ 51
+    + (2 * a0 * a2 + a1 * a1) * 2 ^ 102
+    + (2 * a0 * a3 + 2 * a1 * a2) * 2 ^ 153
+    + (2 * a0 * a4 + 2 * a1 * a3 + a2 * a2) * 2 ^ 204
+  in
+  let hi =
+    (2 * a1 * a4 + 2 * a2 * a3)
+    + (2 * a2 * a4 + a3 * a3) * 2 ^ 51
+    + (2 * a3 * a4) * 2 ^ 102
+    + (a4 * a4) * 2 ^ 153
+  in
+  let h0 = a0 * a0 + (a1 * 38) * a4 + (a2 * 38) * a3 in
+  let h1 = (a0 * 2) * a1 + (a2 * 38) * a4 + (a3 * 19) * a3 in
+  let h2 = (a0 * 2) * a2 + a1 * a1 + ((a3 * 19) * 2) * a4 in
+  let h3 = (a0 * 2) * a3 + (a1 * 2) * a2 + (a4 * 19) * a4 in
+  let h4 = (a0 * 2) * a4 + (a1 * 2) * a3 + a2 * a2 in
+  ((a0 + a1 * 2 ^ 51 + a2 * 2 ^ 102 + a3 * 2 ^ 153 + a4 * 2 ^ 204)
+   * (a0 + a1 * 2 ^ 51 + a2 * 2 ^ 102 + a3 * 2 ^ 153 + a4 * 2 ^ 204)
+   ≡ lo + hi * 2 ^ 255)
+  × (h0 + h1 * 2 ^ 51 + h2 * 2 ^ 102 + h3 * 2 ^ 153 + h4 * 2 ^ 204 ≡ lo + 19 * hi)
+fe_sq_poly_id a0 a1 a2 a3 a4 = (grind default_tactic, grind default_tactic)
+
+mul5_lt115 : (p0 p1 p2 p3 p4 : ℕ) → (p0 < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p1 < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p2 < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p3 < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p4 < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p0 + p1 + p2 + p3 + p4 < 2 ^ 115)
+    × (((((p0 % 2 ^ 128 + p1 % 2 ^ 128) % 2 ^ 128 + p2 % 2 ^ 128) % 2 ^ 128 + p3 % 2 ^ 128) % 2 ^ 128 + p4 % 2 ^ 128) % 2 ^ 128
+       ≡ p0 + p1 + p2 + p3 + p4)
+mul5_lt115 p0 p1 p2 p3 p4 h0 h1 h2 h3 h4 =
+  let m0 = mod-eq_of_lt {n = p0} {m = 2 ^ 128} (omega h0) in
+  let m1 = mod-eq_of_lt {n = p1} {m = 2 ^ 128} (omega h1) in
+  let m2 = mod-eq_of_lt {n = p2} {m = 2 ^ 128} (omega h2) in
+  let m3 = mod-eq_of_lt {n = p3} {m = 2 ^ 128} (omega h3) in
+  let m4 = mod-eq_of_lt {n = p4} {m = 2 ^ 128} (omega h4) in
+  let s1 = mod-eq_of_lt {n = p0 + p1} {m = 2 ^ 128} (omega (h0, h1)) in
+  let s2 = mod-eq_of_lt {n = p0 + p1 + p2} {m = 2 ^ 128} (omega (h0, h1, h2)) in
+  let s3 = mod-eq_of_lt {n = p0 + p1 + p2 + p3} {m = 2 ^ 128} (omega (h0, h1, h2, h3)) in
+  let s4 = mod-eq_of_lt {n = p0 + p1 + p2 + p3 + p4} {m = 2 ^ 128} (omega (h0, h1, h2, h3, h4)) in
+  (omega (h0, h1, h2, h3, h4), grind_qf)
+
+mul3_lt115 : (p0 p1 p2 : ℕ) → (p0 < 38 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p1 < 38 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p2 < 38 * (LOOSE_BOUND * LOOSE_BOUND))
+  → (p0 + p1 + p2 < 2 ^ 115)
+    × (((p0 % 2 ^ 128 + p1 % 2 ^ 128) % 2 ^ 128 + p2 % 2 ^ 128) % 2 ^ 128 ≡ p0 + p1 + p2)
+mul3_lt115 p0 p1 p2 h0 h1 h2 =
+  let m0 = mod-eq_of_lt {n = p0} {m = 2 ^ 128} (omega h0) in
+  let m1 = mod-eq_of_lt {n = p1} {m = 2 ^ 128} (omega h1) in
+  let m2 = mod-eq_of_lt {n = p2} {m = 2 ^ 128} (omega h2) in
+  let s1 = mod-eq_of_lt {n = p0 + p1} {m = 2 ^ 128} (omega (h0, h1)) in
+  let s2 = mod-eq_of_lt {n = p0 + p1 + p2} {m = 2 ^ 128} (omega (h0, h1, h2)) in
+  (omega (h0, h1, h2), grind_qf)
+
+fe_mul_bound19 : (a b : ℕ) → (a < LOOSE_BOUND) → (b < LOOSE_BOUND)
+  → (a * b < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+    × (a * (b * 19) < 19 * (LOOSE_BOUND * LOOSE_BOUND))
+    × ((b * 19) % 2 ^ 128 ≡ b * 19)
+fe_mul_bound19 a b ha hb =
+  let h = mul_lt_bound a b LOOSE_BOUND ha hb in
+  let h19 : a * (b * 19) ≡ 19 * (a * b) = grind default_tactic in
+  let m19 = mod-eq_of_lt {n = b * 19} {m = 2 ^ 128} (omega hb) in
+  (omega h, omega (h, h19), m19)
+
+pub fe_mul-fe_reduce-requires : fe_mul-fe_reduce-requires-goal
+fe_mul-fe_reduce-requires known =
+  let ha = list5_decomp known.args.a.now known.requires.unnamed-1.0 in
+  let hb = list5_decomp known.args.b.now known.requires.unnamed-2.0 in
+  let a0 = known.element-a.value in let a1 = known.element-a-2.value in let a2 = known.element-a-3.value in let a3 = known.element-a-4.value in let a4 = known.element-a-5.value in
+  let b0 = known.element-b.value in let b1 = known.element-b-2.value in let b2 = known.element-b-3.value in let b3 = known.element-b-4.value in let b4 = known.element-b-5.value in
+  let c00 = fe_mul_bound19 a0 b0 (grind_qf) (grind_qf) in
+  let c01 = fe_mul_bound19 a0 b1 (grind_qf) (grind_qf) in
+  let c02 = fe_mul_bound19 a0 b2 (grind_qf) (grind_qf) in
+  let c03 = fe_mul_bound19 a0 b3 (grind_qf) (grind_qf) in
+  let c04 = fe_mul_bound19 a0 b4 (grind_qf) (grind_qf) in
+  let c10 = fe_mul_bound19 a1 b0 (grind_qf) (grind_qf) in
+  let c11 = fe_mul_bound19 a1 b1 (grind_qf) (grind_qf) in
+  let c12 = fe_mul_bound19 a1 b2 (grind_qf) (grind_qf) in
+  let c13 = fe_mul_bound19 a1 b3 (grind_qf) (grind_qf) in
+  let c14 = fe_mul_bound19 a1 b4 (grind_qf) (grind_qf) in
+  let c20 = fe_mul_bound19 a2 b0 (grind_qf) (grind_qf) in
+  let c21 = fe_mul_bound19 a2 b1 (grind_qf) (grind_qf) in
+  let c22 = fe_mul_bound19 a2 b2 (grind_qf) (grind_qf) in
+  let c23 = fe_mul_bound19 a2 b3 (grind_qf) (grind_qf) in
+  let c24 = fe_mul_bound19 a2 b4 (grind_qf) (grind_qf) in
+  let c30 = fe_mul_bound19 a3 b0 (grind_qf) (grind_qf) in
+  let c31 = fe_mul_bound19 a3 b1 (grind_qf) (grind_qf) in
+  let c32 = fe_mul_bound19 a3 b2 (grind_qf) (grind_qf) in
+  let c33 = fe_mul_bound19 a3 b3 (grind_qf) (grind_qf) in
+  let c34 = fe_mul_bound19 a3 b4 (grind_qf) (grind_qf) in
+  let c40 = fe_mul_bound19 a4 b0 (grind_qf) (grind_qf) in
+  let c41 = fe_mul_bound19 a4 b1 (grind_qf) (grind_qf) in
+  let c42 = fe_mul_bound19 a4 b2 (grind_qf) (grind_qf) in
+  let c43 = fe_mul_bound19 a4 b3 (grind_qf) (grind_qf) in
+  let c44 = fe_mul_bound19 a4 b4 (grind_qf) (grind_qf) in
+  let r0 = mul5_lt115 (a0 * b0) (a1 * (b4 * 19)) (a2 * (b3 * 19)) (a3 * (b2 * 19)) (a4 * (b1 * 19)) c00.0 c14.1 c23.1 c32.1 c41.1 in
+  let r1 = mul5_lt115 (a0 * b1) (a1 * b0) (a2 * (b4 * 19)) (a3 * (b3 * 19)) (a4 * (b2 * 19)) c01.0 c10.0 c24.1 c33.1 c42.1 in
+  let r2 = mul5_lt115 (a0 * b2) (a1 * b1) (a2 * b0) (a3 * (b4 * 19)) (a4 * (b3 * 19)) c02.0 c11.0 c20.0 c34.1 c43.1 in
+  let r3 = mul5_lt115 (a0 * b3) (a1 * b2) (a2 * b1) (a3 * b0) (a4 * (b4 * 19)) c03.0 c12.0 c21.0 c30.0 c44.1 in
+  let r4 = mul5_lt115 (a0 * b4) (a1 * b3) (a2 * b2) (a3 * b1) (a4 * b0) c04.0 c13.0 c22.0 c31.0 c40.0 in
+  (grind_qf only (r0.0, r0.1, c01.2, c02.2, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b1_19.ensures.value, known.wrapping_mul-b2_19.ensures.value, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul.ensures.value, known.wrapping_mul-2.ensures.value, known.wrapping_mul-3.ensures.value, known.wrapping_mul-4.ensures.value, known.wrapping_mul-5.ensures.value, known.wrapping_add.ensures.value, known.wrapping_add-2.ensures.value, known.wrapping_add-3.ensures.value, known.wrapping_add-h0.ensures.value),
+   grind_qf only (r1.0, r1.1, c02.2, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b2_19.ensures.value, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-6.ensures.value, known.wrapping_mul-7.ensures.value, known.wrapping_mul-8.ensures.value, known.wrapping_mul-9.ensures.value, known.wrapping_mul-10.ensures.value, known.wrapping_add-4.ensures.value, known.wrapping_add-5.ensures.value, known.wrapping_add-6.ensures.value, known.wrapping_add-h1.ensures.value),
+   grind_qf only (r2.0, r2.1, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-11.ensures.value, known.wrapping_mul-12.ensures.value, known.wrapping_mul-13.ensures.value, known.wrapping_mul-14.ensures.value, known.wrapping_mul-15.ensures.value, known.wrapping_add-7.ensures.value, known.wrapping_add-8.ensures.value, known.wrapping_add-9.ensures.value, known.wrapping_add-h2.ensures.value),
+   grind_qf only (r3.0, r3.1, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-16.ensures.value, known.wrapping_mul-17.ensures.value, known.wrapping_mul-18.ensures.value, known.wrapping_mul-19.ensures.value, known.wrapping_mul-20.ensures.value, known.wrapping_add-10.ensures.value, known.wrapping_add-11.ensures.value, known.wrapping_add-12.ensures.value, known.wrapping_add-h3.ensures.value),
+   grind_qf only (r4.0, r4.1, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-21.ensures.value, known.wrapping_mul-22.ensures.value, known.wrapping_mul-23.ensures.value, known.wrapping_mul-24.ensures.value, known.wrapping_mul-25.ensures.value, known.wrapping_add-13.ensures.value, known.wrapping_add-14.ensures.value, known.wrapping_add-15.ensures.value, known.wrapping_add-h4.ensures.value))
+
+pub fe_mul-returns-clause-unnamed-2 : fe_mul-returns-clause-unnamed-2-goal
+fe_mul-returns-clause-unnamed-2 known =
+  let ha = list5_decomp known.args.a.now known.requires.unnamed-1.0 in
+  let hb = list5_decomp known.args.b.now known.requires.unnamed-2.0 in
+  let a0 = known.element-a.value in let a1 = known.element-a-2.value in let a2 = known.element-a-3.value in let a3 = known.element-a-4.value in let a4 = known.element-a-5.value in
+  let b0 = known.element-b.value in let b1 = known.element-b-2.value in let b2 = known.element-b-3.value in let b3 = known.element-b-4.value in let b4 = known.element-b-5.value in
+  let hp = fe_mul_poly_id a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 in
+  let lo =
+    (a0 * b0)
+    + (a0 * b1 + a1 * b0) * 2 ^ 51
+    + (a0 * b2 + a1 * b1 + a2 * b0) * 2 ^ 102
+    + (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0) * 2 ^ 153
+    + (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) * 2 ^ 204
+  in
+  let hi =
+    (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1)
+    + (a2 * b4 + a3 * b3 + a4 * b2) * 2 ^ 51
+    + (a3 * b4 + a4 * b3) * 2 ^ 102
+    + (a4 * b4) * 2 ^ 153
+  in
+  let c00 = fe_mul_bound19 a0 b0 (grind_qf) (grind_qf) in
+  let c01 = fe_mul_bound19 a0 b1 (grind_qf) (grind_qf) in
+  let c02 = fe_mul_bound19 a0 b2 (grind_qf) (grind_qf) in
+  let c03 = fe_mul_bound19 a0 b3 (grind_qf) (grind_qf) in
+  let c04 = fe_mul_bound19 a0 b4 (grind_qf) (grind_qf) in
+  let c10 = fe_mul_bound19 a1 b0 (grind_qf) (grind_qf) in
+  let c11 = fe_mul_bound19 a1 b1 (grind_qf) (grind_qf) in
+  let c12 = fe_mul_bound19 a1 b2 (grind_qf) (grind_qf) in
+  let c13 = fe_mul_bound19 a1 b3 (grind_qf) (grind_qf) in
+  let c14 = fe_mul_bound19 a1 b4 (grind_qf) (grind_qf) in
+  let c20 = fe_mul_bound19 a2 b0 (grind_qf) (grind_qf) in
+  let c21 = fe_mul_bound19 a2 b1 (grind_qf) (grind_qf) in
+  let c22 = fe_mul_bound19 a2 b2 (grind_qf) (grind_qf) in
+  let c23 = fe_mul_bound19 a2 b3 (grind_qf) (grind_qf) in
+  let c24 = fe_mul_bound19 a2 b4 (grind_qf) (grind_qf) in
+  let c30 = fe_mul_bound19 a3 b0 (grind_qf) (grind_qf) in
+  let c31 = fe_mul_bound19 a3 b1 (grind_qf) (grind_qf) in
+  let c32 = fe_mul_bound19 a3 b2 (grind_qf) (grind_qf) in
+  let c33 = fe_mul_bound19 a3 b3 (grind_qf) (grind_qf) in
+  let c34 = fe_mul_bound19 a3 b4 (grind_qf) (grind_qf) in
+  let c40 = fe_mul_bound19 a4 b0 (grind_qf) (grind_qf) in
+  let c41 = fe_mul_bound19 a4 b1 (grind_qf) (grind_qf) in
+  let c42 = fe_mul_bound19 a4 b2 (grind_qf) (grind_qf) in
+  let c43 = fe_mul_bound19 a4 b3 (grind_qf) (grind_qf) in
+  let c44 = fe_mul_bound19 a4 b4 (grind_qf) (grind_qf) in
+  let r0 = mul5_lt115 (a0 * b0) (a1 * (b4 * 19)) (a2 * (b3 * 19)) (a3 * (b2 * 19)) (a4 * (b1 * 19)) c00.0 c14.1 c23.1 c32.1 c41.1 in
+  let r1 = mul5_lt115 (a0 * b1) (a1 * b0) (a2 * (b4 * 19)) (a3 * (b3 * 19)) (a4 * (b2 * 19)) c01.0 c10.0 c24.1 c33.1 c42.1 in
+  let r2 = mul5_lt115 (a0 * b2) (a1 * b1) (a2 * b0) (a3 * (b4 * 19)) (a4 * (b3 * 19)) c02.0 c11.0 c20.0 c34.1 c43.1 in
+  let r3 = mul5_lt115 (a0 * b3) (a1 * b2) (a2 * b1) (a3 * b0) (a4 * (b4 * 19)) c03.0 c12.0 c21.0 c30.0 c44.1 in
+  let r4 = mul5_lt115 (a0 * b4) (a1 * b3) (a2 * b2) (a3 * b1) (a4 * b0) c04.0 c13.0 c22.0 c31.0 c40.0 in
+  let eh0 : known.wrapping_add-h0.result ≡ a0 * b0 + a1 * (b4 * 19) + a2 * (b3 * 19) + a3 * (b2 * 19) + a4 * (b1 * 19) =
+    grind_qf only (r0.1, c01.2, c02.2, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b1_19.ensures.value, known.wrapping_mul-b2_19.ensures.value, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul.ensures.value, known.wrapping_mul-2.ensures.value, known.wrapping_mul-3.ensures.value, known.wrapping_mul-4.ensures.value, known.wrapping_mul-5.ensures.value, known.wrapping_add.ensures.value, known.wrapping_add-2.ensures.value, known.wrapping_add-3.ensures.value, known.wrapping_add-h0.ensures.value) in
+  let eh1 : known.wrapping_add-h1.result ≡ a0 * b1 + a1 * b0 + a2 * (b4 * 19) + a3 * (b3 * 19) + a4 * (b2 * 19) =
+    grind_qf only (r1.1, c02.2, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b2_19.ensures.value, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-6.ensures.value, known.wrapping_mul-7.ensures.value, known.wrapping_mul-8.ensures.value, known.wrapping_mul-9.ensures.value, known.wrapping_mul-10.ensures.value, known.wrapping_add-4.ensures.value, known.wrapping_add-5.ensures.value, known.wrapping_add-6.ensures.value, known.wrapping_add-h1.ensures.value) in
+  let eh2 : known.wrapping_add-h2.result ≡ a0 * b2 + a1 * b1 + a2 * b0 + a3 * (b4 * 19) + a4 * (b3 * 19) =
+    grind_qf only (r2.1, c03.2, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b3_19.ensures.value, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-11.ensures.value, known.wrapping_mul-12.ensures.value, known.wrapping_mul-13.ensures.value, known.wrapping_mul-14.ensures.value, known.wrapping_mul-15.ensures.value, known.wrapping_add-7.ensures.value, known.wrapping_add-8.ensures.value, known.wrapping_add-9.ensures.value, known.wrapping_add-h2.ensures.value) in
+  let eh3 : known.wrapping_add-h3.result ≡ a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * (b4 * 19) =
+    grind_qf only (r3.1, c04.2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-b4_19.ensures.value, known.wrapping_mul-16.ensures.value, known.wrapping_mul-17.ensures.value, known.wrapping_mul-18.ensures.value, known.wrapping_mul-19.ensures.value, known.wrapping_mul-20.ensures.value, known.wrapping_add-10.ensures.value, known.wrapping_add-11.ensures.value, known.wrapping_add-12.ensures.value, known.wrapping_add-h3.ensures.value) in
+  let eh4 : known.wrapping_add-h4.result ≡ a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 =
+    grind_qf only (r4.1, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.wrapping_mul-21.ensures.value, known.wrapping_mul-22.ensures.value, known.wrapping_mul-23.ensures.value, known.wrapping_mul-24.ensures.value, known.wrapping_mul-25.ensures.value, known.wrapping_add-13.ensures.value, known.wrapping_add-14.ensures.value, known.wrapping_add-15.ensures.value, known.wrapping_add-h4.ensures.value) in
+  let hmod = mod_255_step lo hi in
+  grind_qf only (
+    known.fe_reduce.ensures.unnamed-3, hp.0, hp.1, hmod, eh0, eh1, eh2, eh3, eh4,
+    ha, hb,
+    known.element-a.is, known.element-a-2.is, known.element-a-3.is, known.element-a-4.is, known.element-a-5.is,
+    known.element-b.is, known.element-b-2.is, known.element-b-3.is, known.element-b-4.is, known.element-b-5.is
+  )
+
+pub fe_sq-fe_reduce-requires : fe_sq-fe_reduce-requires-goal
+fe_sq-fe_reduce-requires known =
+  let ha = list5_decomp known.args.a.now known.requires.0 in
+  let a0 = known.element-a.value in let a1 = known.element-a-2.value in let a2 = known.element-a-3.value in let a3 = known.element-a-4.value in let a4 = known.element-a-5.value in
+  let b00 = mul_lt_bound a0 a0 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b01 = mul_lt_bound a0 a1 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b02 = mul_lt_bound a0 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b03 = mul_lt_bound a0 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b04 = mul_lt_bound a0 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b11 = mul_lt_bound a1 a1 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b12 = mul_lt_bound a1 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b13 = mul_lt_bound a1 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b14 = mul_lt_bound a1 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b22 = mul_lt_bound a2 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b23 = mul_lt_bound a2 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b24 = mul_lt_bound a2 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b33 = mul_lt_bound a3 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b34 = mul_lt_bound a3 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b44 = mul_lt_bound a4 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let m1 = mul_le_l ((a1 * 38) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 38) * a4 ≡ 38 * (a1 * a4) = grind default_tactic in omega (b14, h)) in
+  let m2 = mul_le_l ((a2 * 38) * a3) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a2 * 38) * a3 ≡ 38 * (a2 * a3) = grind default_tactic in omega (b23, h)) in
+  let m3 = mul_le_l ((a0 * 2) * a1) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a1 ≡ 2 * (a0 * a1) = grind default_tactic in omega (b01, h)) in
+  let m4 = mul_le_l ((a2 * 38) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a2 * 38) * a4 ≡ 38 * (a2 * a4) = grind default_tactic in omega (b24, h)) in
+  let m5 = mul_le_l ((a3 * 19) * a3) (19 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a3 * 19) * a3 ≡ 19 * (a3 * a3) = grind default_tactic in omega (b33, h)) in
+  let m6 = mul_le_l ((a0 * 2) * a2) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a2 ≡ 2 * (a0 * a2) = grind default_tactic in omega (b02, h)) in
+  let m7 = mul_le_l (((a3 * 19) * 2) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : ((a3 * 19) * 2) * a4 ≡ 38 * (a3 * a4) = grind default_tactic in omega (b34, h)) in
+  let m8 = mul_le_l ((a0 * 2) * a3) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a3 ≡ 2 * (a0 * a3) = grind default_tactic in omega (b03, h)) in
+  let m9 = mul_le_l ((a1 * 2) * a2) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 2) * a2 ≡ 2 * (a1 * a2) = grind default_tactic in omega (b12, h)) in
+  let m10 = mul_le_l ((a4 * 19) * a4) (19 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a4 * 19) * a4 ≡ 19 * (a4 * a4) = grind default_tactic in omega (b44, h)) in
+  let m11 = mul_le_l ((a0 * 2) * a4) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a4 ≡ 2 * (a0 * a4) = grind default_tactic in omega (b04, h)) in
+  let m12 = mul_le_l ((a1 * 2) * a3) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 2) * a3 ≡ 2 * (a1 * a3) = grind default_tactic in omega (b13, h)) in
+  grind_qf
+
+pub fe_sq-returns-clause-unnamed-2 : fe_sq-returns-clause-unnamed-2-goal
+fe_sq-returns-clause-unnamed-2 known =
+  let ha = list5_decomp known.args.a.now known.requires.0 in
+  let a0 = known.element-a.value in let a1 = known.element-a-2.value in let a2 = known.element-a-3.value in let a3 = known.element-a-4.value in let a4 = known.element-a-5.value in
+  let hp = fe_sq_poly_id a0 a1 a2 a3 a4 in
+  let lo =
+    (a0 * a0)
+    + (2 * a0 * a1) * 2 ^ 51
+    + (2 * a0 * a2 + a1 * a1) * 2 ^ 102
+    + (2 * a0 * a3 + 2 * a1 * a2) * 2 ^ 153
+    + (2 * a0 * a4 + 2 * a1 * a3 + a2 * a2) * 2 ^ 204
+  in
+  let hi =
+    (2 * a1 * a4 + 2 * a2 * a3)
+    + (2 * a2 * a4 + a3 * a3) * 2 ^ 51
+    + (2 * a3 * a4) * 2 ^ 102
+    + (a4 * a4) * 2 ^ 153
+  in
+  let b00 = mul_lt_bound a0 a0 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b01 = mul_lt_bound a0 a1 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b02 = mul_lt_bound a0 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b03 = mul_lt_bound a0 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b04 = mul_lt_bound a0 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b11 = mul_lt_bound a1 a1 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b12 = mul_lt_bound a1 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b13 = mul_lt_bound a1 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b14 = mul_lt_bound a1 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b22 = mul_lt_bound a2 a2 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b23 = mul_lt_bound a2 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b24 = mul_lt_bound a2 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b33 = mul_lt_bound a3 a3 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b34 = mul_lt_bound a3 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let b44 = mul_lt_bound a4 a4 LOOSE_BOUND (grind_qf) (grind_qf) in
+  let m1 = mul_le_l ((a1 * 38) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 38) * a4 ≡ 38 * (a1 * a4) = grind default_tactic in omega (b14, h)) in
+  let m2 = mul_le_l ((a2 * 38) * a3) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a2 * 38) * a3 ≡ 38 * (a2 * a3) = grind default_tactic in omega (b23, h)) in
+  let m3 = mul_le_l ((a0 * 2) * a1) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a1 ≡ 2 * (a0 * a1) = grind default_tactic in omega (b01, h)) in
+  let m4 = mul_le_l ((a2 * 38) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a2 * 38) * a4 ≡ 38 * (a2 * a4) = grind default_tactic in omega (b24, h)) in
+  let m5 = mul_le_l ((a3 * 19) * a3) (19 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a3 * 19) * a3 ≡ 19 * (a3 * a3) = grind default_tactic in omega (b33, h)) in
+  let m6 = mul_le_l ((a0 * 2) * a2) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a2 ≡ 2 * (a0 * a2) = grind default_tactic in omega (b02, h)) in
+  let m7 = mul_le_l (((a3 * 19) * 2) * a4) (38 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : ((a3 * 19) * 2) * a4 ≡ 38 * (a3 * a4) = grind default_tactic in omega (b34, h)) in
+  let m8 = mul_le_l ((a0 * 2) * a3) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a3 ≡ 2 * (a0 * a3) = grind default_tactic in omega (b03, h)) in
+  let m9 = mul_le_l ((a1 * 2) * a2) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 2) * a2 ≡ 2 * (a1 * a2) = grind default_tactic in omega (b12, h)) in
+  let m10 = mul_le_l ((a4 * 19) * a4) (19 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a4 * 19) * a4 ≡ 19 * (a4 * a4) = grind default_tactic in omega (b44, h)) in
+  let m11 = mul_le_l ((a0 * 2) * a4) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a0 * 2) * a4 ≡ 2 * (a0 * a4) = grind default_tactic in omega (b04, h)) in
+  let m12 = mul_le_l ((a1 * 2) * a3) (2 * (LOOSE_BOUND * LOOSE_BOUND)) 1 (let h : (a1 * 2) * a3 ≡ 2 * (a1 * a3) = grind default_tactic in omega (b13, h)) in
+  let ma0_2 = mod-eq_of_lt {n = a0 * 2} {m = 2 ^ 128} (grind_qf) in
+  let ma1_2 = mod-eq_of_lt {n = a1 * 2} {m = 2 ^ 128} (grind_qf) in
+  let ma1_38 = mod-eq_of_lt {n = a1 * 38} {m = 2 ^ 128} (grind_qf) in
+  let ma2_38 = mod-eq_of_lt {n = a2 * 38} {m = 2 ^ 128} (grind_qf) in
+  let ma3_19 = mod-eq_of_lt {n = a3 * 19} {m = 2 ^ 128} (grind_qf) in
+  let ma4_19 = mod-eq_of_lt {n = a4 * 19} {m = 2 ^ 128} (grind_qf) in
+  let ma3_38 = mod-eq_of_lt {n = (a3 * 19) * 2} {m = 2 ^ 128} (grind_qf) in
+  let q0 = mul3_lt115 (a0 * a0) ((a1 * 38) * a4) ((a2 * 38) * a3) (omega b00) (omega m1) (omega m2) in
+  let q1 = mul3_lt115 ((a0 * 2) * a1) ((a2 * 38) * a4) ((a3 * 19) * a3) (omega m3) (omega m4) (omega m5) in
+  let q2 = mul3_lt115 ((a0 * 2) * a2) (a1 * a1) (((a3 * 19) * 2) * a4) (omega m6) (omega b11) (omega m7) in
+  let q3 = mul3_lt115 ((a0 * 2) * a3) ((a1 * 2) * a2) ((a4 * 19) * a4) (omega m8) (omega m9) (omega m10) in
+  let q4 = mul3_lt115 ((a0 * 2) * a4) ((a1 * 2) * a3) (a2 * a2) (omega m11) (omega m12) (omega b22) in
+  let eh0 : known.wrapping_add-h0.result ≡ a0 * a0 + (a1 * 38) * a4 + (a2 * 38) * a3 =
+    grind_qf only (q0.1, ma1_38, ma2_38, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.wrapping_mul-a1_38.ensures.value, known.wrapping_mul-a2_38.ensures.value, known.wrapping_mul.ensures.value, known.wrapping_mul-2.ensures.value, known.wrapping_mul-3.ensures.value, known.wrapping_add.ensures.value, known.wrapping_add-h0.ensures.value) in
+  let eh1 : known.wrapping_add-h1.result ≡ (a0 * 2) * a1 + (a2 * 38) * a4 + (a3 * 19) * a3 =
+    grind_qf only (q1.1, ma0_2, ma2_38, ma3_19, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.wrapping_mul-a0_2.ensures.value, known.wrapping_mul-a2_38.ensures.value, known.wrapping_mul-a3_19.ensures.value, known.wrapping_mul-4.ensures.value, known.wrapping_mul-5.ensures.value, known.wrapping_mul-6.ensures.value, known.wrapping_add-2.ensures.value, known.wrapping_add-h1.ensures.value) in
+  let eh2 : known.wrapping_add-h2.result ≡ (a0 * 2) * a2 + a1 * a1 + ((a3 * 19) * 2) * a4 =
+    grind_qf only (q2.1, ma0_2, ma3_19, ma3_38, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.wrapping_mul-a0_2.ensures.value, known.wrapping_mul-a3_19.ensures.value, known.wrapping_mul-7.ensures.value, known.wrapping_mul-8.ensures.value, known.wrapping_mul-9.ensures.value, known.wrapping_mul-10.ensures.value, known.wrapping_add-3.ensures.value, known.wrapping_add-h2.ensures.value) in
+  let eh3 : known.wrapping_add-h3.result ≡ (a0 * 2) * a3 + (a1 * 2) * a2 + (a4 * 19) * a4 =
+    grind_qf only (q3.1, ma0_2, ma1_2, ma4_19, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.wrapping_mul-a0_2.ensures.value, known.wrapping_mul-a1_2.ensures.value, known.wrapping_mul-a4_19.ensures.value, known.wrapping_mul-11.ensures.value, known.wrapping_mul-12.ensures.value, known.wrapping_mul-13.ensures.value, known.wrapping_add-4.ensures.value, known.wrapping_add-h3.ensures.value) in
+  let eh4 : known.wrapping_add-h4.result ≡ (a0 * 2) * a4 + (a1 * 2) * a3 + a2 * a2 =
+    grind_qf only (q4.1, ma0_2, ma1_2, known.a0.is, known.a1.is, known.a2.is, known.a3.is, known.a4.is, known.wrapping_mul-a0_2.ensures.value, known.wrapping_mul-a1_2.ensures.value, known.wrapping_mul-14.ensures.value, known.wrapping_mul-15.ensures.value, known.wrapping_mul-16.ensures.value, known.wrapping_add-5.ensures.value, known.wrapping_add-h4.ensures.value) in
+  let hmod = mod_255_step lo hi in
+  grind_qf only (
+    known.fe_reduce.ensures.unnamed-3, hp.0, hp.1, hmod, eh0, eh1, eh2, eh3, eh4,
+    ha,
+    known.element-a.is, known.element-a-2.is, known.element-a-3.is, known.element-a-4.is, known.element-a-5.is
+  )
+
+-- ── `fe_sq_n` & `inv25519` (Bernstein Addition Chain = Fermat's Little Theorem) ──
+
+gf_sq_n_congr : (n a b : ℕ) → (a % P25519 ≡ b % P25519) → gf_sq_n n a ≡ gf_sq_n n b
+unfolding gf_sq_n
+gf_sq_n_congr zero a b h = h
+gf_sq_n_congr (suc n) a b h =
+  let hsq = mod_mul_congr a b a b h h in
+  let hsq2 : (a * a % P25519) % P25519 ≡ (b * b % P25519) % P25519 =
+    let m1 = mod_mod_p (a * a) in let m2 = mod_mod_p (b * b) in grind_qf
+  in
+  gf_sq_n_congr n (gf_sq a) (gf_sq b) hsq2
+
+pub fe_sq_n-loop-_i-preserved : fe_sq_n-loop-_i-preserved-goal
+unfolding gf_sq_n
+fe_sq_n-loop-_i-preserved known =
+  let rem = known.args.n - known.loop-_i._i in
+  let hsub : rem ≡ suc (known.args.n - (known.loop-_i._i + 1)) = omega in
+  let hcong = gf_sq_n_congr (known.args.n - (known.loop-_i._i + 1))
+                (fe_val known.fe_sq-a.result) (gf_sq (fe_val known.loop-_i.a))
+                (let m = mod_mod_p (fe_val known.loop-_i.a * fe_val known.loop-_i.a) in grind_qf) in
+  grind_qf
+
+pub fe_sq_n-returns-clause-unnamed-2 : fe_sq_n-returns-clause-unnamed-2-goal
+unfolding gf_sq_n
+fe_sq_n-returns-clause-unnamed-2 known = grind_qf
+
+-- Algebraic laws for binary modular exponentiation `gf_pow_bin`
+gf_pow_bin_lt_p : (k a e : ℕ) → gf_pow_bin k a e < P25519
+unfolding gf_pow_bin
+gf_pow_bin_lt_p zero a e = omega
+gf_pow_bin_lt_p (suc k) a e = grind_qf
+
+gf_pow_bin_mod_p : (k a e : ℕ) → gf_pow_bin k a e % P25519 ≡ gf_pow_bin k a e
+gf_pow_bin_mod_p k a e = mod-eq_of_lt (gf_pow_bin_lt_p k a e)
+
+gf_pow_bin_zero : (k a : ℕ) → gf_pow_bin k a 0 ≡ 1
+unfolding gf_pow_bin
+gf_pow_bin_zero zero a = refl
+gf_pow_bin_zero (suc k) a =
+  let ih = gf_pow_bin_zero k a in
+  grind_qf
+
+gf_pow_bin_one : (k a : ℕ) → (0 < k) → gf_pow_bin k a 1 ≡ a % P25519
+unfolding gf_pow_bin
+gf_pow_bin_one zero a h = absurd (omega h)
+gf_pow_bin_one (suc k) a h =
+  let hz = gf_pow_bin_zero k a in
+  grind_qf
+
+gf_mul_assoc : (x y z : ℕ) → gf_mul (gf_mul x y) z ≡ gf_mul x (gf_mul y z)
+gf_mul_assoc x y z =
+  let h1 = mod_mul_reduce (gf_mul x y) z in
+  let h2 = mod_mul_reduce x (gf_mul y z) in
+  let m1 = mod_mod_p (x * y) in
+  let m2 = mod_mod_p (y * z) in
+  let h3 = mod_mul_reduce (x * y) z in
+  let h4 = mod_mul_reduce x (y * z) in
+  let ha : (x * y) * z ≡ x * (y * z) = grind default_tactic in
+  grind_qf
+
+gf_mul_comm : (x y : ℕ) → gf_mul x y ≡ gf_mul y x
+gf_mul_comm x y = let hc : x * y ≡ y * x = grind default_tactic in grind_qf
+
+gf_pow_bin_double : (k a e : ℕ) → (e < 2 ^ k)
+  → gf_pow_bin (suc k) a (2 * e) ≡ gf_sq (gf_pow_bin k a e)
+unfolding gf_pow_bin
+gf_pow_bin_double k a e he = grind_qf
+
+gf_pow_bin_pad : (k a e : ℕ) → (e < 2 ^ k)
+  → gf_pow_bin (suc k) a e ≡ gf_pow_bin k a e
+unfolding gf_pow_bin
+gf_pow_bin_pad zero a e he =
+  let he0 : e ≡ 0 = omega he in
+  let hz = gf_pow_bin_zero 0 a in
+  grind_qf
+gf_pow_bin_pad (suc k) a e he =
+  let ih = gf_pow_bin_pad k a (e / 2) (grind_qf) in
+  grind_qf
+
+gf_pow_bin_step_sq : (k a e : ℕ) → (2 * e < 2 ^ k)
+  → gf_pow_bin k a (2 * e) ≡ gf_sq (gf_pow_bin k a e)
+gf_pow_bin_step_sq zero a e he =
+  let he0 : e ≡ 0 = omega he in
+  let hz = gf_pow_bin_zero 0 a in
+  grind_qf
+gf_pow_bin_step_sq (suc k) a e he =
+  let hlt : e < 2 ^ k = omega he in
+  let hd = gf_pow_bin_double k a e hlt in
+  let hp = gf_pow_bin_pad k a e hlt in
+  grind_qf
+
+gf_pow_bin_sq_n : (n k a e : ℕ) → (e * 2 ^ n < 2 ^ k)
+  → gf_sq_n n (gf_pow_bin k a e) ≡ gf_pow_bin k a (e * 2 ^ n)
+unfolding gf_sq_n
+gf_pow_bin_sq_n zero k a e he =
+  let hm = gf_pow_bin_mod_p k a e in
+  grind_qf
+gf_pow_bin_sq_n (suc n) k a e he =
+  let h2e : 2 * e < 2 ^ k =
+    let hp : 1 ≤ 2 ^ n = omega in
+    let hle = mul_le_r (2 * e) 1 (2 ^ n) hp in
+    omega (he, hle)
+  in
+  let hsq = gf_pow_bin_step_sq k a e h2e in
+  let ih = gf_pow_bin_sq_n n k a (2 * e) (omega he) in
+  grind_qf
+
+gf_pow_bin_add : (k a e1 e2 : ℕ) → (e1 + e2 < 2 ^ k)
+  → gf_mul (gf_pow_bin k a e1) (gf_pow_bin k a e2) ≡ gf_pow_bin k a (e1 + e2)
+unfolding gf_pow_bin
+gf_pow_bin_add zero a e1 e2 he = grind_qf
+gf_pow_bin_add (suc k) a e1 e2 he =
+  let q1 = e1 / 2 in let r1 = e1 % 2 in
+  let q2 = e2 / 2 in let r2 = e2 % 2 in
+  let p1 = gf_pow_bin k a q1 in
+  let p2 = gf_pow_bin k a q2 in
+  let ih = gf_pow_bin_add k a q1 q2 (omega he) in
+  let hsq_mul : gf_mul (gf_sq p1) (gf_sq p2) ≡ gf_sq (gf_mul p1 p2) =
+    let h1 = mod_mul_reduce (gf_sq p1) (gf_sq p2) in
+    let h2 = mod_mul_reduce (gf_mul p1 p2) (gf_mul p1 p2) in
+    let m1 = mod_mod_p (p1 * p1) in
+    let m2 = mod_mod_p (p2 * p2) in
+    let m3 = mod_mod_p (p1 * p2) in
+    let h3 = mod_mul_reduce (p1 * p1) (p2 * p2) in
+    let h4 = mod_mul_reduce (p1 * p2) (p1 * p2) in
+    let ha : (p1 * p1) * (p2 * p2) ≡ (p1 * p2) * (p1 * p2) = grind default_tactic in
+    grind_qf
+  in
+  let hq_carry : (r1 ≡ 1) → (r2 ≡ 1) → gf_pow_bin k a (q1 + q2 + 1) ≡ gf_mul (gf_pow_bin k a (q1 + q2)) a = λ hr1 hr2.
+    let h0 : 0 < k = split_lt k 1 (λ hk0. absurd (grind_qf)) (λ hge1. hge1) in
+    let h1 = gf_pow_bin_one k a h0 in
+    let ha = gf_pow_bin_add k a (q1 + q2) 1 (omega (he, hr1, hr2)) in
+    let hm = mod_mul_congr (gf_pow_bin k a (q1 + q2)) (gf_pow_bin k a (q1 + q2)) (a % P25519) a refl (mod_mod_p a) in
+    grind_qf
+  in
+  -- Case split on (r1, r2) ∈ {0,1} × {0,1}
+  split_lt r1 1
+    (λ hr1_0.
+      split_lt r2 1
+        (λ hr2_0. grind_qf)
+        (λ hr2_1.
+          let ha1 = gf_mul_assoc (gf_sq p1) (gf_sq p2) a in
+          grind_qf))
+    (λ hr1_1.
+      split_lt r2 1
+        (λ hr2_0.
+          let hc1 = gf_mul_comm (gf_sq p1) a in
+          let ha1 = gf_mul_assoc a (gf_sq p1) (gf_sq p2) in
+          let hc2 = gf_mul_comm a (gf_mul (gf_sq p1) (gf_sq p2)) in
+          grind_qf)
+        (λ hr2_1.
+          let hc = hq_carry (omega hr1_1) (omega hr2_1) in
+          let h1 = mod_mul_reduce (gf_mul (gf_sq p1) a) (gf_mul (gf_sq p2) a) in
+          let h2 = mod_mul_reduce (gf_mul (gf_mul p1 p2) a) (gf_mul (gf_mul p1 p2) a) in
+          let h3 = mod_mul_reduce (gf_sq p1 * a) (gf_sq p2 * a) in
+          let h4 = mod_mul_reduce (gf_mul p1 p2 * a) (gf_mul p1 p2 * a) in
+          let h5 = mod_mul_reduce (p1 * p1 * a) (p2 * p2 * a) in
+          let h6 = mod_mul_reduce (p1 * p2 * a) (p1 * p2 * a) in
+          let ha : (p1 * p1 * a) * (p2 * p2 * a) ≡ (p1 * p2 * a) * (p1 * p2 * a) = grind default_tactic in
+          let m_s1 = mod_mod_p (p1 * p1) in
+          let m_s2 = mod_mod_p (p2 * p2) in
+          let m_12 = mod_mod_p (p1 * p2) in
+          let m_a1 = mod_mod_p (gf_sq p1 * a) in
+          let m_a2 = mod_mod_p (gf_sq p2 * a) in
+          let m_a3 = mod_mod_p (gf_mul p1 p2 * a) in
+          let hmul_a1 = mod_mul_congr (gf_sq p1) (p1 * p1) a a m_s1 refl in
+          let hmul_a2 = mod_mul_congr (gf_sq p2) (p2 * p2) a a m_s2 refl in
+          let hmul_a3 = mod_mul_congr (gf_mul p1 p2) (p1 * p2) a a m_12 refl in
+          grind_qf))
+
+pub inv25519-returns-clause-unnamed-2 : inv25519-returns-clause-unnamed-2-goal
+inv25519-returns-clause-unnamed-2 known =
+  let z = fe_val known.args.z.now in
+  let p : ℕ → ℕ = λ e. gf_pow_bin 255 z e in
+  let step_mul : (x y ex ey : ℕ) → (ex + ey < 2 ^ 255)
+      → (x % P25519 ≡ p ex) → (y % P25519 ≡ p ey)
+      → gf_mul x y ≡ p (ex + ey) = λ x y ex ey hlt hx hy.
+    let hc = mod_mul_congr x (p ex) y (p ey) (let m = gf_pow_bin_mod_p 255 z ex in grind_qf) (let m = gf_pow_bin_mod_p 255 z ey in grind_qf) in
+    let ha = gf_pow_bin_add 255 z ex ey hlt in
+    grind_qf
+  in
+  let step_sq : (x ex : ℕ) → (2 * ex < 2 ^ 255)
+      → (x % P25519 ≡ p ex) → gf_sq x ≡ p (2 * ex) = λ x ex hlt hx.
+    let hm = step_mul x x ex ex (omega hlt) hx hx in
+    grind_qf
+  in
+  let step_sqn : (x ex n : ℕ) → (ex * 2 ^ n < 2 ^ 255)
+      → (x % P25519 ≡ p ex) → gf_sq_n n x ≡ p (ex * 2 ^ n) = λ x ex n hlt hx.
+    let hc = gf_sq_n_congr n x (p ex) (let m = gf_pow_bin_mod_p 255 z ex in grind_qf) in
+    let hs = gf_pow_bin_sq_n n 255 z ex hlt in
+    grind_qf
+  in
+  let hz1 : z % P25519 ≡ p 1 = let h = gf_pow_bin_one 255 z (omega) in grind_qf in
+  let ht0_1 : fe_val known.fe_sq-t0.result % P25519 ≡ p 2 =
+    let h = step_sq z 1 (omega) hz1 in grind_qf in
+  let ht1_a : fe_val known.fe_sq.result % P25519 ≡ p 4 =
+    let h = step_sq (fe_val known.fe_sq-t0.result) 2 (omega) ht0_1 in grind_qf in
+  let ht1_b : fe_val known.fe_sq-t1.result % P25519 ≡ p 8 =
+    let h = step_sq (fe_val known.fe_sq.result) 4 (omega) ht1_a in grind_qf in
+  let ht1_9 : fe_val known.fe_mul-t1.result % P25519 ≡ p 9 =
+    let h = step_mul (fe_val known.fe_sq-t1.result) z 8 1 (omega) ht1_b hz1 in grind_qf in
+  let ht0_11 : fe_val known.fe_mul-t0.result % P25519 ≡ p 11 =
+    let h = step_mul (fe_val known.fe_sq-t0.result) (fe_val known.fe_mul-t1.result) 2 9 (omega) ht0_1 ht1_9 in grind_qf in
+  let ht2_22 : fe_val known.fe_sq-t2.result % P25519 ≡ p 22 =
+    let h = step_sq (fe_val known.fe_mul-t0.result) 11 (omega) ht0_11 in grind_qf in
+  let ht1_31 : fe_val known.fe_mul-t1-2.result % P25519 ≡ p 31 =
+    let h = step_mul (fe_val known.fe_mul-t1.result) (fe_val known.fe_sq-t2.result) 9 22 (omega) ht1_9 ht2_22 in grind_qf in
+  let ht2_s5 : fe_val known.fe_sq_n-t2.result % P25519 ≡ p (31 * 32) =
+    let h = step_sqn (fe_val known.fe_mul-t1-2.result) 31 5 (omega) ht1_31 in grind_qf in
+  let ht1_10 : fe_val known.fe_mul-t1-3.result % P25519 ≡ p (2 ^ 10 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t2.result) (fe_val known.fe_mul-t1-2.result) (31 * 32) 31 (omega) ht2_s5 ht1_31 in grind_qf in
+  let ht2_s10 : fe_val known.fe_sq_n-t2-2.result % P25519 ≡ p ((2 ^ 10 - 1) * 2 ^ 10) =
+    let h = step_sqn (fe_val known.fe_mul-t1-3.result) (2 ^ 10 - 1) 10 (omega) ht1_10 in grind_qf in
+  let ht2_20 : fe_val known.fe_mul-t2.result % P25519 ≡ p (2 ^ 20 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t2-2.result) (fe_val known.fe_mul-t1-3.result) ((2 ^ 10 - 1) * 2 ^ 10) (2 ^ 10 - 1) (omega) ht2_s10 ht1_10 in grind_qf in
+  let ht3_s20 : fe_val known.fe_sq_n-t3.result % P25519 ≡ p ((2 ^ 20 - 1) * 2 ^ 20) =
+    let h = step_sqn (fe_val known.fe_mul-t2.result) (2 ^ 20 - 1) 20 (omega) ht2_20 in grind_qf in
+  let ht2_40 : fe_val known.fe_mul-t2-2.result % P25519 ≡ p (2 ^ 40 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t3.result) (fe_val known.fe_mul-t2.result) ((2 ^ 20 - 1) * 2 ^ 20) (2 ^ 20 - 1) (omega) ht3_s20 ht2_20 in grind_qf in
+  let ht2_s10b : fe_val known.fe_sq_n-t2-3.result % P25519 ≡ p ((2 ^ 40 - 1) * 2 ^ 10) =
+    let h = step_sqn (fe_val known.fe_mul-t2-2.result) (2 ^ 40 - 1) 10 (omega) ht2_40 in grind_qf in
+  let ht1_50 : fe_val known.fe_mul-t1-4.result % P25519 ≡ p (2 ^ 50 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t2-3.result) (fe_val known.fe_mul-t1-3.result) ((2 ^ 40 - 1) * 2 ^ 10) (2 ^ 10 - 1) (omega) ht2_s10b ht1_10 in grind_qf in
+  let ht2_s50 : fe_val known.fe_sq_n-t2-4.result % P25519 ≡ p ((2 ^ 50 - 1) * 2 ^ 50) =
+    let h = step_sqn (fe_val known.fe_mul-t1-4.result) (2 ^ 50 - 1) 50 (omega) ht1_50 in grind_qf in
+  let ht2_100 : fe_val known.fe_mul-t2-3.result % P25519 ≡ p (2 ^ 100 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t2-4.result) (fe_val known.fe_mul-t1-4.result) ((2 ^ 50 - 1) * 2 ^ 50) (2 ^ 50 - 1) (omega) ht2_s50 ht1_50 in grind_qf in
+  let ht3_s100 : fe_val known.fe_sq_n-t3-2.result % P25519 ≡ p ((2 ^ 100 - 1) * 2 ^ 100) =
+    let h = step_sqn (fe_val known.fe_mul-t2-3.result) (2 ^ 100 - 1) 100 (omega) ht2_100 in grind_qf in
+  let ht2_200 : fe_val known.fe_mul-t2-4.result % P25519 ≡ p (2 ^ 200 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t3-2.result) (fe_val known.fe_mul-t2-3.result) ((2 ^ 100 - 1) * 2 ^ 100) (2 ^ 100 - 1) (omega) ht3_s100 ht2_100 in grind_qf in
+  let ht2_s50b : fe_val known.fe_sq_n-t2-5.result % P25519 ≡ p ((2 ^ 200 - 1) * 2 ^ 50) =
+    let h = step_sqn (fe_val known.fe_mul-t2-4.result) (2 ^ 200 - 1) 50 (omega) ht2_200 in grind_qf in
+  let ht1_250 : fe_val known.fe_mul-t1-5.result % P25519 ≡ p (2 ^ 250 - 1) =
+    let h = step_mul (fe_val known.fe_sq_n-t2-5.result) (fe_val known.fe_mul-t1-4.result) ((2 ^ 200 - 1) * 2 ^ 50) (2 ^ 50 - 1) (omega) ht2_s50b ht1_50 in grind_qf in
+  let ht1_s5 : fe_val known.fe_sq_n-t1.result % P25519 ≡ p ((2 ^ 250 - 1) * 32) =
+    let h = step_sqn (fe_val known.fe_mul-t1-5.result) (2 ^ 250 - 1) 5 (omega) ht1_250 in grind_qf in
+  let hfin = step_mul (fe_val known.fe_sq_n-t1.result) (fe_val known.fe_mul-t0.result) ((2 ^ 250 - 1) * 32) 11 (omega) ht1_s5 ht0_11 in
+  grind_qf
+
+-- ── `clamp_scalar` & `x25519` Montgomery Ladder Proofs ───────────────────────
+
+pub clamp_scalar-returns : clamp_scalar-returns-goal
+clamp_scalar-returns known =
+  let hs = list32_decomp known.args.scalar.now known.ranges.scalar-length in
+  grind_qf
+
+bit_xor_bool : (a b : ℕ) → ((a ≡ 0) ⊎ (a ≡ 1)) → ((b ≡ 0) ⊎ (b ≡ 1))
+  → (bit_xor a b ≡ cond (eqb a b) 0 1) × ((bit_xor a b ≡ 0) ⊎ (bit_xor a b ≡ 1))
+bit_xor_bool a b ha hb =
+  elim ha [
+    | inl ha0 ↦
+      elim hb [
+        | inl hb0 ↦ (grind_qf, inl (grind_qf))
+        | inr hb1 ↦ (grind_qf, inr (grind_qf))
+      ]
+    | inr ha1 ↦
+      elim hb [
+        | inl hb0 ↦ (grind_qf, inr (grind_qf))
+        | inr hb1 ↦ (grind_qf, inl (grind_qf))
+      ]
+  ]
+
+bit_and1_is_mod2 : (x : ℕ) → (bit_and x 1 ≡ x % 2) × ((bit_and x 1 ≡ 0) ⊎ (bit_and x 1 ≡ 1))
+bit_and1_is_mod2 x =
+  let h = bit_and-two-pow-sub-one 1 x in
+  split_lt (x % 2) 1
+    (λ h0. (grind_qf, inl (grind_qf)))
+    (λ h1. (grind_qf, inr (grind_qf)))
+
+pub x25519-loop-step-init : x25519-loop-step-init-goal
+unfolding montgomery_ladder_prefix
+x25519-loop-step-init known =
+  let m = mod_mod_p (of_little_endian known.args.u_coord.now % 2 ^ 255) in
+  (known.fe_one-x_2.ensures.value,
+   known.fe_zero-z_2.ensures.value,
+   known.unpack25519-x_1.ensures.value,
+   known.fe_one-z_3.ensures.value,
+   inl refl,
+   grind_qf)
+
+pub x25519-cswap-requires : x25519-cswap-requires-goal
+x25519-cswap-requires known =
+  let hk = bit_and1_is_mod2 (known.element-z.value / 2 ^ (bit_and (254 - known.loop-step.step) 7)) in
+  let hkb : (known.k_t.result ≡ 0) ⊎ (known.k_t.result ≡ 1) =
+    elim hk.1 [ | inl h0 ↦ inl (grind_qf) | inr h1 ↦ inr (grind_qf) ] in
+  elim (bit_xor_bool known.loop-step.swap known.k_t.result known.loop-step.invariant.4 hkb).1 [
+    | inl h0 ↦ inl (grind_qf)
+    | inr h1 ↦ inr (grind_qf)
+  ]
+
+pub x25519-cswap-2-requires : x25519-cswap-2-requires-goal
+x25519-cswap-2-requires known =
+  let hk = bit_and1_is_mod2 (known.element-z.value / 2 ^ (bit_and (254 - known.loop-step.step) 7)) in
+  let hkb : (known.k_t.result ≡ 0) ⊎ (known.k_t.result ≡ 1) =
+    elim hk.1 [ | inl h0 ↦ inl (grind_qf) | inr h1 ↦ inr (grind_qf) ] in
+  elim (bit_xor_bool known.loop-step.swap known.k_t.result known.loop-step.invariant.4 hkb).1 [
+    | inl h0 ↦ inl (grind_qf)
+    | inr h1 ↦ inr (grind_qf)
+  ]
+
+pub x25519-loop-step-preserved : x25519-loop-step-preserved-goal
+unfolding montgomery_ladder_prefix
+x25519-loop-step-preserved known =
+  let t = 254 - known.loop-step.step in
+  let ht7 = bit_and-two-pow-sub-one 3 t in
+  let hk = bit_and1_is_mod2 (known.element-z.value / 2 ^ (bit_and t 7)) in
+  let hkb : (known.k_t.result ≡ 0) ⊎ (known.k_t.result ≡ 1) =
+    elim hk.1 [ | inl h0 ↦ inl (grind_qf) | inr h1 ↦ inr (grind_qf) ] in
+  let hsw = bit_xor_bool known.loop-step.swap known.k_t.result known.loop-step.invariant.4 hkb in
+  -- Congruence of every field op inside the ladder body
+  let u = decode_u_coord known.args.u_coord.now in
+  let hx1 : fe_val known.unpack25519-x_1.result % P25519 ≡ u % P25519 =
+    let m = mod_mod_p (of_little_endian known.args.u_coord.now % 2 ^ 255) in grind_qf in
+  let x2 = fe_val known.borrow-cswap.new in
+  let z2 = fe_val known.borrow-cswap-3.new in
+  let x3 = fe_val known.borrow-cswap-2.new in
+  let z3 = fe_val known.borrow-cswap-4.new in
+  let a = fe_val known.fe_add-a.result in
+  let aa = fe_val known.fe_sq-aa.result in
+  let b = fe_val known.fe_sub-b.result in
+  let bb = fe_val known.fe_sq-bb.result in
+  let e = fe_val known.fe_sub-e.result in
+  let c = fe_val known.fe_add-c.result in
+  let d = fe_val known.fe_sub-d.result in
+  let da = fe_val known.fe_mul-da.result in
+  let cb = fe_val known.fe_mul-cb.result in
+  let st = montgomery_ladder_prefix u known.clamp_scalar-z.result known.loop-step.step in
+  let st_sw = swap_state known.k_t.result st in
+  let hpre : (x2 % P25519 ≡ idx st_sw 0) × (z2 % P25519 ≡ idx st_sw 1)
+           × (x3 % P25519 ≡ idx st_sw 2) × (z3 % P25519 ≡ idx st_sw 3) =
+    elim known.loop-step.invariant.4 [
+      | inl hs0 ↦ elim hk.1 [ | inl hk0 ↦ grind_qf | inr hk1 ↦ grind_qf ]
+      | inr hs1 ↦ elim hk.1 [ | inl hk0 ↦ grind_qf | inr hk1 ↦ grind_qf ]
+    ]
+  in
+  let ha : a % P25519 ≡ gf_add (idx st_sw 0) (idx st_sw 1) =
+    let h = mod_add_congr x2 (idx st_sw 0) z2 (idx st_sw 1) (let m = mod_mod_p (idx st_sw 0) in grind_qf) (let m = mod_mod_p (idx st_sw 1) in grind_qf) in
+    let h2 = mod_add_reduce (idx st_sw 0) (idx st_sw 1) in
+    grind_qf in
+  let haa : aa % P25519 ≡ gf_sq (gf_add (idx st_sw 0) (idx st_sw 1)) =
+    let m = mod_mod_p (idx st_sw 0 + idx st_sw 1) in
+    let h = mod_mul_congr a (gf_add (idx st_sw 0) (idx st_sw 1)) a (gf_add (idx st_sw 0) (idx st_sw 1)) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hb : b % P25519 ≡ gf_sub (idx st_sw 0) (idx st_sw 1) =
+    let m0 = mod_mod_p (idx st_sw 0) in let m1 = mod_mod_p (idx st_sw 1) in
+    grind_qf in
+  let hbb : bb % P25519 ≡ gf_sq (gf_sub (idx st_sw 0) (idx st_sw 1)) =
+    let m = mod_mod_p (idx st_sw 0 % P25519 + P25519 - idx st_sw 1 % P25519) in
+    let h = mod_mul_congr b (gf_sub (idx st_sw 0) (idx st_sw 1)) b (gf_sub (idx st_sw 0) (idx st_sw 1)) (grind_qf) (grind_qf) in
+    grind_qf in
+  let he : e % P25519 ≡ gf_sub (gf_sq (gf_add (idx st_sw 0) (idx st_sw 1))) (gf_sq (gf_sub (idx st_sw 0) (idx st_sw 1))) =
+    let m1 = mod_mod_p (gf_add (idx st_sw 0) (idx st_sw 1) * gf_add (idx st_sw 0) (idx st_sw 1)) in
+    let m2 = mod_mod_p (gf_sub (idx st_sw 0) (idx st_sw 1) * gf_sub (idx st_sw 0) (idx st_sw 1)) in
+    grind_qf in
+  let hc : c % P25519 ≡ gf_add (idx st_sw 2) (idx st_sw 3) =
+    let h = mod_add_congr x3 (idx st_sw 2) z3 (idx st_sw 3) (let m = mod_mod_p (idx st_sw 2) in grind_qf) (let m = mod_mod_p (idx st_sw 3) in grind_qf) in
+    let h2 = mod_add_reduce (idx st_sw 2) (idx st_sw 3) in
+    grind_qf in
+  let hd : d % P25519 ≡ gf_sub (idx st_sw 2) (idx st_sw 3) =
+    let m2 = mod_mod_p (idx st_sw 2) in let m3 = mod_mod_p (idx st_sw 3) in
+    grind_qf in
+  let hda : da % P25519 ≡ gf_mul (gf_sub (idx st_sw 2) (idx st_sw 3)) (gf_add (idx st_sw 0) (idx st_sw 1)) =
+    let md = mod_mod_p (idx st_sw 2 % P25519 + P25519 - idx st_sw 3 % P25519) in
+    let ma = mod_mod_p (idx st_sw 0 + idx st_sw 1) in
+    let h = mod_mul_congr d (gf_sub (idx st_sw 2) (idx st_sw 3)) a (gf_add (idx st_sw 0) (idx st_sw 1)) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hcb : cb % P25519 ≡ gf_mul (gf_add (idx st_sw 2) (idx st_sw 3)) (gf_sub (idx st_sw 0) (idx st_sw 1)) =
+    let mc = mod_mod_p (idx st_sw 2 + idx st_sw 3) in
+    let mb = mod_mod_p (idx st_sw 0 % P25519 + P25519 - idx st_sw 1 % P25519) in
+    let h = mod_mul_congr c (gf_add (idx st_sw 2) (idx st_sw 3)) b (gf_sub (idx st_sw 0) (idx st_sw 1)) (grind_qf) (grind_qf) in
+    grind_qf in
+  let da_s = gf_mul (gf_sub (idx st_sw 2) (idx st_sw 3)) (gf_add (idx st_sw 0) (idx st_sw 1)) in
+  let cb_s = gf_mul (gf_add (idx st_sw 2) (idx st_sw 3)) (gf_sub (idx st_sw 0) (idx st_sw 1)) in
+  let aa_s = gf_sq (gf_add (idx st_sw 0) (idx st_sw 1)) in
+  let bb_s = gf_sq (gf_sub (idx st_sw 0) (idx st_sw 1)) in
+  let e_s = gf_sub aa_s bb_s in
+  let hda_cb_add : fe_val known.fe_add.result % P25519 ≡ gf_add da_s cb_s =
+    let h = mod_add_congr da da_s cb cb_s (let m = mod_mod_p (gf_sub (idx st_sw 2) (idx st_sw 3) * gf_add (idx st_sw 0) (idx st_sw 1)) in grind_qf) (let m = mod_mod_p (gf_add (idx st_sw 2) (idx st_sw 3) * gf_sub (idx st_sw 0) (idx st_sw 1)) in grind_qf) in
+    grind_qf in
+  let hx3' : fe_val known.fe_sq-x_3.result % P25519 ≡ gf_sq (gf_add da_s cb_s) =
+    let m = mod_mod_p (da_s + cb_s) in
+    let h = mod_mul_congr (fe_val known.fe_add.result) (gf_add da_s cb_s) (fe_val known.fe_add.result) (gf_add da_s cb_s) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hda_cb_sub : fe_val known.fe_sub.result % P25519 ≡ gf_sub da_s cb_s =
+    let m1 = mod_mod_p (gf_sub (idx st_sw 2) (idx st_sw 3) * gf_add (idx st_sw 0) (idx st_sw 1)) in
+    let m2 = mod_mod_p (gf_add (idx st_sw 2) (idx st_sw 3) * gf_sub (idx st_sw 0) (idx st_sw 1)) in
+    grind_qf in
+  let hsub_sq : fe_val known.fe_sq.result % P25519 ≡ gf_sq (gf_sub da_s cb_s) =
+    let m = mod_mod_p (da_s % P25519 + P25519 - cb_s % P25519) in
+    let h = mod_mul_congr (fe_val known.fe_sub.result) (gf_sub da_s cb_s) (fe_val known.fe_sub.result) (gf_sub da_s cb_s) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hz3' : fe_val known.fe_mul-z_3.result % P25519 ≡ gf_mul u (gf_sq (gf_sub da_s cb_s)) =
+    let m = mod_mod_p (gf_sub da_s cb_s * gf_sub da_s cb_s) in
+    let h = mod_mul_congr (fe_val known.unpack25519-x_1.result) u (fe_val known.fe_sq.result) (gf_sq (gf_sub da_s cb_s)) hx1 (grind_qf) in
+    grind_qf in
+  let hx2' : fe_val known.fe_mul-x_2.result % P25519 ≡ gf_mul aa_s bb_s =
+    let m1 = mod_mod_p (gf_add (idx st_sw 0) (idx st_sw 1) * gf_add (idx st_sw 0) (idx st_sw 1)) in
+    let m2 = mod_mod_p (gf_sub (idx st_sw 0) (idx st_sw 1) * gf_sub (idx st_sw 0) (idx st_sw 1)) in
+    let h = mod_mul_congr aa aa_s bb bb_s (grind_qf) (grind_qf) in
+    grind_qf in
+  let he121 : fe_val known.fe_mul_121665.result % P25519 ≡ gf_mul e_s 121665 =
+    let m = mod_mod_p (aa_s % P25519 + P25519 - bb_s % P25519) in
+    let h = mod_mul_congr e e_s 121665 121665 (grind_qf) refl in
+    grind_qf in
+  let haa_e : fe_val known.fe_add-2.result % P25519 ≡ gf_add aa_s (gf_mul e_s 121665) =
+    let m1 = mod_mod_p (gf_add (idx st_sw 0) (idx st_sw 1) * gf_add (idx st_sw 0) (idx st_sw 1)) in
+    let m2 = mod_mod_p (e_s * 121665) in
+    let h = mod_add_congr aa aa_s (fe_val known.fe_mul_121665.result) (gf_mul e_s 121665) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hz2' : fe_val known.fe_mul-z_2.result % P25519 ≡ gf_mul e_s (gf_add aa_s (gf_mul e_s 121665)) =
+    let m1 = mod_mod_p (aa_s % P25519 + P25519 - bb_s % P25519) in
+    let m2 = mod_mod_p (aa_s + gf_mul e_s 121665) in
+    let h = mod_mul_congr e e_s (fe_val known.fe_add-2.result) (gf_add aa_s (gf_mul e_s 121665)) (grind_qf) (grind_qf) in
+    grind_qf in
+  let hkt_eq : known.k_t.result ≡ scalar_bit known.clamp_scalar-z.result (254 - known.loop-step.step) =
+    grind_qf
+  in
+  let hstep_eq : (known.loop-step.step + 1) % 2 ^ 64 ≡ suc known.loop-step.step = omega in
+  (known.fe_mul-x_2.ensures.value,
+   known.fe_mul-z_2.ensures.value,
+   known.fe_sq-x_3.ensures.value,
+   known.fe_mul-z_3.ensures.value,
+   hkb,
+   grind_qf only (hx2', hz2', hx3', hz3', hkt_eq, hstep_eq, known.clamp_scalar-z.ensures.value, known.target-width, known.wide_words.address_space))
+
+gf_pow_bin_congr : (k a b e : ℕ) → (a % P25519 ≡ b % P25519)
+  → gf_pow_bin k a e ≡ gf_pow_bin k b e
+unfolding gf_pow_bin
+gf_pow_bin_congr zero a b e h = refl
+gf_pow_bin_congr (suc k) a b e h =
+  let ih = gf_pow_bin_congr k a b (e / 2) h in
+  let hmul = mod_mul_congr (gf_sq (gf_pow_bin k a (e / 2))) (gf_sq (gf_pow_bin k b (e / 2))) a b (grind_qf) h in
+  grind_qf
+
+pub x25519-returns : x25519-returns-goal
+x25519-returns known =
+  let st = montgomery_ladder_prefix (decode_u_coord known.args.u_coord.now) known.clamp_scalar-z.result 255 in
+  let hfin : (fe_val known.borrow-cswap-5.new % P25519 ≡ idx st 0)
+           × (fe_val known.borrow-cswap-7.new % P25519 ≡ idx st 1) =
+    elim known.loop-step.invariant.4 [
+      | inl hs0 ↦ grind_qf
+      | inr hs1 ↦ grind_qf
+    ]
+  in
+  let m0 = mod_mod_p (idx st 0) in
+  let m1 = mod_mod_p (idx st 1) in
+  let hinv_congr = gf_pow_bin_congr 255 (fe_val known.borrow-cswap-7.new) (idx st 1) (P25519 - 2) (grind_qf) in
+  let minv = gf_pow_bin_mod_p 255 (idx st 1) (P25519 - 2) in
+  let hmul = mod_mul_congr (fe_val known.borrow-cswap-5.new) (idx st 0) (fe_val known.inv25519-inv_z.result) (gf_inv (idx st 1)) (grind_qf) (grind_qf) in
+  grind_qf
+
+-- ── `bytes_or_fold` Proofs ───────────────────────────────────────────────────
 
 pub bytes_or_fold-loop-rest-preserved : bytes_or_fold-loop-rest-preserved-goal
 unfolding or_fold
