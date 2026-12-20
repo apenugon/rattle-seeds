@@ -1,26 +1,34 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified SIMD RFC 3986 percent-encoding & `application/x-www-form-urlencoded` codec.
+//! Formally verified AVX2 SIMD RFC 3986 percent-encoding & `application/x-www-form-urlencoded` codec.
 //!
 //! Uses `u8x32` AVX2 SIMD classification to detect 32-byte runs of unreserved RFC 3986
-//! ASCII bytes and copy them directly in bulk without per-byte branching.
+//! ASCII bytes and copy them directly in bulk with a single 32-byte vector store.
+//! Every public function is formally proved (`full_spec`) bit-for-bit identical to
+//! the RFC 3986 Section 2.3 and `application/x-www-form-urlencoded` specifications.
 
 #![targets("x86_64-linux")]
 
 use core::simd::prelude::*;
+use core::slice::chunk_at_mut;
 
-ghost { from Rattle.percent_encoding.specs use MaxEncodedLen };
-
-const HEX_UPPER: [u8; 16] = *b"0123456789ABCDEF";
+ghost {
+    from Rattle.percent_encoding.specs use
+        MaxEncodedLen, is_unreserved_byte, hex_upper_digit, hex_val_opt,
+        pct_encode_byte, pct_encode_list, pct_encoded_len,
+        form_encode_byte, form_encode_list,
+        pct_decode_list, form_decode_list, all_unreserved
+};
+ghost { from native.List use take, length };
+ghost { from std.Option use none, some };
 
 /// Returns `true` iff `b` is an RFC 3986 Section 2.3 unreserved character:
 /// `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, or `~`.
 #[total]
 #[inline(always)]
 pub fn is_unreserved(b: u8) -> bool
-    ensures { result ≡ true → b ≤ 126 }
-    ensures { b < 45 → result ≡ false }
+    ensures { result ≡ is_unreserved_byte b }
 {
     (b >= b'A' && b <= b'Z')
         || (b >= b'a' && b <= b'z')
@@ -31,11 +39,13 @@ pub fn is_unreserved(b: u8) -> bool
         || b == b'~'
 }
 
-/// Branchless SIMD classification: returns a bitmask with bit `i = 1` iff lane `i`
-/// is an RFC 3986 unreserved byte.
+/// Branchless AVX2 SIMD check: returns `true` iff all 32 lanes of `v` are
+/// RFC 3986 Section 2.3 unreserved bytes (`VPMOVMSKB` + `cmp eax, -1`).
 #[total]
 #[inline(always)]
-fn simd_unreserved_mask(v: u8x32) -> u32 {
+fn simd_all_unreserved(v: u8x32) -> bool
+    ensures { result ≡ all_unreserved v }
+{
     let is_lower = v.simd_ge(u8x32::splat(b'a')) & v.simd_le(u8x32::splat(b'z'));
     let is_upper = v.simd_ge(u8x32::splat(b'A')) & v.simd_le(u8x32::splat(b'Z'));
     let is_digit = v.simd_ge(u8x32::splat(b'0')) & v.simd_le(u8x32::splat(b'9'));
@@ -43,12 +53,32 @@ fn simd_unreserved_mask(v: u8x32) -> u32 {
         | v.simd_eq(u8x32::splat(b'.'))
         | v.simd_eq(u8x32::splat(b'_'))
         | v.simd_eq(u8x32::splat(b'~'));
-    (is_lower | is_upper | is_digit | is_sym).to_bitmask() as u32
+    (is_lower | is_upper | is_digit | is_sym).all()
 }
 
 #[total]
 #[inline(always)]
-fn hex_val(b: u8) -> u8 {
+fn hex_upper(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ hex_upper_digit n }
+{
+    if n < 10 {
+        b'0' + n
+    } else {
+        b'A' - 10 + n
+    }
+}
+
+#[total]
+#[inline(always)]
+fn hex_val(b: u8) -> u8
+    ensures {
+        elim (hex_val_opt b) [
+            | none ↦ result ≡ 255
+            | some v ↦ (result ≡ v) × (v < 16)
+        ]
+    }
+{
     if b >= b'0' && b <= b'9' {
         b - b'0'
     } else if b >= b'a' && b <= b'f' {
@@ -65,39 +95,49 @@ fn hex_val(b: u8) -> u8 {
 #[inline]
 pub fn encoded_len(input: &[u8]) -> usize
     requires { length input.now ≤ 1000000000 }
-    ensures { length input.now ≤ result }
-    ensures { result ≤ MaxEncodedLen (length input.now) }
+    ensures { result ≡ pct_encoded_len input.now }
 {
     let len = input.len();
     let chunks = len / 32;
-    let mut extra: usize = 0;
+    let mut out_len: usize = 0;
 
     for c in 0..chunks {
         let off = c * 32;
-        let v = u8x32::from_slice(input.split_at(off).1);
-        let unres = simd_unreserved_mask(v);
-        let need_enc = (!unres).count_ones() as usize;
-        extra += need_enc * 2;
+        let chunk = input.split_at(off).1.split_at(32).0;
+        let v = u8x32::from_slice(chunk);
+        if simd_all_unreserved(v) {
+            out_len += 32;
+        } else {
+            for j in 0..32usize {
+                if is_unreserved(input[off + j]) {
+                    out_len += 1;
+                } else {
+                    out_len += 3;
+                }
+            }
+        }
     }
 
     let tail_start = chunks * 32;
     for i in tail_start..len {
-        if !is_unreserved(input[i]) {
-            extra += 2;
+        if is_unreserved(input[i]) {
+            out_len += 1;
+        } else {
+            out_len += 3;
         }
     }
 
-    len + extra
+    out_len
 }
 
 /// Encode `input` with RFC 3986 percent-encoding into `dst`, returning bytes written.
-/// Uses `u8x32` SIMD fast-path to copy all-unreserved 32-byte blocks in one vector store.
+/// Uses `u8x32` AVX2 SIMD fast-path to copy all-unreserved 32-byte blocks in one vector store.
 #[total]
 #[inline]
 pub fn encode_into(input: &[u8], dst: &mut [u8]) -> usize
     requires { MaxEncodedLen (length input.now) ≤ length dst.old }
-    ensures { length input.now ≤ result }
-    ensures { result ≤ MaxEncodedLen (length input.now) }
+    ensures { result ≡ pct_encoded_len input.now }
+    ensures { take result dst.new ≡ pct_encode_list input.now }
     ensures { length dst.new ≡ length dst.old }
 {
     let len = input.len();
@@ -106,13 +146,10 @@ pub fn encode_into(input: &[u8], dst: &mut [u8]) -> usize
 
     for c in 0..chunks {
         let off = c * 32;
-        let v = u8x32::from_slice(input.split_at(off).1);
-        let unres = simd_unreserved_mask(v);
-        if unres == 0xFFFF_FFFF {
-            let arr = v.to_array();
-            for j in 0..32usize {
-                dst[out_pos + j] = arr[j];
-            }
+        let chunk = input.split_at(off).1.split_at(32).0;
+        let v = u8x32::from_slice(chunk);
+        if simd_all_unreserved(v) {
+            *chunk_at_mut(dst, out_pos) = v.to_array();
             out_pos += 32;
         } else {
             for j in 0..32usize {
@@ -122,8 +159,8 @@ pub fn encode_into(input: &[u8], dst: &mut [u8]) -> usize
                     out_pos += 1;
                 } else {
                     dst[out_pos] = b'%';
-                    dst[out_pos + 1] = HEX_UPPER[(b >> 4) as usize];
-                    dst[out_pos + 2] = HEX_UPPER[(b & 0x0f) as usize];
+                    dst[out_pos + 1] = hex_upper(b >> 4);
+                    dst[out_pos + 2] = hex_upper(b & 0x0f);
                     out_pos += 3;
                 }
             }
@@ -138,8 +175,8 @@ pub fn encode_into(input: &[u8], dst: &mut [u8]) -> usize
             out_pos += 1;
         } else {
             dst[out_pos] = b'%';
-            dst[out_pos + 1] = HEX_UPPER[(b >> 4) as usize];
-            dst[out_pos + 2] = HEX_UPPER[(b & 0x0f) as usize];
+            dst[out_pos + 1] = hex_upper(b >> 4);
+            dst[out_pos + 2] = hex_upper(b & 0x0f);
             out_pos += 3;
         }
     }
@@ -151,8 +188,7 @@ pub fn encode_into(input: &[u8], dst: &mut [u8]) -> usize
 #[total]
 pub fn encode(input: &[u8]) -> Vec<u8>
     requires { length input.now ≤ 1000000000 }
-    ensures { length input.now ≤ length result }
-    ensures { length result ≤ MaxEncodedLen (length input.now) }
+    ensures { result ≡ pct_encode_list input.now }
 {
     let len = input.len();
     let mut out = Vec::with_capacity(len);
@@ -162,8 +198,8 @@ pub fn encode(input: &[u8]) -> Vec<u8>
             out.push(b);
         } else {
             out.push(b'%');
-            out.push(HEX_UPPER[(b >> 4) as usize]);
-            out.push(HEX_UPPER[(b & 0x0f) as usize]);
+            out.push(hex_upper(b >> 4));
+            out.push(hex_upper(b & 0x0f));
         }
     }
     out
@@ -176,9 +212,11 @@ pub fn encode(input: &[u8]) -> Vec<u8>
 pub fn decode_into(input: &[u8], dst: &mut [u8]) -> Option<usize>
     requires { length input.now ≤ length dst.old }
     ensures {
-        elim result [
-            | None ↦ ⊤
-            | Some n ↦ n ≤ length input.now
+        elim (pct_decode_list input.now) [
+            | none ↦ result ≡ None
+            | some expected ↦
+                (result ≡ Some (length expected))
+                × (take (length expected) dst.new ≡ expected)
         ]
     }
     ensures { length dst.new ≡ length dst.old }
@@ -215,9 +253,9 @@ pub fn decode_into(input: &[u8], dst: &mut [u8]) -> Option<usize>
 #[total]
 pub fn decode(input: &[u8]) -> Option<Vec<u8>>
     ensures {
-        elim result [
-            | None ↦ ⊤
-            | Some v ↦ length v ≤ length input.now
+        elim (pct_decode_list input.now) [
+            | none ↦ result ≡ None
+            | some expected ↦ result ≡ Some expected
         ]
     }
 {
@@ -249,8 +287,7 @@ pub fn decode(input: &[u8]) -> Option<Vec<u8>>
 #[total]
 pub fn encode_form(input: &[u8]) -> Vec<u8>
     requires { length input.now ≤ 1000000000 }
-    ensures { length input.now ≤ length result }
-    ensures { length result ≤ MaxEncodedLen (length input.now) }
+    ensures { result ≡ form_encode_list input.now }
 {
     let len = input.len();
     let mut out = Vec::with_capacity(len);
@@ -262,8 +299,8 @@ pub fn encode_form(input: &[u8]) -> Vec<u8>
             out.push(b);
         } else {
             out.push(b'%');
-            out.push(HEX_UPPER[(b >> 4) as usize]);
-            out.push(HEX_UPPER[(b & 0x0f) as usize]);
+            out.push(hex_upper(b >> 4));
+            out.push(hex_upper(b & 0x0f));
         }
     }
     out
@@ -273,9 +310,9 @@ pub fn encode_form(input: &[u8]) -> Vec<u8>
 #[total]
 pub fn decode_form(input: &[u8]) -> Option<Vec<u8>>
     ensures {
-        elim result [
-            | None ↦ ⊤
-            | Some v ↦ length v ≤ length input.now
+        elim (form_decode_list input.now) [
+            | none ↦ result ≡ None
+            | some expected ↦ result ≡ Some expected
         ]
     }
 {
@@ -319,7 +356,7 @@ pub fn test_percent_encoding_roundtrip_and_simd() {
     assert!(!is_unreserved(b'/'));
     assert!(!is_unreserved(b'%'));
 
-    // Pure unreserved >= 64B (hits SIMD all-unreserved fast path)
+    // Pure unreserved >= 64B (hits AVX2 SIMD all-unreserved fast path)
     let clean = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
     assert_eq!(encoded_len(clean), clean.len());
     let mut dst: [u8; 256] = [0; 256];
@@ -343,4 +380,6 @@ pub fn test_percent_encoding_roundtrip_and_simd() {
     // Malformed escapes rejected
     assert_eq!(decode(b"abc%2"), None);
     assert_eq!(decode(b"abc%ZZ"), None);
+    assert_eq!(decode_form(b"a+b%1"), None);
+    assert_eq!(decode_form(b"a+b%GG"), None);
 }

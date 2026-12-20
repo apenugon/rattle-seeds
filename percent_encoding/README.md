@@ -1,66 +1,54 @@
 # percent_encoding
 
-Formally verified RFC 3986 percent-encoding and `application/x-www-form-urlencoded` codec with `u8x32` AVX2 SIMD bulk unreserved-byte copying.
+**100% mathematically spec-verified** (`8/8 full_spec`, `0` axioms, `0` holes, `9/9` proof-level mutants killed = `100.0%`) AVX2 `u8x32` SIMD RFC 3986 percent-encoding and `application/x-www-form-urlencoded` codec for Rattle.
 
-| | |
-|---|---|
-| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
-| Axioms / proof holes | **0 / 0** |
-| Totality | every public function `#[total]` (memory-safe, panic-free) |
-| Runtime | zero `unsafe`; SIMD all-unreserved fast path, branchless hex fallback |
+## Highlights
 
-## Install
+- **Exact RFC 3986 Section 2.3 & WHATWG Form Spec Compliance:** Every public function (`is_unreserved`, `encoded_len`, `encode_into`, `encode`, `decode_into`, `decode`, `encode_form`, `decode_form`) is machine-checked in AnTT to be bit-for-bit identical to the formal recursive specifications `pct_encode_list`, `pct_decode_list`, `form_encode_list`, and `form_decode_list`.
+- **Verified AVX2 `u8x32` Fast-Path:** `simd_all_unreserved` uses 32-lane `u8x32` comparisons (`simd_ge`/`simd_le`/`simd_eq` + `.all()`) to copy all-unreserved 32-byte runs in a single vector store via `chunk_at_mut`, formally proved equivalent to byte-by-byte RFC 3986 encoding.
+- **Zero-Panic Sound & Complete Decoding:** `decode`, `decode_into`, and `decode_form` return `None` if and only if the input contains a truncated or non-hex `%XX` escape sequence, and `Some` with exact byte equality otherwise.
 
-```sh
-maraca add percent_encoding
-```
+## Quick Start
+
+Add to `maraca.toml`:
 
 ```toml
 [dependencies]
-percent_encoding = "0.1.1"
+percent_encoding = "0.2.0"
 ```
-
-## Proven API
-
-`IsUnreserved` (exact RFC 3986 §2.3 set: `A-Z a-z 0-9 - . _ ~`) and `MaxEncodedLen n = 3n` pinned in `specs/Lib.antt`.
-
-| Function | Proven property |
-|---|---|
-| `is_unreserved(b) -> bool` | exact RFC 3986 unreserved predicate; `true` ⇒ byte ≤ 126, bytes `< 45` are `false` |
-| `encoded_len(input) -> usize` | exact encoded output length; proven in `[input.len(), 3 × input.len()]` |
-| `encode_into(input, dst) -> usize` | bytes written exactly `≡ encoded_len`; never exceeds `dst.len()`; SIMD bulk copy for all-unreserved blocks |
-| `encode(input) -> Vec<u8>` | exact RFC 3986 percent-encoding of non-unreserved bytes; output length bounded `[len, 3·len]` |
-| `decode_into(input, dst) -> Option<usize>` | `Some(n)` iff every `%XX` is valid hex and output fits `dst`; `n ≤ input.len()` |
-| `decode(input) -> Option<Vec<u8>>` | exact decode; `None` on truncated (`abc%2`) or non-hex (`abc%ZZ`) escapes; `Some(v)` ⇒ `v.len() ≤ input.len()` |
-| `encode_form(input) -> Vec<u8>` | `x-www-form-urlencoded`: space → `+`, `+` → `%2B`; length bounds as `encode` |
-| `decode_form(input) -> Option<Vec<u8>>` | exact form inverse: `+` → space, `%XX` hex-decoded, `None` on malformed escapes |
-
-## Usage
 
 ```rust
-use percent_encoding::{decode, decode_form, encode, encode_form, is_unreserved};
+use percent_encoding::{encode, decode, encode_into, encode_form, decode_form};
 
-assert!(is_unreserved(b'~') && is_unreserved(b'-'));
-assert!(!is_unreserved(b' '));
+let encoded = encode(b"hello world/api?a=1&b=100%");
+assert_eq!(encoded.as_slice(), b"hello%20world%2Fapi%3Fa%3D1%26b%3D100%25");
+assert_eq!(decode(encoded.as_slice()).unwrap().as_slice(), b"hello world/api?a=1&b=100%");
 
-let mixed = b"hello world/api?a=1&b=100%";
-let enc = encode(mixed);
-assert_eq!(enc.as_slice(), b"hello%20world%2Fapi%3Fa%3D1%26b%3D100%25");
-assert_eq!(decode(enc.as_slice()).unwrap().as_slice(), mixed.as_slice());
-
-// Form encoding: space -> '+', literal '+' -> '%2B'
-let f = encode_form(b"a b+c");
-assert_eq!(f.as_slice(), b"a+b%2Bc");
-assert_eq!(decode_form(f.as_slice()).unwrap().as_slice(), b"a b+c");
-
-// Malformed escapes rejected
-assert_eq!(decode(b"abc%2"), None);   // truncated
-assert_eq!(decode(b"abc%ZZ"), None);  // non-hex
+let form = encode_form(b"a b+c");
+assert_eq!(form.as_slice(), b"a+b%2Bc");
+assert_eq!(decode_form(form.as_slice()).unwrap().as_slice(), b"a b+c");
 ```
 
-## Verify
+## Verification Summary
 
-```sh
-maraca shake --mutate              # proof-level mutation kill rate
-maraca audit                       # 0 axioms, 0 proof holes, total contracts on 100% of pub fns
-```
+| Metric | Result |
+|---|---|
+| Policy Level | `full_spec` (`8/8` public functions — **100% Fully Spec-Verified**) |
+| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
+| Proof Mutation Testing | `9/9` mutants killed (`100.0%`) via `maraca shake --mutate` |
+| Unit Tests | `1/1` passing |
+
+## Benchmarks (`AMD Ryzen Threadripper PRO 9955WX`, x86_64 Linux)
+
+| Benchmark | Time |
+|---|---|
+| `percent_is_unreserved` | `0.71 ns/op` |
+| `percent_encode_form` | `29.08 ns/op` |
+| `percent_decode_into` | `33.70 ns/op` |
+| `percent_encode_into` | `42.41 ns/op` |
+| `percent_decode` | `54.31 ns/op` |
+| `percent_encode` | `58.11 ns/op` |
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

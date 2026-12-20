@@ -5,50 +5,95 @@ from RattleGenerated.Prelude use ThisTarget
 
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Rattle.percent_encoding.crate.given {𝓁} use encoded_len-given, encode_into-given, encode-given, encode_form-given, decode_into-given, decode-given, decode_form-given
+from Rattle.percent_encoding.crate.given {𝓁} use
+  encoded_len-given, encode_into-given, encode-given, encode_form-given,
+  decode_into-given, decode-given, decode_form-given
+from Rattle.percent_encoding.specs use
+  pct_encode_list, pct_encoded_len, form_encode_list,
+  pct_decode_list, form_decode_list
 from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌≤◌
-from native.List use length
+from native.List use length, take, drop
+from std.List use ◌++◌
+from std.Option use none, some
 from std.Path use ◌≡◌
 
 abbrev pub encoded_len : encoded_len-given
 encoded_len = record {
-  loop-c = λ now. now.extra ≤ now.c * 64;
-  loop-i = λ now. now.extra ≤ now.i * 2;
+  loop-c = λ now.
+    (now.out_len ≡ pct_encoded_len (take (now.c * 32) now.args.input.now))
+    × (now.out_len ≤ now.c * 96);
+  loop-j = λ now.
+    (now.out_len ≡ pct_encoded_len (take (now.c * 32 + now.j) now.args.input.now))
+    × (now.out_len ≤ now.c * 96 + now.j * 3);
+  loop-i = λ now.
+    (now.out_len ≡ pct_encoded_len (take now.i now.args.input.now))
+    × (now.out_len ≤ now.i * 3);
 }
 
 abbrev pub encode_into : encode_into-given
 encode_into = record {
-  loop-c = λ now. (now.c * 32 ≤ now.out_pos) × (now.out_pos ≤ now.c * 96) × (length now.dst.old ≡ length now.args.dst.old);
-  loop-j = λ now. (now.c * 32 ≤ now.out_pos) × (now.out_pos ≤ now.c * 96) × (length now.dst.old ≡ length now.args.dst.old);
-  loop-j-else-unres-eq4294967295 = λ now. (now.c * 32 + now.j ≤ now.out_pos) × (now.out_pos ≤ now.c * 96 + now.j * 3) × (length now.dst.old ≡ length now.args.dst.old);
-  loop-j-else-unres-eq4294967295-measure = λ now. 32 - now.j;
-  loop-i = λ now. (now.i ≤ now.out_pos) × (now.out_pos ≤ now.i * 3) × (length now.dst.old ≡ length now.args.dst.old);
+  loop-c = λ now.
+    (now.out_pos ≡ pct_encoded_len (take (now.c * 32) now.args.input.now))
+    × (take now.out_pos now.dst.old ≡ pct_encode_list (take (now.c * 32) now.args.input.now))
+    × (now.out_pos ≤ now.c * 96)
+    × (length now.dst.old ≡ length now.args.dst.old);
+  loop-j = λ now.
+    (now.out_pos ≡ pct_encoded_len (take (now.c * 32 + now.j) now.args.input.now))
+    × (take now.out_pos now.dst.old ≡ pct_encode_list (take (now.c * 32 + now.j) now.args.input.now))
+    × (now.out_pos ≤ now.c * 96 + now.j * 3)
+    × (length now.dst.old ≡ length now.args.dst.old);
+  loop-i = λ now.
+    (now.out_pos ≡ pct_encoded_len (take now.i now.args.input.now))
+    × (take now.out_pos now.dst.old ≡ pct_encode_list (take now.i now.args.input.now))
+    × (now.out_pos ≤ now.i * 3)
+    × (length now.dst.old ≡ length now.args.dst.old);
 }
 
 abbrev pub encode : encode-given
 encode = record {
-  loop-i = λ now. (now.i ≤ length now.out) × (length now.out ≤ now.i * 3);
+  loop-i = λ now.
+    now.out ≡ pct_encode_list (take now.i now.args.input.now);
 }
 
 abbrev pub encode_form : encode_form-given
 encode_form = record {
-  loop-i = λ now. (now.i ≤ length now.out) × (length now.out ≤ now.i * 3);
+  loop-i = λ now.
+    now.out ≡ form_encode_list (take now.i now.args.input.now);
 }
 
 abbrev pub decode_into : decode_into-given
 decode_into = record {
-  loop-i = λ now. (now.out_pos ≤ now.i) × (now.i ≤ now.len) × (length now.dst.old ≡ length now.args.dst.old);
+  loop-i = λ now.
+    (now.out_pos ≤ now.i)
+    × (now.i ≤ now.len)
+    × (length now.dst.old ≡ length now.args.dst.old)
+    × (elim (pct_decode_list (drop now.i now.args.input.now)) [
+        | none ↦ pct_decode_list now.args.input.now ≡ none
+        | some tail ↦ pct_decode_list now.args.input.now ≡ some (take now.out_pos now.dst.old ++ tail)
+      ]);
   loop-i-measure = λ now. now.len - now.i;
 }
 
 abbrev pub decode : decode-given
 decode = record {
-  loop-i = λ now. (length now.out ≤ now.i) × (now.i ≤ now.len);
+  loop-i = λ now.
+    (length now.out ≤ now.i)
+    × (now.i ≤ now.len)
+    × (elim (pct_decode_list (drop now.i now.args.input.now)) [
+        | none ↦ pct_decode_list now.args.input.now ≡ none
+        | some tail ↦ pct_decode_list now.args.input.now ≡ some (now.out ++ tail)
+      ]);
   loop-i-measure = λ now. now.len - now.i;
 }
 
 abbrev pub decode_form : decode_form-given
 decode_form = record {
-  loop-i = λ now. (length now.out ≤ now.i) × (now.i ≤ now.len);
+  loop-i = λ now.
+    (length now.out ≤ now.i)
+    × (now.i ≤ now.len)
+    × (elim (form_decode_list (drop now.i now.args.input.now)) [
+        | none ↦ form_decode_list now.args.input.now ≡ none
+        | some tail ↦ form_decode_list now.args.input.now ≡ some (now.out ++ tail)
+      ]);
   loop-i-measure = λ now. now.len - now.i;
 }

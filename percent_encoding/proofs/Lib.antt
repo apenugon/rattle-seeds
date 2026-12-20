@@ -1,1 +1,771 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Numbers.Simd use all as simd_all, bools, get_or, replicate
+from Rattle.percent_encoding.crate.needs use
+  simd_all_unreserved-returns-goal,
+  encoded_len-loop-c-init-goal,
+  encoded_len-loop-j-preserved-goal,
+  encoded_len-loop-c-preserved-goal,
+  encoded_len-loop-i-preserved-goal,
+  encoded_len-returns-goal,
+  encode_into-loop-c-init-goal,
+  encode_into-loop-j-preserved-goal,
+  encode_into-loop-c-preserved-goal,
+  encode_into-loop-i-preserved-goal,
+  encode_into-returns-goal,
+  encode_into-returns-clause-unnamed-2-goal,
+  encode-loop-i-init-goal,
+  encode-loop-i-preserved-goal,
+  encode-returns-goal,
+  decode_into-returns-then-i-len-goal,
+  decode_into-returns-then-lo-gt15-goal,
+  decode_into-loop-i-preserved-goal,
+  decode_into-returns-goal,
+  decode-returns-then-i-len-goal,
+  decode-returns-then-lo-gt15-goal,
+  decode-loop-i-preserved-goal,
+  decode-returns-goal,
+  encode_form-loop-i-init-goal,
+  encode_form-loop-i-preserved-goal,
+  encode_form-returns-goal,
+  decode_form-returns-then-i-len-goal,
+  decode_form-returns-then-lo-gt15-goal,
+  decode_form-loop-i-preserved-goal,
+  decode_form-returns-goal
+from Rattle.percent_encoding.specs use
+  is_unreserved_byte, hex_upper_digit, hex_val_opt,
+  pct_encode_byte, pct_encode_list, pct_encoded_len,
+  form_encode_byte, form_encode_list,
+  pct_decode_list, form_decode_list, all_unreserved
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one, bit_or-zero, bit_or_comm, mul-two-pow-bit_or
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], zip_with, ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ── Foundational List & Arithmetic Lemmas ────────────────────────────────────
+
+append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = grind_qf
+append_nil (x ∷ xs) =
+  let ih = append_nil xs in
+  grind_qf
+
+append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] ys zs = grind_qf
+append_assoc (x ∷ xs) ys zs =
+  let ih = append_assoc xs ys zs in
+  grind_qf
+
+len_append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+len_append [] ys = grind_qf
+len_append (x ∷ xs) ys =
+  let ih = len_append xs ys in
+  grind_qf
+
+len_set : (xs : List ℕ) → (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] i v = grind_qf
+len_set (x ∷ xs) zero v = grind_qf
+len_set (x ∷ xs) (suc i) v =
+  let ih = len_set xs i v in
+  grind_qf
+
+len_take : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+take_zero : (xs : List ℕ) → take 0 xs ≡ []
+take_zero [] = grind_qf
+take_zero (x ∷ xs) = grind_qf
+
+take_all_eq : (xs : List ℕ) → (n : ℕ) → (n ≡ length xs) → take n xs ≡ xs
+take_all_eq [] zero h = grind_qf
+take_all_eq [] (suc n) h = grind_qf
+take_all_eq (x ∷ xs) zero h = grind_qf
+take_all_eq (x ∷ xs) (suc n) h =
+  let ih = take_all_eq xs n (grind_qf) in
+  grind_qf
+
+take_succ_at : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → take (n + 1) xs ≡ take n xs ++ (b ∷ [])
+take_succ_at [] n b h = grind_qf
+take_succ_at (x ∷ xs) zero b h = grind_qf
+take_succ_at (x ∷ xs) (suc n) b h =
+  let ih = take_succ_at xs n b (grind_qf) in
+  grind_qf
+
+take_chunk_add : (xs : List ℕ) → (n m : ℕ)
+  → take (n + m) xs ≡ take n xs ++ take m (drop n xs)
+take_chunk_add [] zero m = grind_qf
+take_chunk_add [] (suc n) m =
+  let ih = take_chunk_add [] n m in
+  grind_qf
+take_chunk_add (x ∷ xs) zero m = grind_qf
+take_chunk_add (x ∷ xs) (suc n) m =
+  let ih = take_chunk_add xs n m in
+  grind_qf
+
+take_append_exact : (xs ys : List ℕ) → (n : ℕ) → (n ≡ length xs) → take n (xs ++ ys) ≡ xs
+take_append_exact [] ys zero h = grind_qf
+take_append_exact [] ys (suc n) h = grind_qf
+take_append_exact (x ∷ xs) ys zero h = grind_qf
+take_append_exact (x ∷ xs) ys (suc n) h =
+  let ih = take_append_exact xs ys n (grind_qf) in
+  grind_qf
+
+take_set_append : (xs : List ℕ) → (k v : ℕ) → (k < length xs)
+  → take (k + 1) (set xs k v) ≡ take k xs ++ (v ∷ [])
+take_set_append [] k v h = grind_qf
+take_set_append (x ∷ xs) zero v h = grind_qf
+take_set_append (x ∷ xs) (suc k) v h =
+  let ih = take_set_append xs k v (grind_qf) in
+  grind_qf
+
+take_chunk32_append : (old arr : List ℕ) → (start : ℕ)
+  → (start + 32 ≤ length old) → (length arr ≡ 32)
+  → take (start + 32) ((take start old ++ arr) ++ drop (start + 32) old) ≡ take start old ++ arr
+take_chunk32_append old arr start hs ha =
+  let lt = len_take start old (grind_qf) in
+  let la = len_append (take start old) arr in
+  take_append_exact (take start old ++ arr) (drop (start + 32) old) (start + 32) (grind_qf)
+
+drop_zero : (xs : List ℕ) → drop 0 xs ≡ xs
+drop_zero [] = grind_qf
+drop_zero (x ∷ xs) = grind_qf
+
+drop_all_nil : (xs : List ℕ) → (n : ℕ) → (length xs ≤ n) → drop n xs ≡ []
+drop_all_nil [] n h = grind_qf
+drop_all_nil (x ∷ xs) zero h = grind_qf
+drop_all_nil (x ∷ xs) (suc n) h = drop_all_nil xs n (grind_qf)
+
+drop_at_cons : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → drop n xs ≡ b ∷ drop (n + 1) xs
+drop_at_cons [] n b h = grind_qf
+drop_at_cons (x ∷ xs) zero b h = grind_qf
+drop_at_cons (x ∷ xs) (suc n) b h =
+  let ih = drop_at_cons xs n b (grind_qf) in
+  grind_qf
+
+len_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i h = grind_qf
+elem_of_lt (x ∷ xs) zero h = grind_qf
+elem_of_lt (x ∷ xs) (suc i) h = elem_of_lt xs i (grind_qf)
+
+-- ── Spec Structural Lemmas ───────────────────────────────────────────────────
+
+pct_encode_append : (xs ys : List ℕ)
+  → pct_encode_list (xs ++ ys) ≡ pct_encode_list xs ++ pct_encode_list ys
+unfolding pct_encode_list
+pct_encode_append [] ys = grind_qf
+pct_encode_append (x ∷ xs) ys =
+  let ih = pct_encode_append xs ys in
+  let ha = append_assoc (pct_encode_byte x) (pct_encode_list xs) (pct_encode_list ys) in
+  grind_qf
+
+form_encode_append : (xs ys : List ℕ)
+  → form_encode_list (xs ++ ys) ≡ form_encode_list xs ++ form_encode_list ys
+unfolding form_encode_list
+form_encode_append [] ys = grind_qf
+form_encode_append (x ∷ xs) ys =
+  let ih = form_encode_append xs ys in
+  let ha = append_assoc (form_encode_byte x) (form_encode_list xs) (form_encode_list ys) in
+  grind_qf
+
+pct_encode_all_unreserved : (xs : List ℕ) → (all_unreserved xs ≡ true)
+  → pct_encode_list xs ≡ xs
+unfolding pct_encode_list all_unreserved
+pct_encode_all_unreserved [] h = grind_qf
+pct_encode_all_unreserved (x ∷ xs) h =
+  let ih = pct_encode_all_unreserved xs (grind_qf) in
+  grind_qf
+
+or_hi4_lo4 : (hi lo : ℕ) → (hi < 16) → (lo < 16)
+  → bit_or ((hi * 16) % 256) lo ≡ hi * 16 + lo
+or_hi4_lo4 hi lo hhi hlo =
+  let h1 = mul-two-pow-bit_or 4 hi lo (grind_qf) in
+  grind_qf
+
+and_4_mask : (x : ℕ) → bit_and x 15 ≡ x % 16
+and_4_mask x =
+  let h = bit_and-two-pow-sub-one 4 x in
+  grind_qf
+
+-- ── SIMD Mask Lemmas (`simd_all_unreserved`) ─────────────────────────────────
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (k : ℕ) → (a : A) → (b : B)
+  → (get_elem? xs k ≡ some a) → (get_elem? ys k ≡ some b)
+  → get_elem? (zip_with f xs ys) k ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc k) a b hx hy =
+  get_elem_zip_with_eq f xs ys k a b (grind_qf) (grind_qf)
+
+len_zip_with : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (length xs ≡ length ys) → length (zip_with f xs ys) ≡ length xs
+unfolding zip_with
+len_zip_with f [] [] h = grind_qf
+len_zip_with f [] (y ∷ ys) h = grind_qf
+len_zip_with f (x ∷ xs) [] h = grind_qf
+len_zip_with f (x ∷ xs) (y ∷ ys) h =
+  let ih = len_zip_with f xs ys (grind_qf) in
+  grind_qf
+
+get_elem_replicate : (n x k : ℕ) → (k < n) → get_elem? (replicate n x) k ≡ some x
+get_elem_replicate n x k hk =
+  let h = at_replicate n k x hk in
+  grind_qf
+
+simd_all_eq_all_unreserved : (xs : List ℕ) → (ms : List Bool)
+  → (length xs ≡ length ms)
+  → ((k : ℕ) → k < length xs → get_elem? ms k ≡ some (is_unreserved_byte (get_or xs k 0)))
+  → simd_all ms ≡ all_unreserved xs
+unfolding all_unreserved
+simd_all_eq_all_unreserved [] [] hlen hm = grind_qf
+simd_all_eq_all_unreserved [] (m ∷ ms) hlen hm = grind_qf
+simd_all_eq_all_unreserved (x ∷ xs) [] hlen hm = grind_qf
+simd_all_eq_all_unreserved (x ∷ xs) (m ∷ ms) hlen hm =
+  let h0 = hm 0 (grind_qf) in
+  let ih = simd_all_eq_all_unreserved xs ms (grind_qf) (λ k hk. hm (suc k) (grind_qf)) in
+  grind_qf
+
+pub simd_all_unreserved-returns : simd_all_unreserved-returns-goal {𝓁}
+simd_all_unreserved-returns known =
+  let hmask : (k : ℕ) → k < 32 → get_elem? (bools known.bitor-5.result) k ≡ some (is_unreserved_byte (get_or known.args.v k 0)) = λ k hk.
+    let bk = get_or known.args.v k 0 in
+    let ebk = elem_of_lt known.args.v k (grind_qf) in
+    let r_a = get_elem_replicate 32 97 k hk in
+    let r_z = get_elem_replicate 32 122 k hk in
+    let r_A = get_elem_replicate 32 65 k hk in
+    let r_Z = get_elem_replicate 32 90 k hk in
+    let r_0 = get_elem_replicate 32 48 k hk in
+    let r_9 = get_elem_replicate 32 57 k hk in
+    let r_dash = get_elem_replicate 32 45 k hk in
+    let r_dot = get_elem_replicate 32 46 k hk in
+    let r_us = get_elem_replicate 32 95 k hk in
+    let r_ti = get_elem_replicate 32 126 k hk in
+    let eg1 = get_elem_zip_with_eq leb known.splat.result known.args.v k 97 bk (grind_qf) ebk in
+    let el1 = get_elem_zip_with_eq leb known.args.v known.splat-2.result k bk 122 ebk (grind_qf) in
+    let elo = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 97 bk) (leb bk 122) (grind_qf) (grind_qf) in
+    let eg2 = get_elem_zip_with_eq leb known.splat-3.result known.args.v k 65 bk (grind_qf) ebk in
+    let el2 = get_elem_zip_with_eq leb known.args.v known.splat-4.result k bk 90 ebk (grind_qf) in
+    let eup = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) k (leb 65 bk) (leb bk 90) (grind_qf) (grind_qf) in
+    let eg3 = get_elem_zip_with_eq leb known.splat-5.result known.args.v k 48 bk (grind_qf) ebk in
+    let el3 = get_elem_zip_with_eq leb known.args.v known.splat-6.result k bk 57 ebk (grind_qf) in
+    let edg = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) k (leb 48 bk) (leb bk 57) (grind_qf) (grind_qf) in
+    let eq1 = get_elem_zip_with_eq eqb known.args.v known.splat-7.result k bk 45 ebk (grind_qf) in
+    let eq2 = get_elem_zip_with_eq eqb known.args.v known.splat-8.result k bk 46 ebk (grind_qf) in
+    let eq3 = get_elem_zip_with_eq eqb known.args.v known.splat-9.result k bk 95 ebk (grind_qf) in
+    let eq4 = get_elem_zip_with_eq eqb known.args.v known.splat-10.result k bk 126 ebk (grind_qf) in
+    let eo1 = get_elem_zip_with_eq (λ a b. a || b) (bools known.simd_eq.result) (bools known.simd_eq-2.result) k (eqb bk 45) (eqb bk 46) (grind_qf) (grind_qf) in
+    let eo2 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor.result) (bools known.simd_eq-3.result) k (eqb bk 45 || eqb bk 46) (eqb bk 95) (grind_qf) (grind_qf) in
+    let eo3 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-4.result) k ((eqb bk 45 || eqb bk 46) || eqb bk 95) (eqb bk 126) (grind_qf) (grind_qf) in
+    let eo4 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitand-is_lower.result) (bools known.bitand-is_upper.result) k (leb 97 bk && leb bk 122) (leb 65 bk && leb bk 90) (grind_qf) (grind_qf) in
+    let eo5 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-3.result) (bools known.bitand-is_digit.result) k ((leb 97 bk && leb bk 122) || (leb 65 bk && leb bk 90)) (leb 48 bk && leb bk 57) (grind_qf) (grind_qf) in
+    let eo6 = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitor-4.result) (bools known.bitor-is_sym.result) k (((leb 97 bk && leb bk 122) || (leb 65 bk && leb bk 90)) || (leb 48 bk && leb bk 57)) (((eqb bk 45 || eqb bk 46) || eqb bk 95) || eqb bk 126) (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  let lg1 = len_zip_with leb known.splat.result known.args.v (grind_qf) in
+  let ll1 = len_zip_with leb known.args.v known.splat-2.result (grind_qf) in
+  let llo = len_zip_with (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) (grind_qf) in
+  let lg2 = len_zip_with leb known.splat-3.result known.args.v (grind_qf) in
+  let ll2 = len_zip_with leb known.args.v known.splat-4.result (grind_qf) in
+  let lup = len_zip_with (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) (grind_qf) in
+  let lg3 = len_zip_with leb known.splat-5.result known.args.v (grind_qf) in
+  let ll3 = len_zip_with leb known.args.v known.splat-6.result (grind_qf) in
+  let ldg = len_zip_with (λ a b. a && b) (bools known.simd_ge-3.result) (bools known.simd_le-3.result) (grind_qf) in
+  let lq1 = len_zip_with eqb known.args.v known.splat-7.result (grind_qf) in
+  let lq2 = len_zip_with eqb known.args.v known.splat-8.result (grind_qf) in
+  let lq3 = len_zip_with eqb known.args.v known.splat-9.result (grind_qf) in
+  let lq4 = len_zip_with eqb known.args.v known.splat-10.result (grind_qf) in
+  let lo1 = len_zip_with (λ a b. a || b) (bools known.simd_eq.result) (bools known.simd_eq-2.result) (grind_qf) in
+  let lo2 = len_zip_with (λ a b. a || b) (bools known.bitor.result) (bools known.simd_eq-3.result) (grind_qf) in
+  let lo3 = len_zip_with (λ a b. a || b) (bools known.bitor-2.result) (bools known.simd_eq-4.result) (grind_qf) in
+  let lo4 = len_zip_with (λ a b. a || b) (bools known.bitand-is_lower.result) (bools known.bitand-is_upper.result) (grind_qf) in
+  let lo5 = len_zip_with (λ a b. a || b) (bools known.bitor-3.result) (bools known.bitand-is_digit.result) (grind_qf) in
+  let lo6 = len_zip_with (λ a b. a || b) (bools known.bitor-4.result) (bools known.bitor-is_sym.result) (grind_qf) in
+  let hall = simd_all_eq_all_unreserved known.args.v (bools known.bitor-5.result) (grind_qf) (λ k hk. hmask k (grind_qf)) in
+  grind_qf
+
+-- ── `encoded_len` proofs ─────────────────────────────────────────────────────
+
+pub encoded_len-loop-c-init : encoded_len-loop-c-init-goal {𝓁}
+unfolding pct_encode_list
+encoded_len-loop-c-init known =
+  let h0 = take_zero known.args.input.now in
+  grind_qf
+
+pub encoded_len-loop-j-preserved : encoded_len-loop-j-preserved-goal {𝓁}
+unfolding pct_encode_list
+encoded_len-loop-j-preserved known =
+  let ht = take_succ_at known.args.input.now (known.off.result + known.loop-j.j) known.element-input.value (grind_qf) in
+  let hp = pct_encode_append (take (known.off.result + known.loop-j.j) known.args.input.now) (known.element-input.value ∷ []) in
+  let hl = len_append (pct_encode_list (take (known.off.result + known.loop-j.j) known.args.input.now)) (pct_encode_byte known.element-input.value) in
+  let hnil = append_nil (pct_encode_byte known.element-input.value) in
+  grind_qf
+
+pub encoded_len-loop-c-preserved : encoded_len-loop-c-preserved-goal {𝓁}
+encoded_len-loop-c-preserved known =
+  elim known.if-simd_all_unreserved.branch [
+    | inl wt ↦
+        let hchunk = take_chunk_add known.args.input.now known.off.result 32 in
+        let hv = take_all_eq known.split_at-chunk.result.0.now 32 (grind_qf) in
+        let hp = pct_encode_append (take known.off.result known.args.input.now) known.from_slice-v.result in
+        let hu = pct_encode_all_unreserved known.from_slice-v.result (grind_qf) in
+        let hl = len_append (pct_encode_list (take known.off.result known.args.input.now)) known.from_slice-v.result in
+        grind_qf
+    | inr wf ↦ grind_qf
+  ]
+
+pub encoded_len-loop-i-preserved : encoded_len-loop-i-preserved-goal {𝓁}
+unfolding pct_encode_list
+encoded_len-loop-i-preserved known =
+  let ht = take_succ_at known.args.input.now known.loop-i.i known.element-input.value (grind_qf) in
+  let hp = pct_encode_append (take known.loop-i.i known.args.input.now) (known.element-input.value ∷ []) in
+  let hl = len_append (pct_encode_list (take known.loop-i.i known.args.input.now)) (pct_encode_byte known.element-input.value) in
+  let hnil = append_nil (pct_encode_byte known.element-input.value) in
+  grind_qf
+
+pub encoded_len-returns : encoded_len-returns-goal {𝓁}
+encoded_len-returns known =
+  let ha = take_all_eq known.args.input.now known.loop-i.i (grind_qf) in
+  grind_qf
+
+-- ── `encode_into` proofs ─────────────────────────────────────────────────────
+
+pub encode_into-loop-c-init : encode_into-loop-c-init-goal {𝓁}
+unfolding pct_encode_list
+encode_into-loop-c-init known =
+  let h0 = take_zero known.args.input.now in
+  let h1 = take_zero known.args.dst.old in
+  grind_qf
+
+pub encode_into-loop-j-preserved : encode_into-loop-j-preserved-goal {𝓁}
+unfolding pct_encode_list
+encode_into-loop-j-preserved known =
+  let pos = known.off.result + known.loop-j.j in
+  let b = known.element-input.value in
+  let ht = take_succ_at known.args.input.now pos b (grind_qf) in
+  let hp = pct_encode_append (take pos known.args.input.now) (b ∷ []) in
+  let hl = len_append (pct_encode_list (take pos known.args.input.now)) (pct_encode_byte b) in
+  let hnil = append_nil (pct_encode_byte b) in
+  elim known.if-is_unreserved.branch [
+    | inl wu ↦
+        let l0 = len_set known.loop-j.dst known.loop-j.out_pos b in
+        let ts = take_set_append known.loop-j.dst known.loop-j.out_pos b (grind_qf) in
+        grind_qf
+    | inr we ↦
+        let p = known.loop-j.out_pos in
+        let hm = and_4_mask b in
+        let d1 = set known.loop-j.dst p 37 in
+        let d2 = set d1 (p + 1) we.hex_upper-dst.result in
+        let d3 = set d2 (p + 2) we.hex_upper-dst-else-is_unreserved.result in
+        let l1 = len_set known.loop-j.dst p 37 in
+        let l2 = len_set d1 (p + 1) we.hex_upper-dst.result in
+        let l3 = len_set d2 (p + 2) we.hex_upper-dst-else-is_unreserved.result in
+        let t1 = take_set_append known.loop-j.dst p 37 (grind_qf) in
+        let t2 = take_set_append d1 (p + 1) we.hex_upper-dst.result (grind_qf) in
+        let t3 = take_set_append d2 (p + 2) we.hex_upper-dst-else-is_unreserved.result (grind_qf) in
+        let a1 = append_assoc (take p known.loop-j.dst) (37 ∷ []) (we.hex_upper-dst.result ∷ []) in
+        let a2 = append_assoc (take p known.loop-j.dst) (37 ∷ we.hex_upper-dst.result ∷ []) (we.hex_upper-dst-else-is_unreserved.result ∷ []) in
+        grind_qf
+  ]
+
+pub encode_into-loop-c-preserved : encode_into-loop-c-preserved-goal {𝓁}
+encode_into-loop-c-preserved known =
+  elim known.if-simd_all_unreserved.branch [
+    | inl wt ↦
+        let hchunk = take_chunk_add known.args.input.now known.off.result 32 in
+        let hv = take_all_eq known.split_at-chunk.result.0.now 32 (grind_qf) in
+        let hp = pct_encode_append (take known.off.result known.args.input.now) known.from_slice-v.result in
+        let hu = pct_encode_all_unreserved known.from_slice-v.result (grind_qf) in
+        let hl = len_append (pct_encode_list (take known.off.result known.args.input.now)) known.from_slice-v.result in
+        let tc = take_chunk32_append known.loop-c.dst wt.to_array-chunk_at_mut.result known.loop-c.out_pos (grind_qf) (grind_qf) in
+        let l1 = len_take known.loop-c.out_pos known.loop-c.dst (grind_qf) in
+        let l2 = len_drop (known.loop-c.out_pos + 32) known.loop-c.dst in
+        let l3 = len_append (take known.loop-c.out_pos known.loop-c.dst) wt.to_array-chunk_at_mut.result in
+        let l4 = len_append (take known.loop-c.out_pos known.loop-c.dst ++ wt.to_array-chunk_at_mut.result) (drop (known.loop-c.out_pos + 32) known.loop-c.dst) in
+        grind_qf
+    | inr wf ↦ grind_qf
+  ]
+
+pub encode_into-loop-i-preserved : encode_into-loop-i-preserved-goal {𝓁}
+unfolding pct_encode_list
+encode_into-loop-i-preserved known =
+  let pos = known.loop-i.i in
+  let b = known.element-input.value in
+  let ht = take_succ_at known.args.input.now pos b (grind_qf) in
+  let hp = pct_encode_append (take pos known.args.input.now) (b ∷ []) in
+  let hl = len_append (pct_encode_list (take pos known.args.input.now)) (pct_encode_byte b) in
+  let hnil = append_nil (pct_encode_byte b) in
+  elim known.if-is_unreserved-2.branch [
+    | inl wu ↦
+        let l0 = len_set known.loop-i.dst known.loop-i.out_pos b in
+        let ts = take_set_append known.loop-i.dst known.loop-i.out_pos b (grind_qf) in
+        grind_qf
+    | inr we ↦
+        let p = known.loop-i.out_pos in
+        let hm = and_4_mask b in
+        let d1 = set known.loop-i.dst p 37 in
+        let d2 = set d1 (p + 1) we.hex_upper-dst-else-is_unreserved-2.result in
+        let d3 = set d2 (p + 2) we.hex_upper-dst-else-is_unreserved-3.result in
+        let l1 = len_set known.loop-i.dst p 37 in
+        let l2 = len_set d1 (p + 1) we.hex_upper-dst-else-is_unreserved-2.result in
+        let l3 = len_set d2 (p + 2) we.hex_upper-dst-else-is_unreserved-3.result in
+        let t1 = take_set_append known.loop-i.dst p 37 (grind_qf) in
+        let t2 = take_set_append d1 (p + 1) we.hex_upper-dst-else-is_unreserved-2.result (grind_qf) in
+        let t3 = take_set_append d2 (p + 2) we.hex_upper-dst-else-is_unreserved-3.result (grind_qf) in
+        let a1 = append_assoc (take p known.loop-i.dst) (37 ∷ []) (we.hex_upper-dst-else-is_unreserved-2.result ∷ []) in
+        let a2 = append_assoc (take p known.loop-i.dst) (37 ∷ we.hex_upper-dst-else-is_unreserved-2.result ∷ []) (we.hex_upper-dst-else-is_unreserved-3.result ∷ []) in
+        grind_qf
+  ]
+
+pub encode_into-returns : encode_into-returns-goal {𝓁}
+encode_into-returns known =
+  let ha = take_all_eq known.args.input.now known.loop-i.i (grind_qf) in
+  grind_qf
+
+pub encode_into-returns-clause-unnamed-2 : encode_into-returns-clause-unnamed-2-goal {𝓁}
+encode_into-returns-clause-unnamed-2 known =
+  let ha = take_all_eq known.args.input.now known.loop-i.i (grind_qf) in
+  grind_qf
+
+-- ── `encode` & `encode_form` proofs ──────────────────────────────────────────
+
+pub encode-loop-i-init : encode-loop-i-init-goal {𝓁}
+unfolding pct_encode_list
+encode-loop-i-init known =
+  let h0 = take_zero known.args.input.now in
+  grind_qf
+
+pub encode-loop-i-preserved : encode-loop-i-preserved-goal {𝓁}
+unfolding pct_encode_list
+encode-loop-i-preserved known =
+  let b = known.element-input.value in
+  let ht = take_succ_at known.args.input.now known.loop-i.i b (grind_qf) in
+  let hp = pct_encode_append (take known.loop-i.i known.args.input.now) (b ∷ []) in
+  let hnil = append_nil (pct_encode_byte b) in
+  elim known.if-is_unreserved.branch [
+    | inl wu ↦ grind_qf
+    | inr we ↦
+        let hm = and_4_mask b in
+        let a1 = append_assoc known.loop-i.out (37 ∷ []) (we.hex_upper.result ∷ []) in
+        let a2 = append_assoc known.loop-i.out (37 ∷ we.hex_upper.result ∷ []) (we.hex_upper-else-is_unreserved.result ∷ []) in
+        grind_qf
+  ]
+
+pub encode-returns : encode-returns-goal {𝓁}
+encode-returns known =
+  let ha = take_all_eq known.args.input.now known.loop-i.i (grind_qf) in
+  grind_qf
+
+pub encode_form-loop-i-init : encode_form-loop-i-init-goal {𝓁}
+unfolding form_encode_list
+encode_form-loop-i-init known =
+  let h0 = take_zero known.args.input.now in
+  grind_qf
+
+pub encode_form-loop-i-preserved : encode_form-loop-i-preserved-goal {𝓁}
+unfolding form_encode_list pct_encode_list
+encode_form-loop-i-preserved known =
+  let b = known.element-input.value in
+  let ht = take_succ_at known.args.input.now known.loop-i.i b (grind_qf) in
+  let hp = form_encode_append (take known.loop-i.i known.args.input.now) (b ∷ []) in
+  let hnil = append_nil (form_encode_byte b) in
+  elim known.if-b-eq32.branch [
+    | inl wsp ↦ grind_qf
+    | inr wnsp ↦
+        elim wnsp.if-is_unreserved.branch [
+          | inl wu ↦ grind_qf
+          | inr we ↦
+              let hm = and_4_mask b in
+              let a1 = append_assoc known.loop-i.out (37 ∷ []) (we.hex_upper.result ∷ []) in
+              let a2 = append_assoc known.loop-i.out (37 ∷ we.hex_upper.result ∷ []) (we.hex_upper-else-is_unreserved.result ∷ []) in
+              grind_qf
+        ]
+  ]
+
+pub encode_form-returns : encode_form-returns-goal {𝓁}
+encode_form-returns known =
+  let ha = take_all_eq known.args.input.now known.loop-i.i (grind_qf) in
+  grind_qf
+
+-- ── Decoder Step Lemmas (`pct_decode_list`, `form_decode_list`) ──────────────
+
+pct_decode_pct_trunc : (xs : List ℕ) → (i : ℕ)
+  → (get_elem? xs i ≡ some 37) → (length xs ≤ i + 2)
+  → pct_decode_list (drop i xs) ≡ none
+unfolding pct_decode_list
+pct_decode_pct_trunc xs i hb hlen =
+  let hd0 = drop_at_cons xs i 37 hb in
+  let hl1 = len_drop (i + 1) xs in
+  elim (drop (i + 1) xs) [
+    | [] ↦ grind_qf
+    | h ∷ r2 ↦
+        elim r2 [
+          | [] ↦ grind_qf
+          | l ∷ tl ↦ grind_qf
+        ]
+  ]
+
+pct_decode_pct_step : (h l : ℕ) → (tail : List ℕ)
+  → pct_decode_list (37 ∷ h ∷ l ∷ tail) ≡
+      elim (hex_val_opt h) [
+        | none ↦ none
+        | some hi ↦
+            elim (hex_val_opt l) [
+              | none ↦ none
+              | some lo ↦
+                  elim (pct_decode_list tail) [
+                    | none ↦ none
+                    | some dec ↦ some ((hi * 16 + lo) ∷ dec)
+                  ]
+            ]
+      ]
+unfolding pct_decode_list
+pct_decode_pct_step h l tail = grind_qf
+
+pct_decode_nonpct_step : (b : ℕ) → (rest : List ℕ) → (¬ (b ≡ 37))
+  → pct_decode_list (b ∷ rest) ≡
+      elim (pct_decode_list rest) [
+        | none ↦ none
+        | some dec ↦ some (b ∷ dec)
+      ]
+unfolding pct_decode_list
+pct_decode_nonpct_step b [] hne = grind_qf
+pct_decode_nonpct_step b (h ∷ []) hne = grind_qf
+pct_decode_nonpct_step b (h ∷ l ∷ tail) hne = grind_qf
+
+form_decode_pct_trunc : (xs : List ℕ) → (i : ℕ)
+  → (get_elem? xs i ≡ some 37) → (length xs ≤ i + 2)
+  → form_decode_list (drop i xs) ≡ none
+unfolding form_decode_list
+form_decode_pct_trunc xs i hb hlen =
+  let hd0 = drop_at_cons xs i 37 hb in
+  let hl1 = len_drop (i + 1) xs in
+  elim (drop (i + 1) xs) [
+    | [] ↦ grind_qf
+    | h ∷ r2 ↦
+        elim r2 [
+          | [] ↦ grind_qf
+          | l ∷ tl ↦ grind_qf
+        ]
+  ]
+
+form_decode_pct_step : (h l : ℕ) → (tail : List ℕ)
+  → form_decode_list (37 ∷ h ∷ l ∷ tail) ≡
+      elim (hex_val_opt h) [
+        | none ↦ none
+        | some hi ↦
+            elim (hex_val_opt l) [
+              | none ↦ none
+              | some lo ↦
+                  elim (form_decode_list tail) [
+                    | none ↦ none
+                    | some dec ↦ some ((hi * 16 + lo) ∷ dec)
+                  ]
+            ]
+      ]
+unfolding form_decode_list
+form_decode_pct_step h l tail = grind_qf
+
+form_decode_plus_step : (rest : List ℕ)
+  → form_decode_list (43 ∷ rest) ≡
+      elim (form_decode_list rest) [
+        | none ↦ none
+        | some dec ↦ some (32 ∷ dec)
+      ]
+unfolding form_decode_list
+form_decode_plus_step [] = grind_qf
+form_decode_plus_step (h ∷ []) = grind_qf
+form_decode_plus_step (h ∷ l ∷ tail) = grind_qf
+
+form_decode_plain_step : (b : ℕ) → (rest : List ℕ) → (¬ (b ≡ 43)) → (¬ (b ≡ 37))
+  → form_decode_list (b ∷ rest) ≡
+      elim (form_decode_list rest) [
+        | none ↦ none
+        | some dec ↦ some (b ∷ dec)
+      ]
+unfolding form_decode_list
+form_decode_plain_step b [] h1 h2 = grind_qf
+form_decode_plain_step b (h ∷ []) h1 h2 = grind_qf
+form_decode_plain_step b (h ∷ l ∷ tail) h1 h2 = grind_qf
+
+abbrev opt_cons : ℕ → Option (List ℕ) → Option (List ℕ)
+opt_cons byte o = elim o [ | none ↦ none | some d ↦ some (byte ∷ d) ]
+
+opt_lift_step : (full : Option (List ℕ)) → (pre : List ℕ) → (byte : ℕ) → (tail_opt : Option (List ℕ))
+  → (elim (opt_cons byte tail_opt) [
+       | none ↦ full ≡ none
+       | some t ↦ full ≡ some (pre ++ t)
+     ])
+  → (elim tail_opt [
+       | none ↦ full ≡ none
+       | some t ↦ full ≡ some ((pre ++ (byte ∷ [])) ++ t)
+     ])
+opt_lift_step full pre byte none h = grind_qf
+opt_lift_step full pre byte (some d) h =
+  let ha = append_assoc pre (byte ∷ []) d in
+  grind_qf
+
+-- ── `decode_into`, `decode`, `decode_form` proofs ────────────────────────────
+
+pub decode_into-returns-then-i-len : decode_into-returns-then-i-len-goal {𝓁}
+decode_into-returns-then-i-len known =
+  let ht = pct_decode_pct_trunc known.args.input.now known.loop-i.i (grind_qf) (grind_qf) in
+  grind_qf
+
+pub decode_into-returns-then-lo-gt15 : decode_into-returns-then-lo-gt15-goal {𝓁}
+decode_into-returns-then-lo-gt15 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) known.element-input-3.value (grind_qf) in
+  let hs = pct_decode_pct_step known.element-input-2.value known.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+  grind_qf
+
+pub decode_into-loop-i-preserved : decode_into-loop-i-preserved-goal {𝓁}
+decode_into-loop-i-preserved known =
+  elim known.if-b-eq37.branch [
+    | inl wp ↦
+        let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+        let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) wp.element-input-2.value (grind_qf) in
+        let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) wp.element-input-3.value (grind_qf) in
+        let hs = pct_decode_pct_step wp.element-input-2.value wp.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+        let hor = or_hi4_lo4 wp.hex_val-hi.result wp.hex_val-lo.result (grind_qf) (grind_qf) in
+        let byte = wp.hex_val-hi.result * 16 + wp.hex_val-lo.result in
+        let l0 = len_set known.loop-i.dst known.loop-i.out_pos (bit_or ((wp.hex_val-hi.result * 16) % 256) wp.hex_val-lo.result) in
+        let ts = take_set_append known.loop-i.dst known.loop-i.out_pos (bit_or ((wp.hex_val-hi.result * 16) % 256) wp.hex_val-lo.result) (grind_qf) in
+        let hl = opt_lift_step (pct_decode_list known.args.input.now) (take known.loop-i.out_pos known.loop-i.dst) byte (pct_decode_list (drop (known.loop-i.i + 3) known.args.input.now)) (grind_qf) in
+        grind_qf
+    | inr wn ↦
+        let b = known.element-input.value in
+        let d0 = drop_at_cons known.args.input.now known.loop-i.i b (grind_qf) in
+        let hs = pct_decode_nonpct_step b (drop (known.loop-i.i + 1) known.args.input.now) (grind_qf) in
+        let l0 = len_set known.loop-i.dst known.loop-i.out_pos b in
+        let ts = take_set_append known.loop-i.dst known.loop-i.out_pos b (grind_qf) in
+        let hl = opt_lift_step (pct_decode_list known.args.input.now) (take known.loop-i.out_pos known.loop-i.dst) b (pct_decode_list (drop (known.loop-i.i + 1) known.args.input.now)) (grind_qf) in
+        grind_qf
+  ]
+
+pub decode_into-returns : decode_into-returns-goal {𝓁}
+unfolding pct_decode_list
+decode_into-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (grind_qf) in
+  let ha = append_nil (take known.loop-i.out_pos known.loop-i.dst) in
+  let lt = len_take known.loop-i.out_pos known.loop-i.dst (grind_qf) in
+  grind_qf
+
+pub decode-returns-then-i-len : decode-returns-then-i-len-goal {𝓁}
+decode-returns-then-i-len known =
+  let ht = pct_decode_pct_trunc known.args.input.now known.loop-i.i (grind_qf) (grind_qf) in
+  grind_qf
+
+pub decode-returns-then-lo-gt15 : decode-returns-then-lo-gt15-goal {𝓁}
+decode-returns-then-lo-gt15 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) known.element-input-3.value (grind_qf) in
+  let hs = pct_decode_pct_step known.element-input-2.value known.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+  grind_qf
+
+pub decode-loop-i-preserved : decode-loop-i-preserved-goal {𝓁}
+decode-loop-i-preserved known =
+  elim known.if-b-eq37.branch [
+    | inl wp ↦
+        let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+        let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) wp.element-input-2.value (grind_qf) in
+        let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) wp.element-input-3.value (grind_qf) in
+        let hs = pct_decode_pct_step wp.element-input-2.value wp.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+        let hor = or_hi4_lo4 wp.hex_val-hi.result wp.hex_val-lo.result (grind_qf) (grind_qf) in
+        let byte = wp.hex_val-hi.result * 16 + wp.hex_val-lo.result in
+        let ll = len_append known.loop-i.out (byte ∷ []) in
+        let hl = opt_lift_step (pct_decode_list known.args.input.now) known.loop-i.out byte (pct_decode_list (drop (known.loop-i.i + 3) known.args.input.now)) (grind_qf) in
+        grind_qf
+    | inr wn ↦
+        let b = known.element-input.value in
+        let d0 = drop_at_cons known.args.input.now known.loop-i.i b (grind_qf) in
+        let hs = pct_decode_nonpct_step b (drop (known.loop-i.i + 1) known.args.input.now) (grind_qf) in
+        let ll = len_append known.loop-i.out (b ∷ []) in
+        let hl = opt_lift_step (pct_decode_list known.args.input.now) known.loop-i.out b (pct_decode_list (drop (known.loop-i.i + 1) known.args.input.now)) (grind_qf) in
+        grind_qf
+  ]
+
+pub decode-returns : decode-returns-goal {𝓁}
+unfolding pct_decode_list
+decode-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (grind_qf) in
+  let ha = append_nil known.loop-i.out in
+  grind_qf
+
+pub decode_form-returns-then-i-len : decode_form-returns-then-i-len-goal {𝓁}
+decode_form-returns-then-i-len known =
+  let ht = form_decode_pct_trunc known.args.input.now known.loop-i.i (grind_qf) (grind_qf) in
+  grind_qf
+
+pub decode_form-returns-then-lo-gt15 : decode_form-returns-then-lo-gt15-goal {𝓁}
+decode_form-returns-then-lo-gt15 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) known.element-input-3.value (grind_qf) in
+  let hs = form_decode_pct_step known.element-input-2.value known.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+  grind_qf
+
+pub decode_form-loop-i-preserved : decode_form-loop-i-preserved-goal {𝓁}
+decode_form-loop-i-preserved known =
+  elim known.if-b-eq43.branch [
+    | inl wpl ↦
+        let d0 = drop_at_cons known.args.input.now known.loop-i.i 43 (grind_qf) in
+        let hs = form_decode_plus_step (drop (known.loop-i.i + 1) known.args.input.now) in
+        let ll = len_append known.loop-i.out (32 ∷ []) in
+        let hl = opt_lift_step (form_decode_list known.args.input.now) known.loop-i.out 32 (form_decode_list (drop (known.loop-i.i + 1) known.args.input.now)) (grind_qf) in
+        grind_qf
+    | inr wnpl ↦
+        elim wnpl.if-b-eq37.branch [
+          | inl wp ↦
+              let d0 = drop_at_cons known.args.input.now known.loop-i.i 37 (grind_qf) in
+              let d1 = drop_at_cons known.args.input.now (known.loop-i.i + 1) wp.element-input-2.value (grind_qf) in
+              let d2 = drop_at_cons known.args.input.now (known.loop-i.i + 2) wp.element-input-3.value (grind_qf) in
+              let hs = form_decode_pct_step wp.element-input-2.value wp.element-input-3.value (drop (known.loop-i.i + 3) known.args.input.now) in
+              let hor = or_hi4_lo4 wp.hex_val-hi.result wp.hex_val-lo.result (grind_qf) (grind_qf) in
+              let byte = wp.hex_val-hi.result * 16 + wp.hex_val-lo.result in
+              let ll = len_append known.loop-i.out (byte ∷ []) in
+              let hl = opt_lift_step (form_decode_list known.args.input.now) known.loop-i.out byte (form_decode_list (drop (known.loop-i.i + 3) known.args.input.now)) (grind_qf) in
+              grind_qf
+          | inr wn ↦
+              let b = known.element-input.value in
+              let d0 = drop_at_cons known.args.input.now known.loop-i.i b (grind_qf) in
+              let hs = form_decode_plain_step b (drop (known.loop-i.i + 1) known.args.input.now) (grind_qf) (grind_qf) in
+              let ll = len_append known.loop-i.out (b ∷ []) in
+              let hl = opt_lift_step (form_decode_list known.args.input.now) known.loop-i.out b (form_decode_list (drop (known.loop-i.i + 1) known.args.input.now)) (grind_qf) in
+              grind_qf
+        ]
+  ]
+
+pub decode_form-returns : decode_form-returns-goal {𝓁}
+unfolding form_decode_list
+decode_form-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-i.i (grind_qf) in
+  let ha = append_nil known.loop-i.out in
+  grind_qf
