@@ -1,0 +1,120 @@
+#![targets("x86_64-linux")]
+
+use url::{parse_url, normalize_path, parse_query_pairs, format_url, get_query_param};
+use std::time::Instant;
+
+const ITERS_PARSE_URL: u64 = 50000;
+const ITERS_NORMALIZE_PATH: u64 = 100000;
+const ITERS_PARSE_QUERY: u64 = 100000;
+const ITERS_FORMAT_URL: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_url() {
+    let samples = [
+        "http://example.com",
+        "https://example.com:8080/a/b?x=1#f",
+        "http://localhost:3000/api/v1/users",
+        "https://user-host.example:1234/p?q#r",
+        "http://host.io/",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_URL {
+        let idx = (i % 5) as usize;
+        let result = parse_url(samples[idx]);
+        if let Ok(u) = result {
+            acc = acc.wrapping_add(u.host.len() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_url", ns, ITERS_PARSE_URL);
+}
+
+#[unconfined]
+fn bench_normalize_path() {
+    let samples = [
+        "/a/b/c",
+        "/a/./b",
+        "/a/b/../c",
+        "/a/b/c/..",
+        "/a/b/c/../../..",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NORMALIZE_PATH {
+        let idx = (i % 5) as usize;
+        let result = normalize_path(samples[idx]);
+        acc = acc.wrapping_add(result.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("normalize_path", ns, ITERS_NORMALIZE_PATH);
+}
+
+#[unconfined]
+fn bench_parse_query() {
+    let samples = [
+        "a=1&b=2&c=3",
+        "key=value",
+        "flag",
+        "k=v=w",
+        "x=1&y=2",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_QUERY {
+        let idx = (i % 5) as usize;
+        let result = parse_query_pairs(samples[idx]);
+        acc = acc.wrapping_add(result.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_query_pairs", ns, ITERS_PARSE_QUERY);
+}
+
+#[unconfined]
+fn bench_format_url() {
+    let url1 = parse_url("http://example.com:8080/path?a=1#frag").unwrap();
+    let url2 = parse_url("https://h.io/").unwrap();
+    let url3 = parse_url("http://localhost/api/v1").unwrap();
+    let samples = [&url1, &url2, &url3, &url1, &url2];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FORMAT_URL {
+        let idx = (i % 5) as usize;
+        let result = format_url(samples[idx]);
+        acc = acc.wrapping_add(result.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("format_url", ns, ITERS_FORMAT_URL);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_url();
+    bench_normalize_path();
+    bench_parse_query();
+    bench_format_url();
+}

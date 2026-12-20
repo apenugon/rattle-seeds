@@ -1,0 +1,141 @@
+#![targets("x86_64-linux")]
+
+use ipnet::{parse_ipv4, parse_ipv6_full, ipv4_net_contains, format_ipv4, Ipv4Addr, Ipv4Net};
+use std::time::Instant;
+
+const ITERS_PARSE_IPV4: u64 = 100000;
+const ITERS_PARSE_IPV6: u64 = 10000;
+const ITERS_NET_CONTAINS: u64 = 100000;
+const ITERS_FORMAT_IPV4: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_ipv4() {
+    let s1: &[u8] = b"192.168.1.1";
+    let s2: &[u8] = b"10.0.0.1";
+    let s3: &[u8] = b"255.255.255.255";
+    let s4: &[u8] = b"172.16.254.1";
+    let s5: &[u8] = b"1.2.3.4";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_IPV4 {
+        let result = match i % 5 {
+            0 => parse_ipv4(s1),
+            1 => parse_ipv4(s2),
+            2 => parse_ipv4(s3),
+            3 => parse_ipv4(s4),
+            _ => parse_ipv4(s5),
+        };
+        if let Ok(ip) = result {
+            acc = acc.wrapping_add(ip.octets[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_ipv4", ns, ITERS_PARSE_IPV4);
+}
+
+#[unconfined]
+fn bench_parse_ipv6() {
+    let s1: &[u8] = b"2001:0db8:0000:0000:0000:0000:0000:0001";
+    let s2: &[u8] = b"fe80:0000:0000:0000:0000:0000:0000:0001";
+    let s3: &[u8] = b"0000:0000:0000:0000:0000:0000:0000:0001";
+    let s4: &[u8] = b"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+    let s5: &[u8] = b"2001:0db8:85a3:0000:0000:8a2e:0370:7334";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_IPV6 {
+        let result = match i % 5 {
+            0 => parse_ipv6_full(s1),
+            1 => parse_ipv6_full(s2),
+            2 => parse_ipv6_full(s3),
+            3 => parse_ipv6_full(s4),
+            _ => parse_ipv6_full(s5),
+        };
+        if let Ok(ip) = result {
+            acc = acc.wrapping_add(ip.segments[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_ipv6", ns, ITERS_PARSE_IPV6);
+}
+
+#[unconfined]
+fn bench_ipv4_net_contains() {
+    let net = Ipv4Net {
+        addr: Ipv4Addr { octets: [192, 168, 1, 0] },
+        prefix_len: 24,
+    };
+    let ip1 = Ipv4Addr { octets: [192, 168, 1, 42] };
+    let ip2 = Ipv4Addr { octets: [192, 168, 1, 100] };
+    let ip3 = Ipv4Addr { octets: [10, 0, 0, 1] };
+    let ip4 = Ipv4Addr { octets: [172, 16, 254, 1] };
+    let ip5 = Ipv4Addr { octets: [192, 168, 2, 50] };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NET_CONTAINS {
+        let result = match i % 5 {
+            0 => ipv4_net_contains(net, ip1),
+            1 => ipv4_net_contains(net, ip2),
+            2 => ipv4_net_contains(net, ip3),
+            3 => ipv4_net_contains(net, ip4),
+            _ => ipv4_net_contains(net, ip5),
+        };
+        acc = acc.wrapping_add(if result { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("ipv4_net_contains", ns, ITERS_NET_CONTAINS);
+}
+
+#[unconfined]
+fn bench_format_ipv4() {
+    let ip1 = Ipv4Addr { octets: [192, 168, 1, 1] };
+    let ip2 = Ipv4Addr { octets: [10, 0, 0, 1] };
+    let ip3 = Ipv4Addr { octets: [255, 255, 255, 255] };
+    let ip4 = Ipv4Addr { octets: [172, 16, 254, 1] };
+    let ip5 = Ipv4Addr { octets: [1, 2, 3, 4] };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FORMAT_IPV4 {
+        let result = match i % 5 {
+            0 => format_ipv4(ip1),
+            1 => format_ipv4(ip2),
+            2 => format_ipv4(ip3),
+            3 => format_ipv4(ip4),
+            _ => format_ipv4(ip5),
+        };
+        acc = acc.wrapping_add(result.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("format_ipv4", ns, ITERS_FORMAT_IPV4);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_ipv4();
+    bench_parse_ipv6();
+    bench_ipv4_net_contains();
+    bench_format_ipv4();
+}

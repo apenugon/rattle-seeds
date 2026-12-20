@@ -1,0 +1,102 @@
+#![targets("x86_64-linux")]
+
+use regex::{compile, is_match, find_first, is_full_match};
+use std::time::Instant;
+
+const ITERS_IS_MATCH: u64 = 10000;
+const ITERS_REDOS: u64 = 1000;
+const ITERS_FIND: u64 = 5000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_is_match() {
+    let pattern = compile(b"[a-z]+@[a-z]+\\.com").unwrap();
+    let s1: &[u8] = b"user@example.com";
+    let s2: &[u8] = b"admin@company.org";
+    let s3: &[u8] = b"test123@localhost";
+    let s4: &[u8] = b"no-at-sign";
+    let s5: &[u8] = b"spaces in text";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_IS_MATCH {
+        let result = match i % 5 {
+            0 => is_match(&pattern, s1),
+            1 => is_match(&pattern, s2),
+            2 => is_match(&pattern, s3),
+            3 => is_match(&pattern, s4),
+            _ => is_match(&pattern, s5),
+        };
+        acc = acc.wrapping_add(if result { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_match", ns, ITERS_IS_MATCH);
+}
+
+#[unconfined]
+fn bench_redos() {
+    let pattern = compile(b"(a+)+b").unwrap();
+    let text_short = b"aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let text_long = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_REDOS {
+        let r1 = is_match(&pattern, text_short);
+        let r2 = is_match(&pattern, text_long);
+        acc = acc.wrapping_add(if r1 || r2 { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_match_redos", ns, ITERS_REDOS);
+}
+
+#[unconfined]
+fn bench_find() {
+    let pattern = compile(b"[0-9]+").unwrap();
+    let s1: &[u8] = b"abc123def";
+    let s2: &[u8] = b"no digits here";
+    let s3: &[u8] = b"a1b2c3";
+    let s4: &[u8] = b"12345";
+    let s5: &[u8] = b"test123test";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FIND {
+        let result = match i % 5 {
+            0 => find_first(&pattern, s1),
+            1 => find_first(&pattern, s2),
+            2 => find_first(&pattern, s3),
+            3 => find_first(&pattern, s4),
+            _ => find_first(&pattern, s5),
+        };
+        if let Some((s, e)) = result {
+            acc = acc.wrapping_add((e - s) as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("find_first", ns, ITERS_FIND);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_is_match();
+    bench_redos();
+    bench_find();
+}

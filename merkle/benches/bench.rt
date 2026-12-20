@@ -1,0 +1,140 @@
+#![targets("x86_64-linux")]
+
+use merkle::{hash_leaf_blake3, hash_node_blake3, verify_proof_blake3, verify_sorted_proof_keccak256, hash_leaf_keccak256, hash_pair_sorted_keccak256};
+use std::time::Instant;
+
+const ITERS_HASH_LEAF_BLAKE3: u64 = 100000;
+const ITERS_HASH_NODE_BLAKE3: u64 = 100000;
+const ITERS_VERIFY_PROOF_BLAKE3: u64 = 10000;
+const ITERS_VERIFY_SORTED_PROOF: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_hash_leaf_blake3() {
+    let s1: &[u8] = b"alice";
+    let s2: &[u8] = b"bob";
+    let s3: &[u8] = b"carol";
+    let s4: &[u8] = b"dave";
+    let s5: &[u8] = b"eve";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_HASH_LEAF_BLAKE3 {
+        let result = match i % 5 {
+            0 => hash_leaf_blake3(s1),
+            1 => hash_leaf_blake3(s2),
+            2 => hash_leaf_blake3(s3),
+            3 => hash_leaf_blake3(s4),
+            _ => hash_leaf_blake3(s5),
+        };
+        acc = acc.wrapping_add(result[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("hash_leaf_blake3", ns, ITERS_HASH_LEAF_BLAKE3);
+}
+
+#[unconfined]
+fn bench_hash_node_blake3() {
+    let left = [0u8; 32];
+    let right = [1u8; 32];
+    let samples_left = [
+        left,
+        [1u8; 32],
+        [2u8; 32],
+        [3u8; 32],
+        [4u8; 32],
+    ];
+    let samples_right = [
+        [5u8; 32],
+        right,
+        [6u8; 32],
+        [7u8; 32],
+        [8u8; 32],
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_HASH_NODE_BLAKE3 {
+        let idx = (i % 5) as usize;
+        let result = hash_node_blake3(&samples_left[idx], &samples_right[idx]);
+        acc = acc.wrapping_add(result[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("hash_node_blake3", ns, ITERS_HASH_NODE_BLAKE3);
+}
+
+#[unconfined]
+fn bench_verify_proof_blake3() {
+    let l0 = hash_leaf_blake3(b"alice");
+    let l1 = hash_leaf_blake3(b"bob");
+    let l2 = hash_leaf_blake3(b"carol");
+    let l3 = hash_leaf_blake3(b"dave");
+    let n01 = hash_node_blake3(&l0, &l1);
+    let n23 = hash_node_blake3(&l2, &l3);
+    let root = hash_node_blake3(&n01, &n23);
+
+    let leaf_to_test = l2;
+    let siblings = [l3, n01];
+    let is_right = [false, true];
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_VERIFY_PROOF_BLAKE3 {
+        let result = verify_proof_blake3(&leaf_to_test, &siblings, &is_right, &root);
+        acc = acc.wrapping_add(if result { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("verify_proof_blake3", ns, ITERS_VERIFY_PROOF_BLAKE3);
+}
+
+#[unconfined]
+fn bench_verify_sorted_proof_keccak256() {
+    let l0 = hash_leaf_keccak256(b"tx0");
+    let l1 = hash_leaf_keccak256(b"tx1");
+    let l2 = hash_leaf_keccak256(b"tx2");
+    let l3 = hash_leaf_keccak256(b"tx3");
+    let s01 = hash_pair_sorted_keccak256(&l0, &l1);
+    let s23 = hash_pair_sorted_keccak256(&l2, &l3);
+    let sroot = hash_pair_sorted_keccak256(&s01, &s23);
+
+    let leaf_to_test = l0;
+    let siblings = [l1, s23];
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_VERIFY_SORTED_PROOF {
+        let result = verify_sorted_proof_keccak256(&leaf_to_test, &siblings, &sroot);
+        acc = acc.wrapping_add(if result { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("verify_sorted_proof_keccak256", ns, ITERS_VERIFY_SORTED_PROOF);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_hash_leaf_blake3();
+    bench_hash_node_blake3();
+    bench_verify_proof_blake3();
+    bench_verify_sorted_proof_keccak256();
+}
