@@ -1,0 +1,69 @@
+#![targets("x86_64-linux")]
+
+use gzip::{compress, decompress};
+use std::time::Instant;
+
+const ITERS_COMPRESS: u64 = 500;
+const ITERS_DECOMPRESS: u64 = 500;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_gzip_compress() {
+    let msg = b"hello verified gzip from maraca.dev! hello verified gzip from maraca.dev! hello verified gzip from maraca.dev!";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_COMPRESS {
+        let payload: [u8; 96] = [((i & 0xff) as u8) ^ 0x5a; 96];
+        match compress(&payload, 6) {
+            Ok(_) => { acc = acc.wrapping_add(1); }
+            Err(_) => { acc = acc.wrapping_add(2); }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("gzip_compress", ns, ITERS_COMPRESS);
+}
+
+#[unconfined]
+fn bench_gzip_decompress() {
+    let msg = b"verified gzip roundtrip test data for decompression benchmarks";
+    let compressed = compress(msg, 6).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECOMPRESS {
+        let payload: [u8; 56] = [((i & 0xff) as u8) ^ 0xa5; 56];
+        match compress(&payload, 6) {
+            Ok(gz) => {
+                match decompress(gz.as_slice(), 256) {
+                    Ok(_) => { acc = acc.wrapping_add(1); }
+                    Err(_) => { acc = acc.wrapping_add(2); }
+                }
+            }
+            Err(_) => { acc = acc.wrapping_add(3); }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("gzip_decompress", ns, ITERS_DECOMPRESS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_gzip_compress();
+    bench_gzip_decompress();
+}

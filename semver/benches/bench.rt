@@ -1,0 +1,138 @@
+#![targets("x86_64-linux")]
+
+use semver::{Version, parse_version, format_version, compare, matches};
+use std::time::Instant;
+
+const ITERS: u64 = 500000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_version() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let s = format!("{}.{}.{}", i % 100, (i / 100) % 100, (i / 10000) % 100);
+        if let Ok(v) = parse_version(&s) {
+            acc = acc.wrapping_add(v.major + v.minor + v.patch);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_parse_version", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_format_version() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let v = Version {
+            major: (i % 100) as u64,
+            minor: ((i / 100) % 100) as u64,
+            patch: ((i / 10000) % 100) as u64,
+        };
+        let formatted = format_version(v);
+        acc = acc.wrapping_add(formatted.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_format_version", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_compare() {
+    let v1 = Version { major: 1, minor: 2, patch: 3 };
+    let v2 = Version { major: 1, minor: 3, patch: 0 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let major = (i % 10) as u64;
+        let minor = ((i / 10) % 10) as u64;
+        let patch = ((i / 100) % 10) as u64;
+        let va = Version { major, minor, patch };
+        let ord = compare(v1, va);
+        acc = acc.wrapping_add(if ord == core::cmp::Ordering::Less { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_compare", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_matches_exact() {
+    let v = Version { major: 1, minor: 2, patch: 3 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let req = if i % 2 == 0 { "=1.2.3" } else { "1.2.3" };
+        if let Ok(true) = matches(req, v) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_matches_exact", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_matches_caret() {
+    let v = Version { major: 1, minor: 5, patch: 0 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(true) = matches("^1.2.3", v) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_matches_caret", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_matches_comma() {
+    let v = Version { major: 1, minor: 5, patch: 0 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(true) = matches(">=1.0.0, <2.0.0", v) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == u64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("semver_matches_comma", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_version();
+    bench_format_version();
+    bench_compare();
+    bench_matches_exact();
+    bench_matches_caret();
+    bench_matches_comma();
+}

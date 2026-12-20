@@ -1,0 +1,111 @@
+#![targets("x86_64-linux")]
+
+use http::{parse_url, parse_response, decode_chunked, percent_encode, format_request, Request, Method};
+use std::time::Instant;
+
+const ITERS_PARSE_URL: u64 = 10000;
+const ITERS_PARSE_RESPONSE: u64 = 5000;
+const ITERS_DECODE_CHUNKED: u64 = 5000;
+const ITERS_PERCENT_ENCODE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_http_parse_url() {
+    let url = "http://127.0.0.1:8787/api/v1/health";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_URL {
+        let u: &str = url;
+        acc = acc.wrapping_add(if parse_url(u).is_ok() { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("http_parse_url", ns, ITERS_PARSE_URL);
+}
+
+#[unconfined]
+fn bench_http_parse_response() {
+    let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE_RESPONSE {
+        acc = acc.wrapping_add(if parse_response(raw).is_ok() { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("http_parse_response", ns, ITERS_PARSE_RESPONSE);
+}
+
+#[unconfined]
+fn bench_http_decode_chunked() {
+    let chunked = b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DECODE_CHUNKED {
+        acc = acc.wrapping_add(if decode_chunked(chunked).is_ok() { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("http_decode_chunked", ns, ITERS_DECODE_CHUNKED);
+}
+
+#[unconfined]
+fn bench_http_percent_encode() {
+    let input = "hello world/a+b";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PERCENT_ENCODE {
+        let encoded = percent_encode(input);
+        acc = acc.wrapping_add(encoded.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("http_percent_encode", ns, ITERS_PERCENT_ENCODE);
+}
+
+#[unconfined]
+fn bench_http_format_request() {
+    let url = match parse_url("http://127.0.0.1:8787/api/v1/seeds") {
+        Ok(u) => u,
+        Err(_) => return,
+    };
+    let req = Request::new(Method::Get, url);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE_URL {
+        acc = acc.wrapping_add(if format_request(&req).is_ok() { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("http_format_request", ns, ITERS_PARSE_URL);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_http_parse_url();
+    bench_http_parse_response();
+    bench_http_decode_chunked();
+    bench_http_percent_encode();
+    bench_http_format_request();
+}

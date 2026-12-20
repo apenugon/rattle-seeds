@@ -1,0 +1,144 @@
+#![targets("x86_64-linux")]
+
+use utf8::{is_ascii, is_valid_utf8, count_chars, valid_utf8_prefix_len};
+use std::time::Instant;
+
+const ITERS: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_is_ascii() {
+    let data = b"The quick brown fox jumps over the lazy dog. This is a long ASCII string for SIMD testing.";
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if is_ascii(data) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_is_ascii", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_is_ascii_nonascii() {
+    let mut data = [0u8; 256];
+    for i in 0..256 {
+        data[i] = if i == 128 { 0x80 } else { 0x41 };
+    }
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if is_ascii(&data) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_is_ascii_nonascii", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_is_valid_utf8() {
+    let data = "héllo wörld 日本語 🚀 UTF-8 validation test".as_bytes();
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if is_valid_utf8(data) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_is_valid_utf8", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_count_chars() {
+    let data = "Unicode text with various characters: ASCII, Latin, Greek, CJK, Emoji 🎉".as_bytes();
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        acc = acc.wrapping_add(count_chars(data));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_count_chars", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_valid_utf8_prefix_len() {
+    let mut data = [0u8; 512];
+    for i in 0..256 {
+        data[i] = b'A';
+    }
+    // Add some valid UTF-8 at the end
+    data[256] = 0xC3;
+    data[257] = 0xA9; // é
+    data[258] = 0xE2;
+    data[259] = 0x82;
+    data[260] = 0xAC; // €
+    // Invalid sequence at 261
+    data[261] = 0xED;
+    data[262] = 0xA0;
+    data[263] = 0x80; // surrogate
+    
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        acc = acc.wrapping_add(valid_utf8_prefix_len(&data));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_valid_utf8_prefix_len", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_count_chars_long() {
+    let mut data = vec![0u8; 1024];
+    for i in 0..1024 {
+        data[i] = if i % 3 == 0 { 'A' as u8 } else { 0x61 + (i % 26) as u8 };
+    }
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        acc = acc.wrapping_add(count_chars(&data));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("utf8_count_chars_long", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_is_ascii();
+    bench_is_ascii_nonascii();
+    bench_is_valid_utf8();
+    bench_count_chars();
+    bench_valid_utf8_prefix_len();
+    bench_count_chars_long();
+}

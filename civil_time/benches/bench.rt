@@ -1,0 +1,120 @@
+#![targets("x86_64-linux")]
+
+use civil_time::{
+    DateTime, Date, days_from_civil, civil_from_days, weekday_from_days,
+    to_unix_timestamp, from_unix_timestamp, format_rfc3339, parse_rfc3339,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_days_from_civil() {
+    let mut acc: i64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let year = 1970 + (i % 50) as u32;
+        let month = 1 + (i % 12) as u8;
+        let day = 1 + (i % 28) as u8;
+        acc = acc.wrapping_add(days_from_civil(year, month, day));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == i64::MIN {
+        println!("never {}", acc);
+    }
+    print_bench("civil_days_from_civil", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_civil_from_days() {
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let unix_day = (i % 10000) as i64;
+        let date = civil_from_days(unix_day);
+        acc = acc.wrapping_add(date.year);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("civil_civil_from_days", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_unix_timestamp() {
+    let dt = DateTime { year: 2024, month: 6, day: 15, hour: 14, minute: 30, second: 45 };
+    let mut acc: i64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let ts = to_unix_timestamp(dt);
+        let parsed = from_unix_timestamp(ts + (i % 86400) as i64);
+        acc = acc.wrapping_add(parsed.year as i64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == i64::MIN {
+        println!("never {}", acc);
+    }
+    print_bench("civil_unix_timestamp", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_format_rfc3339() {
+    let dt = DateTime { year: 2024, month: 6, day: 15, hour: 14, minute: 30, second: 45 };
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let formatted = format_rfc3339(DateTime {
+            year: 2024,
+            month: 1 + (i % 12) as u8,
+            day: 1 + (i % 28) as u8,
+            hour: (i % 24) as u8,
+            minute: (i % 60) as u8,
+            second: (i % 60) as u8,
+        });
+        acc = acc.wrapping_add(formatted[0]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xff {
+        println!("never {}", acc);
+    }
+    print_bench("civil_format_rfc3339", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_rfc3339() {
+    let s = b"2024-06-15T14:30:45Z";
+    let mut acc: u32 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Some(dt) = parse_rfc3339(s) {
+            acc = acc.wrapping_add(dt.year);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("civil_parse_rfc3339", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_days_from_civil();
+    bench_civil_from_days();
+    bench_unix_timestamp();
+    bench_format_rfc3339();
+    bench_parse_rfc3339();
+}

@@ -1,0 +1,117 @@
+#![targets("x86_64-linux")]
+
+use tar::{encode, decode, TarEntry};
+use std::time::Instant;
+use std::string::String;
+use std::vec::Vec;
+
+const ITERS_ENCODE: u64 = 500;
+const ITERS_DECODE: u64 = 500;
+const ITERS_ENCODE_DECODE: u64 = 500;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_tar_encode() {
+    let entries = vec![
+        TarEntry {
+            path: String::from("file1.txt"),
+            mode: 0o644,
+            data: vec![0u8; 512],
+        },
+        TarEntry {
+            path: String::from("file2.txt"),
+            mode: 0o644,
+            data: vec![1u8; 256],
+        },
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_ENCODE {
+        match encode(entries.as_slice()) {
+            Ok(archive) => { acc = acc.wrapping_add(archive.len() as u64); }
+            Err(_) => { acc = acc.wrapping_add(1); }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("tar_encode", ns, ITERS_ENCODE);
+}
+
+#[unconfined]
+fn bench_tar_decode() {
+    let entries = vec![
+        TarEntry {
+            path: String::from("data.bin"),
+            mode: 0o644,
+            data: vec![0xffu8; 1024],
+        },
+    ];
+    let archive = encode(entries.as_slice()).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DECODE {
+        match decode(archive.as_slice()) {
+            Ok(decoded) => { acc = acc.wrapping_add(decoded.len() as u64); }
+            Err(_) => { acc = acc.wrapping_add(1); }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("tar_decode", ns, ITERS_DECODE);
+}
+
+#[unconfined]
+fn bench_tar_roundtrip() {
+    let entries = vec![
+        TarEntry {
+            path: String::from("config.toml"),
+            mode: 0o644,
+            data: b"[project]\nname = \"bench\"\nversion = \"0.1\"\n".to_vec(),
+        },
+        TarEntry {
+            path: String::from("src/lib.rt"),
+            mode: 0o644,
+            data: vec![0x42u8; 512],
+        },
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_ENCODE_DECODE {
+        match encode(entries.as_slice()) {
+            Ok(archive) => {
+                match decode(archive.as_slice()) {
+                    Ok(decoded) => { acc = acc.wrapping_add(decoded.len() as u64); }
+                    Err(_) => { acc = acc.wrapping_add(2); }
+                }
+            }
+            Err(_) => { acc = acc.wrapping_add(3); }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("tar_roundtrip", ns, ITERS_ENCODE_DECODE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_tar_encode();
+    bench_tar_decode();
+    bench_tar_roundtrip();
+}

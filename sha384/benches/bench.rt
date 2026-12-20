@@ -1,0 +1,134 @@
+#![targets("x86_64-linux")]
+
+use sha384::{digest384, digest512, Sha384, Sha512, to_hex};
+use std::time::Instant;
+
+const ITERS_DIGEST384_64B: u64 = 10000;
+const ITERS_DIGEST384_1KB: u64 = 500;
+const ITERS_DIGEST512_64B: u64 = 10000;
+const ITERS_STREAMING_1KB: u64 = 500;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_sha384_digest_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DIGEST384_64B {
+        data[0] = (i & 0xff) as u8;
+        let digest = digest384(&data);
+        acc = acc.wrapping_add(digest[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sha384_digest_64b", ns, ITERS_DIGEST384_64B);
+}
+
+#[unconfined]
+fn bench_sha384_digest_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DIGEST384_1KB {
+        data[0] = (i & 0xff) as u8;
+        let digest = digest384(&data);
+        acc = acc.wrapping_add(digest[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sha384_digest_1kb", ns, ITERS_DIGEST384_1KB);
+}
+
+#[unconfined]
+fn bench_sha512_digest_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DIGEST512_64B {
+        data[0] = (i & 0xff) as u8;
+        let digest = digest512(&data);
+        acc = acc.wrapping_add(digest[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sha512_digest_64b", ns, ITERS_DIGEST512_64B);
+}
+
+#[unconfined]
+fn bench_sha384_streaming_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_STREAMING_1KB {
+        let mut hasher = Sha384::new();
+        hasher.update(&data);
+        data[0] = (i & 0xff) as u8;
+        let digest = hasher.finalize();
+        acc = acc.wrapping_add(digest[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sha384_streaming_1kb", ns, ITERS_STREAMING_1KB);
+}
+
+#[unconfined]
+fn bench_sha512_streaming_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_STREAMING_1KB {
+        let mut hasher = Sha512::new();
+        hasher.update(&data);
+        data[0] = (i & 0xff) as u8;
+        let digest = hasher.finalize();
+        acc = acc.wrapping_add(digest[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sha512_streaming_1kb", ns, ITERS_STREAMING_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_sha384_digest_64b();
+    bench_sha384_digest_1kb();
+    bench_sha512_digest_64b();
+    bench_sha384_streaming_1kb();
+    bench_sha512_streaming_1kb();
+}

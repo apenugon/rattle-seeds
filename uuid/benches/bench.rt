@@ -1,0 +1,154 @@
+#![targets("x86_64-linux")]
+
+use uuid::{Uuid, Error};
+use std::time::Instant;
+
+const ITERS: u64 = 5000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new_v4_from_random() {
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mut bytes = [0u8; 16];
+        for j in 0..16 {
+            bytes[j] = ((i + j as u64) & 0xFF) as u8;
+        }
+        let uuid = Uuid::new_v4_from_random(bytes);
+        acc = acc.wrapping_add(uuid.bytes[0]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xFF {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_new_v4", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_new_v7() {
+    let rand10 = [0x7c, 0xc3, 0x98, 0xc4, 0xdc, 0x0c, 0x0c, 0x07, 0x39, 0x8f];
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let uuid = Uuid::new_v7(i.wrapping_mul(0x9e37_79b9) ^ (acc as u64), rand10);
+        acc = acc.wrapping_add(uuid.bytes[5] ^ uuid.bytes[15]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xFF {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_new_v7", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_format_simple() {
+    let uuid = Uuid::from_bytes([
+        0x55, 0x0e, 0x84, 0x00, 0xe2, 0x9b, 0x41, 0xd4,
+        0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00,
+    ]);
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        let formatted = uuid.format_simple();
+        acc = acc.wrapping_add(formatted[0] as usize);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_format_simple", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_format_hyphenated() {
+    let uuid = Uuid::from_bytes([
+        0x55, 0x0e, 0x84, 0x00, 0xe2, 0x9b, 0x41, 0xd4,
+        0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00,
+    ]);
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        let formatted = uuid.format_hyphenated();
+        acc = acc.wrapping_add(formatted[0] as usize);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_format_hyphenated", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_hyphenated() {
+    let src = b"550e8400-e29b-41d4-a716-446655440000";
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(uuid) = Uuid::parse(src) {
+            acc = acc.wrapping_add(uuid.bytes[0]);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xFF {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_parse_hyphenated", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_simple() {
+    let src = b"550e8400e29b41d4a716446655440000";
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(uuid) = Uuid::parse(src) {
+            acc = acc.wrapping_add(uuid.bytes[0]);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xFF {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_parse_simple", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_version_and_variant() {
+    let uuid = Uuid::new_v7(0x017F_22E2_79B0, [0x7c, 0xc3, 0x98, 0xc4, 0xdc, 0x0c, 0x0c, 0x07, 0x39, 0x8f]);
+    let mut acc: u8 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        acc = acc.wrapping_add(uuid.version());
+        if uuid.is_rfc9562_variant() {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xFF {
+        println!("never {}", acc);
+    }
+    print_bench("uuid_version_variant", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new_v4_from_random();
+    bench_new_v7();
+    bench_format_simple();
+    bench_format_hyphenated();
+    bench_parse_hyphenated();
+    bench_parse_simple();
+    bench_version_and_variant();
+}

@@ -1,0 +1,114 @@
+#![targets("x86_64-linux")]
+
+use x509::{parse_cert, parse_pem_bundle, dns_name_matches, cert_matches_host};
+use std::time::Instant;
+
+const ITERS_PARSE_CERT: u64 = 500;
+const ITERS_PARSE_PEM: u64 = 1000;
+const ITERS_DNS_MATCH: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_x509_parse_cert() {
+    // Minimal DER certificate (just a SEQUENCE with INTEGER inside)
+    let cert_der: [u8; 8] = [
+        0x30, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x00,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE_CERT {
+        acc = acc.wrapping_add(if parse_cert(&cert_der).is_ok() { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("x509_parse_cert", ns, ITERS_PARSE_CERT);
+}
+
+#[unconfined]
+fn bench_x509_parse_pem() {
+    let pem = "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE_PEM {
+        let certs = parse_pem_bundle(pem);
+        acc = acc.wrapping_add(certs.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("x509_parse_pem", ns, ITERS_PARSE_PEM);
+}
+
+#[unconfined]
+fn bench_x509_dns_name_match() {
+    let pattern1 = b"maraca.dev";
+    let pattern2 = b"*.maraca.dev";
+    let host = b"api.maraca.dev";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DNS_MATCH {
+        let m1 = dns_name_matches(pattern1, host);
+        let m2 = dns_name_matches(pattern2, host);
+        acc = acc.wrapping_add(if m1 || m2 { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("x509_dns_name_match", ns, ITERS_DNS_MATCH);
+}
+
+#[unconfined]
+fn bench_x509_dns_case_insensitive() {
+    let pattern = b"MARACA.DEV";
+    let host = b"maraca.dev";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DNS_MATCH {
+        acc = acc.wrapping_add(if dns_name_matches(pattern, host) { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("x509_dns_case_insensitive", ns, ITERS_DNS_MATCH);
+}
+
+#[unconfined]
+fn bench_x509_dns_wildcard() {
+    let pattern = b"*.example.com";
+    let host = b"api.example.com";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DNS_MATCH {
+        acc = acc.wrapping_add(if dns_name_matches(pattern, host) { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("x509_dns_wildcard", ns, ITERS_DNS_MATCH);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_x509_parse_cert();
+    bench_x509_parse_pem();
+    bench_x509_dns_name_match();
+    bench_x509_dns_case_insensitive();
+    bench_x509_dns_wildcard();
+}
