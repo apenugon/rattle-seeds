@@ -1,12 +1,13 @@
 # ringbuf
 
-Formally verified power-of-two circular FIFO byte ring buffer with exact wraparound bulk slice I/O. Every public function proved equal to exact byte-level FIFO specs with bounded read/write positions.
+Power-of-two circular FIFO byte ring buffer with exact wraparound indexing, O(1) single-byte operations, and bulk slice transfers.
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — 12/12 functions proved against exact circular FIFO specifications |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe` |
+| Policy | `full_spec` (`maraca audit`: **PASSED ✓**) |
+| Verification | **12/12 `full_spec`** — every public method proved against the FIFO spec in `specs/Lib.antt` |
+| Axioms / holes | **0 / 0** |
+| Runtime | zero dependencies, zero `unsafe` |
 
 ## Install
 
@@ -21,56 +22,41 @@ ringbuf = "0.2.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Exact power-of-two capacity (bitmask addressing), exact FIFO byte semantics with read_pos and write_pos modulo capacity, exact bulk slice write with wraparound, exact bulk slice read with wraparound, exact length and capacity invariants.
+Capacity is always a power of two selected by `shift <= 26`. Occupancy, head movement, tail position, free space, and bulk transfer counts are specified with modulo-capacity arithmetic.
 
 | Function | Proven property |
 |---|---|
-| `RingBuf::new(capacity_bits)` | proves capacity = 1<<capacity_bits, capacity_bits ≤ 30, all positions = 0 |
-| `capacity() -> usize` | equals exact 1<<capacity_bits |
-| `len() -> usize` | equals exact (write_pos - read_pos) & capacity_mask |
-| `is_empty() -> bool` | equals (len == 0) |
-| `is_full() -> bool` | equals (len == capacity) |
-| `push(byte) -> bool` | equals exact byte write: if full, false; else write at write_pos & mask, increment write_pos |
-| `pop() -> Option<u8>` | equals exact byte read: if empty, None; else read at read_pos & mask, increment read_pos |
-| `write_slice(data) -> usize` | equals exact bulk write: writes min(data.len(), available_space) bytes, returns count written |
-| `read_slice(out) -> usize` | equals exact bulk read: reads min(out.len(), available_bytes) bytes with wraparound, returns count read |
-| `peek() -> Option<u8>` | equals read without advancing read_pos |
+| `with_power_of_two(shift)` | capacity `2^shift`, mask `2^shift - 1`, empty buffer |
+| `capacity() -> usize` | equals backing buffer length |
+| `len() -> usize` | equals exact occupied byte count |
+| `is_empty() -> bool` | equals `len == 0` |
+| `is_full() -> bool` | equals `len >= capacity` |
+| `free_space() -> usize` | equals `capacity - len`, saturated at zero |
+| `clear()` | resets head and length in O(1) |
+| `push(byte) -> bool` | exact single-byte append or full rejection |
+| `pop() -> Option<u8>` | exact oldest byte read and head advance |
+| `peek() -> Option<u8>` | exact oldest byte without removing it |
+| `push_slice(src) -> usize` | exact copied count and wraparound source positions |
+| `pop_slice(dst) -> usize` | exact copied count, destination bytes, and head advance |
 
 ## Usage
 
 ```rust
 use ringbuf::RingBuf;
 
-let mut buf = RingBuf::new(3); // capacity 8 (2^3)
-assert_eq!(buf.capacity(), 8);
-assert!(buf.is_empty());
+let mut rb = RingBuf::with_power_of_two(3); // capacity 8
+assert_eq!(rb.push_slice(b"hello"), 5);
+assert_eq!(rb.pop(), Some(b'h'));
+assert_eq!(rb.free_space(), 4);
 
-// Push single bytes
-assert!(buf.push(b'A'));
-assert!(buf.push(b'B'));
-assert_eq!(buf.len(), 2);
-
-// Bulk write with wraparound
-let mut data = vec![b'C'; 10];
-let written = buf.write_slice(&data);
-assert_eq!(written, 6); // 8 capacity - 2 used = 6 free
-
-// Read with wraparound
-let mut out = [0u8; 4];
-let read = buf.read_slice(&mut out);
-assert_eq!(read, 4);
-assert_eq!(&out, b"ABCD");
-
-// Peek (read without advancing)
-assert_eq!(buf.peek(), Some(b'E'));
-
-// Pop single byte
-assert_eq!(buf.pop(), Some(b'E'));
+let mut out = [0u8; 8];
+assert_eq!(rb.push_slice(b"123456"), 5);
+assert_eq!(rb.pop_slice(&mut out), 8);
+assert_eq!(&out, b"llo12345");
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit
 ```
