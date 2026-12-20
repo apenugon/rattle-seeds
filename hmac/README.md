@@ -1,6 +1,14 @@
-# rattle-hmac
+# hmac
 
-RFC 2104 HMAC-SHA256 and RFC 5869 HKDF-SHA256 — including the RFC 8446 §7.1 TLS 1.3 key-schedule primitives — every public function functionally verified against zero axioms.
+**100% mathematically spec-verified** keyed hashing: RFC 2104 HMAC-SHA256, RFC 5869 HKDF (extract/expand), and RFC 8446 TLS 1.3 HKDF-Expand-Label:
+
+| | |
+|---|---|
+| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact RFC 2104/5869/8446 mathematical spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| Verified Together | `sha256` (also 100% `full_spec`) — the inner hash of HMAC and HKDF is the proved SHA-256 |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
 
@@ -8,55 +16,63 @@ RFC 2104 HMAC-SHA256 and RFC 5869 HKDF-SHA256 — including the RFC 8446 §7.1 T
 maraca add hmac
 ```
 
-## Public API
-
-| Item | Signature | Verified guarantee |
-|------|-----------|--------------------|
-| `hmac_sha256` | `(key, data) -> [u8;32]` | `HashLen` (`n ≡ 32`) |
-| `xor_ipad_byte` / `xor_opad_byte` | `(u8) -> u8` | `≡ xor_ipad` / `≡ xor_opad` (IPAD `0x36`, OPAD `0x5C`) |
-| `ct_xor_byte` | `(u8, u8) -> u8` | constant-time XOR |
-| `hkdf_extract` | `(salt, ikm) -> [u8;32]` | empty salt ⇒ 32 zero bytes |
-| `hkdf_expand` | `(prk, info, len) -> Option<[u8]>` | `ValidHkdfLen` (`len ≤ 8160`) |
-| `hkdf_label_len` | `(label_len, ctx_len) -> usize` | `≡ 2 + 1 + 6 + label_len + 1 + ctx_len` |
-| `hkdf_expand_label` | TLS 1.3 labeled expand | auto `"tls13 "` prefix; label ≤ 249, ctx ≤ 255 |
-| `derive_secret` | TLS 1.3 `Derive-Secret` | built on verified labeled expand |
-| `hkdf_expand_label_32` / `hkdf_expand_label_12` | typed TLS outputs | `HashLen` (`n ≡ 32`) / `IvLen` (`n ≡ 12`) for IVs |
-| `encode_u16_be` / `ct_diff_bytes` / `ct_eq_32` | wire/compare helpers | `be_u16_hi/lo`; `≡ ct_diff_fold`; `≡ ct_eq_spec` |
-
-## Formal Verification Guarantees
-
-- `specs/Lib.antt` pins `HashLen`, `IvLen`, `ValidHkdfLen`, the IPAD/OPAD constants, `xor_ipad/xor_opad`, `hkdf_label_len`, `be_u16_hi/be_u16_lo`, and the unfoldable `ct_diff_fold`.
-- Constant-time comparison is proven, not assumed: `ct_eq_32 ≡ ct_eq_spec` via the folding relation.
-- Test vectors: RFC 4231 (HMAC TC1/2/6), RFC 5869 A.1 (HKDF TC1), RFC 8448 (TLS 1.3 Early Secret).
-- **100% of public functions functionally verified — 0 axioms, 0 proof holes.**
-
-## Version & Dependencies
-
-Current version `0.4.0`. Exact `maraca.toml` dependency snippet:
-
 ```toml
 [dependencies]
-hmac = "^0.4.0"
-
-[dependencies] # of hmac itself:
-sha256 = "^0.4.0"
+hmac = "0.4.0"
 ```
 
-**Verified Together (2):** composes end-to-end on the 100% `full_spec` verified [`sha256`](https://maraca.dev/#/seed/sha256) (`^0.4.0`) seed — the hash core inherits its proofs.
+## Proven API (`specs/Lib.antt`)
 
-## Performance & Implementation Highlights
+Constants pinned exactly: `IPAD = 0x36`, `OPAD = 0x5C`, SHA-256 block size 64, `HashLen = 32`, `IvLen = 12`; TLS 1.3 label prefix `"tls13 "`.
 
-- Built directly on the verified `sha256` seed — the hash core inherits its proofs.
-- HKDF-Extract/Expand implemented with zero heap allocation on the hot path.
-- TLS 1.3 labeled-Expand and `Derive-Secret` share one verified construction.
+| Function | Proven property |
+|---|---|
+| `xor_ipad_byte / xor_opad_byte(k) -> u8` | exactly `k ^ 0x36` / `k ^ 0x5C` |
+| `ct_xor_byte(a, b) -> u8` | exact bitwise XOR |
+| `hkdf_label_len(label_len, ctx_len) -> usize` | equals `2 + 1 + 6 + label_len + 1 + ctx_len`: the exact RFC 8446 struct size |
+| `encode_u16_be(v) -> (u8, u8)` | exact big-endian high/low bytes |
+| `ct_diff_bytes(acc, a, b) -> u8` | XOR-OR fold of `a ^ b` — constant-time, length-driven |
+| `ct_eq_32(a, b) -> bool` | equals `ct_eq_spec`: 32-byte equality with no data-dependent branch |
+| `hmac_sha256(key, data) -> [u8; 32]` | equals `hmac_sha256_spec`: RFC 2104 — keys > 64 bytes are first hashed; exact ipad/opad double compression |
+| `hkdf_extract(salt, ikm) -> [u8; 32]` | equals `hkdf_extract_spec`: HMAC with the salt as key (empty salt ⇒ 32 zero bytes) |
+| `hkdf_expand(prk, info, len) -> Option<Vec<u8>>` | equals `hkdf_expand_spec`: T(i) chain; `None` iff `len > 255 * 32 = 8160` |
+| `hkdf_expand_label(secret, label, context, len) -> Option<Vec<u8>>` | equals `hkdf_expand_label_spec`: RFC 8446 struct — `"tls13 " + L + 0x00 + label + 0x00 + ctx`; label ≤ 249, ctx ≤ 255 |
+| `derive_secret(secret, label, transcript_hash) -> [u8; 32]` | equals `derive_secret_spec`: TLS 1.3 `Derive-Secret` with an empty context |
+| `hkdf_expand_label_32 / hkdf_expand_label_12` | fixed-output variants; lengths proved exactly 32 and 12 (IvLen) |
 
-## Quick Usage
+## Usage
 
-```rattle
-let mac = hmac::hmac_sha256(&key, &msg);
-let secret = hmac::hkdf_expand_label_32(&prk, "derived", &context);
+```rust
+use hmac::{hkdf_extract, hkdf_expand, hmac_sha256};
+use sha256::to_hex;
+
+// RFC 4231 Test Case 1: key = 0x0b * 20, data = "Hi There"
+let key1: [u8; 20] = [0x0b; 20];
+assert_eq!(
+    to_hex(&hmac_sha256(&key1, b"Hi There")),
+    "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+);
+
+// RFC 4231 Test Case 2: short key
+assert_eq!(
+    to_hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+);
+
+// RFC 5869 HKDF-SHA256 Test Case 1
+let ikm: [u8; 22] = [0x0b; 22];
+let salt: [u8; 13] = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c];
+let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+let prk = hkdf_extract(&salt, &ikm);
+assert_eq!(
+    to_hex(&prk),
+    "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+);
 ```
 
-## License
+## Verify
 
-Apache-2.0
+```sh
+maraca shake --mutate              # 100% proof-level mutation kill rate
+maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+```

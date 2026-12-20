@@ -1,0 +1,136 @@
+#![targets("x86_64-linux")]
+
+use punycode::{adapt_bias, encode_varint, encode, decode};
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_adapt_bias() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let delta = (i as u64) % 1_000_000_000_000 + acc % 1000;
+        let num_points = 1 + (i % 100) as u64;
+        let first_time = (i & 1) == 0;
+        let bias = adapt_bias(delta, num_points, first_time);
+        acc = acc.wrapping_add(bias as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("adapt_bias", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_varint() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let delta = (i as u64) % 1_000_000_000_000;
+        let bias = (i % 1000) as u32;
+        let result = encode_varint(delta, bias);
+        for j in 0..result.len() {
+            acc = acc.wrapping_add(result[j] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_varint", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_german() {
+    // "Bücher" codepoints
+    let german: [u32; 6] = [0x42, 0xFC, 0x63, 0x68, 0x65, 0x72];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let result = encode(&german);
+        match result {
+            Some(v) => {
+                for j in 0..v.len() {
+                    acc = acc.wrapping_add(v[j] as u64);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_german", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_japanese() {
+    // "3年B組金八先生" codepoints
+    let jp: [u32; 8] = [0x33, 0x5E74, 0x42, 0x7D44, 0x91D1, 0x516B, 0x5148, 0x751F];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let result = encode(&jp);
+        match result {
+            Some(v) => {
+                for j in 0..v.len() {
+                    acc = acc.wrapping_add(v[j] as u64);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_japanese", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode() {
+    // "Bcher-kva" encodes to German
+    let input = b"Bcher-kva";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let result = decode(input);
+        match result {
+            Some(v) => {
+                for j in 0..v.len() {
+                    acc = acc.wrapping_add(v[j] as u64);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_adapt_bias();
+    bench_encode_varint();
+    bench_encode_german();
+    bench_encode_japanese();
+    bench_decode();
+}

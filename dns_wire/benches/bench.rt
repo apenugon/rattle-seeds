@@ -1,0 +1,221 @@
+#![targets("x86_64-linux")]
+
+use dns_wire::{encode_flags, decode_flags, encode_header, decode_header, encode_qname, decode_qname, build_query, DnsFlags, QTYPE_A, QCLASS_IN};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_flags() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let flags = DnsFlags {
+            qr: (i & 1) == 0,
+            opcode: (i % 16) as u8,
+            aa: (i & 2) == 0,
+            tc: (i & 4) == 0,
+            rd: (i & 8) == 0,
+            ra: (i & 16) == 0,
+            rcode: (i % 16) as u8,
+        };
+        let encoded = encode_flags(flags);
+        acc = acc.wrapping_add(encoded as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_flags", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_flags() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let flags_word = (i as u16) ^ ((acc as u16) << 8);
+        let decoded = decode_flags(flags_word);
+        acc = acc.wrapping_add(decoded.qr as u64)
+            .wrapping_add(decoded.opcode as u64)
+            .wrapping_add(decoded.aa as u64)
+            .wrapping_add(decoded.tc as u64)
+            .wrapping_add(decoded.rd as u64)
+            .wrapping_add(decoded.ra as u64)
+            .wrapping_add(decoded.rcode as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_flags", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_header() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let header = encode_header(dns_wire::DnsHeader {
+            id: (i % 65536) as u16,
+            flags: (i % 65536) as u16,
+            qdcount: (i % 100) as u16,
+            ancount: (i % 50) as u16,
+            nscount: (i % 30) as u16,
+            arcount: (i % 20) as u16,
+        });
+        for j in 0..12 {
+            acc = acc.wrapping_add(header[j] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_header", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_header() {
+    let buf = [
+        0x13, 0x37, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match decode_header(buf.as_slice()) {
+            Some(h) => {
+                acc = acc.wrapping_add(h.id as u64)
+                    .wrapping_add(h.flags as u64)
+                    .wrapping_add(h.qdcount as u64);
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_header", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_qname() {
+    let domain = b"maraca.dev";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match encode_qname(domain) {
+            Some(v) => {
+                for j in 0..v.len() {
+                    acc = acc.wrapping_add(v[j] as u64);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_qname", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_qname() {
+    // DNS packet with compression pointer
+    let mut pkt: Vec<u8> = Vec::with_capacity(32);
+    // header
+    pkt.extend_from_slice(&[0x13, 0x37, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    // maraca.dev name
+    pkt.push(6);
+    pkt.extend_from_slice(b"maraca");
+    pkt.push(3);
+    pkt.extend_from_slice(b"dev");
+    pkt.push(0); // root
+    // Add compression pointer test: "www" + pointer to maraca.dev at offset 12
+    let ptr_off = pkt.len();
+    pkt.push(3);
+    pkt.push(b'w');
+    pkt.push(b'w');
+    pkt.push(b'w');
+    pkt.push(0xC0);
+    pkt.push(12);
+    
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        // Decode normal name at offset 12
+        match decode_qname(pkt.as_slice(), 12) {
+            Some((name, next)) => {
+                for j in 0..name.len() {
+                    acc = acc.wrapping_add(name[j] as u64);
+                }
+                acc = acc.wrapping_add(next as u64);
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+        // Decode with compression pointer
+        match decode_qname(pkt.as_slice(), ptr_off) {
+            Some((name, next)) => {
+                for j in 0..name.len() {
+                    acc = acc.wrapping_add(name[j] as u64);
+                }
+                acc = acc.wrapping_add(next as u64);
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_qname", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_build_query() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let id = (i % 65536) as u16;
+        let rd = (i & 1) == 0;
+        match build_query(id, b"maraca.dev", QTYPE_A, rd) {
+            Some(v) => {
+                for j in 0..v.len() {
+                    acc = acc.wrapping_add(v[j] as u64);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("build_query", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_flags();
+    bench_decode_flags();
+    bench_encode_header();
+    bench_decode_header();
+    bench_encode_qname();
+    bench_decode_qname();
+    bench_build_query();
+}

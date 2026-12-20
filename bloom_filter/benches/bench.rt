@@ -1,0 +1,161 @@
+#![targets("x86_64-linux")]
+
+use bloom_filter::{probe_index, BloomFilter};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+const ITERS_FILTER: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_probe_index() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let h1 = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761);
+        let h2 = ((i as u64) ^ (acc as u64)).wrapping_mul(40503);
+        let k = (i % 16) as usize;
+        let m_bits = 1024;
+        let pos = probe_index(h1, h2, k, m_bits);
+        acc = acc.wrapping_add(pos as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("probe_index", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_bloom_insert() {
+    let mut filter = BloomFilter::new(16, 4);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FILTER {
+        let item = format!("item-{}", i).into_bytes();
+        filter.insert(item.as_slice());
+        acc = acc.wrapping_add(i as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("BloomFilter::insert", ns, ITERS_FILTER);
+}
+
+#[unconfined]
+fn bench_bloom_contains_hit() {
+    let mut filter = BloomFilter::new(16, 4);
+    filter.insert(b"apple");
+    filter.insert(b"banana");
+    filter.insert(b"cherry");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let item: &[u8] = if i % 3 == 0 { b"apple" } else if i % 3 == 1 { b"banana" } else { b"cherries" };
+        if filter.contains(item) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("BloomFilter::contains_hit", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_bloom_contains_miss() {
+    let mut filter = BloomFilter::new(16, 4);
+    filter.insert(b"apple");
+    filter.insert(b"banana");
+    filter.insert(b"cherry");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let item = format!("missing-{}", i).into_bytes();
+        if !filter.contains(item.as_slice()) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("BloomFilter::contains_miss", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_bloom_union() {
+    let mut a = BloomFilter::new(16, 4);
+    let mut b = BloomFilter::new(16, 4);
+    a.insert(b"apple");
+    a.insert(b"banana");
+    b.insert(b"banana");
+    b.insert(b"cherry");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FILTER {
+        match a.union(&b) {
+            Some(result) => {
+                if result.contains(b"apple") {
+                    acc = acc.wrapping_add(1);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("BloomFilter::union", ns, ITERS_FILTER);
+}
+
+#[unconfined]
+fn bench_bloom_intersect() {
+    let mut a = BloomFilter::new(16, 4);
+    let mut b = BloomFilter::new(16, 4);
+    a.insert(b"apple");
+    a.insert(b"banana");
+    b.insert(b"banana");
+    b.insert(b"cherry");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_FILTER {
+        match a.intersect(&b) {
+            Some(result) => {
+                if result.contains(b"banana") {
+                    acc = acc.wrapping_add(1);
+                }
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("BloomFilter::intersect", ns, ITERS_FILTER);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_probe_index();
+    bench_bloom_insert();
+    bench_bloom_contains_hit();
+    bench_bloom_contains_miss();
+    bench_bloom_union();
+    bench_bloom_intersect();
+}

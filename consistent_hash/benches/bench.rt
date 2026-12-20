@@ -1,0 +1,141 @@
+#![targets("x86_64-linux")]
+
+use consistent_hash::{jump_hash, jump_hash_bytes, rendezvous_select, rendezvous_top2, ring_lookup, ring_lookup_bytes};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_jump_hash() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let key = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761);
+        let num_buckets = 1 + (i % 1000) as u32;
+        let bucket = jump_hash(key, num_buckets);
+        acc = acc.wrapping_add(bucket as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jump_hash", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_jump_hash_bytes() {
+    let key = b"user:12345";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let num_buckets = 1 + (i % 1000) as u32;
+        let bucket = jump_hash_bytes(key, num_buckets);
+        acc = acc.wrapping_add(bucket as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jump_hash_bytes", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_rendezvous_select() {
+    let key = b"session:abc";
+    let nodes: [u64; 8] = [101, 202, 303, 404, 505, 606, 707, 808];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match rendezvous_select(key, &nodes) {
+            Some(idx) => acc = acc.wrapping_add(idx as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("rendezvous_select", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_rendezvous_top2() {
+    let key = b"session:abc";
+    let nodes: [u64; 8] = [101, 202, 303, 404, 505, 606, 707, 808];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match rendezvous_top2(key, &nodes) {
+            Some((p, s)) => {
+                acc = acc.wrapping_add(p as u64);
+                acc = acc.wrapping_add(s as u64);
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("rendezvous_top2", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_ring_lookup() {
+    let ring: [u64; 16] = [100, 250, 500, 900, 1200, 1500, 1800, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let key_hash = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761);
+        match ring_lookup(&ring, key_hash) {
+            Some(idx) => acc = acc.wrapping_add(idx as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ring_lookup", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_ring_lookup_bytes() {
+    let ring: [u64; 16] = [100, 250, 500, 900, 1200, 1500, 1800, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000];
+    let key = b"shard-key";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match ring_lookup_bytes(&ring, key) {
+            Some(idx) => acc = acc.wrapping_add(idx as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ring_lookup_bytes", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_jump_hash();
+    bench_jump_hash_bytes();
+    bench_rendezvous_select();
+    bench_rendezvous_top2();
+    bench_ring_lookup();
+    bench_ring_lookup_bytes();
+}
