@@ -1,0 +1,413 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** RFC 1035 DNS wire protocol codec:
+//! - 16-bit RFC 1035 §4.1.1 header flags bit-packing & unpacking (`encode_flags`, `decode_flags`)
+//! - 12-byte big-endian DNS header encoder & decoder (`encode_header`, `decode_header`)
+//! - RFC 1035 §3.1 domain-name wire label encoder (`encode_qname`)
+//! - RFC 1035 §4.1.4 **cycle-safe compression pointer** name decoder (`decode_qname`)
+//! - RFC 1035 §4.1.2 Question codec & complete DNS UDP Query builder (`encode_question`, `decode_question`, `build_query`)
+//!
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.dns_wire.specs use
+        idx, hi8, lo8, be16, encode_flags_spec, encode_header_bytes,
+        valid_label_byte, find_dot_go, all_valid_label_go, subslice,
+        encode_labels_go, encode_qname_spec, decode_qname_go, decode_qname_spec,
+        encode_question_spec, decode_question_spec, build_query_spec
+};
+
+/// RFC 1035 §3.2.2 common DNS record types.
+pub const QTYPE_A: u16 = 1;
+pub const QTYPE_NS: u16 = 2;
+pub const QTYPE_CNAME: u16 = 5;
+pub const QTYPE_MX: u16 = 15;
+pub const QTYPE_TXT: u16 = 16;
+pub const QTYPE_AAAA: u16 = 28;
+pub const QCLASS_IN: u16 = 1;
+
+/// Unpacked RFC 1035 §4.1.1 header flags.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct DnsFlags {
+    pub qr: bool,
+    pub opcode: u8,
+    pub aa: bool,
+    pub tc: bool,
+    pub rd: bool,
+    pub ra: bool,
+    pub rcode: u8,
+}
+
+/// Complete 12-byte RFC 1035 §4.1.1 DNS packet header.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct DnsHeader {
+    pub id: u16,
+    pub flags: u16,
+    pub qdcount: u16,
+    pub ancount: u16,
+    pub nscount: u16,
+    pub arcount: u16,
+}
+
+/// Pack RFC 1035 §4.1.1 DNS header flags into a 16-bit wire word.
+#[total]
+#[inline(always)]
+pub fn encode_flags(f: DnsFlags) -> u16
+    ensures { result ≡ encode_flags_spec f.qr f.opcode f.aa f.tc f.rd f.ra f.rcode }
+{
+    let b_qr: u16 = if f.qr { 32768 } else { 0 };
+    let b_op: u16 = ((f.opcode % 16) as u16) * 2048;
+    let b_aa: u16 = if f.aa { 1024 } else { 0 };
+    let b_tc: u16 = if f.tc { 512 } else { 0 };
+    let b_rd: u16 = if f.rd { 256 } else { 0 };
+    let b_ra: u16 = if f.ra { 128 } else { 0 };
+    let b_rc: u16 = (f.rcode % 16) as u16;
+    b_qr + b_op + b_aa + b_tc + b_rd + b_ra + b_rc
+}
+
+/// Unpack a 16-bit RFC 1035 §4.1.1 flags word into its 7 fields.
+#[total]
+#[inline(always)]
+pub fn decode_flags(flags: u16) -> DnsFlags
+    ensures {
+        (result.qr ≡ eqb ((flags / 32768) % 2) 1)
+        × (result.opcode ≡ (flags / 2048) % 16)
+        × (result.aa ≡ eqb ((flags / 1024) % 2) 1)
+        × (result.tc ≡ eqb ((flags / 512) % 2) 1)
+        × (result.rd ≡ eqb ((flags / 256) % 2) 1)
+        × (result.ra ≡ eqb ((flags / 128) % 2) 1)
+        × (result.rcode ≡ flags % 16)
+    }
+{
+    DnsFlags {
+        qr: ((flags / 32768) % 2) == 1,
+        opcode: ((flags / 2048) % 16) as u8,
+        aa: ((flags / 1024) % 2) == 1,
+        tc: ((flags / 512) % 2) == 1,
+        rd: ((flags / 256) % 2) == 1,
+        ra: ((flags / 128) % 2) == 1,
+        rcode: (flags % 16) as u8,
+    }
+}
+
+/// Encode a `DnsHeader` into its exact 12-byte big-endian RFC 1035 wire representation.
+#[total]
+#[inline(always)]
+pub fn encode_header(h: DnsHeader) -> [u8; 12]
+    ensures { result ≡ encode_header_bytes h.id h.flags h.qdcount h.ancount h.nscount h.arcount }
+{
+    [
+        ((h.id / 256) % 256) as u8, (h.id % 256) as u8,
+        ((h.flags / 256) % 256) as u8, (h.flags % 256) as u8,
+        ((h.qdcount / 256) % 256) as u8, (h.qdcount % 256) as u8,
+        ((h.ancount / 256) % 256) as u8, (h.ancount % 256) as u8,
+        ((h.nscount / 256) % 256) as u8, (h.nscount % 256) as u8,
+        ((h.arcount / 256) % 256) as u8, (h.arcount % 256) as u8,
+    ]
+}
+
+/// Decode a 12-byte big-endian RFC 1035 DNS header, returning `None` if `buf.len() < 12`.
+#[total]
+#[inline(always)]
+pub fn decode_header(buf: &[u8]) -> Option<DnsHeader>
+    ensures {
+        elim result [
+          | None ↦ (length buf.now < 12)
+          | Some h ↦
+              (12 ≤ length buf.now)
+              × (h.id ≡ be16 buf.now 0)
+              × (h.flags ≡ be16 buf.now 2)
+              × (h.qdcount ≡ be16 buf.now 4)
+              × (h.ancount ≡ be16 buf.now 6)
+              × (h.nscount ≡ be16 buf.now 8)
+              × (h.arcount ≡ be16 buf.now 10)
+        ]
+    }
+{
+    if buf.len() < 12 {
+        return None;
+    }
+    Some(DnsHeader {
+        id: (buf[0] as u16) * 256 + (buf[1] as u16),
+        flags: (buf[2] as u16) * 256 + (buf[3] as u16),
+        qdcount: (buf[4] as u16) * 256 + (buf[5] as u16),
+        ancount: (buf[6] as u16) * 256 + (buf[7] as u16),
+        nscount: (buf[8] as u16) * 256 + (buf[9] as u16),
+        arcount: (buf[10] as u16) * 256 + (buf[11] as u16),
+    })
+}
+
+#[total]
+#[inline]
+fn find_dot(bs: &[u8], start: usize, end: usize) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bs.now }
+    ensures {
+        (result ≡ find_dot_go bs.now start end (end - start))
+        × (start ≤ result) × (result ≤ end)
+    }
+{
+    let mut i = start;
+    while i < end {
+        if bs[i] == b'.' {
+            return i;
+        }
+        i = i + 1;
+    }
+    end
+}
+
+#[total]
+#[inline]
+fn check_valid_label(bs: &[u8], start: usize, len: usize) -> bool
+    requires { start + len ≤ length bs.now }
+    ensures { result ≡ all_valid_label_go bs.now start len }
+{
+    let mut i: usize = 0;
+    while i < len {
+        let b = bs[start + i];
+        if b < 33 || b > 126 || b == 46 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// RFC 1035 §3.1: encode an ASCII domain name (e.g., `b"maraca.dev"` or `b"maraca.dev."`)
+/// into length-prefixed wire labels terminated by `0x00`.
+/// Rejects empty labels (`..`), labels > 63 bytes, names > 253 bytes, and invalid characters.
+#[total]
+#[inline]
+pub fn encode_qname(domain: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ encode_qname_spec domain.now }
+{
+    let n = domain.len();
+    if n == 0 {
+        let mut out: Vec<u8> = Vec::with_capacity(1);
+        out.push(0);
+        return Some(out);
+    }
+    if n == 1 && domain[0] == b'.' {
+        let mut out: Vec<u8> = Vec::with_capacity(1);
+        out.push(0);
+        return Some(out);
+    }
+    let end = if domain[n - 1] == b'.' { n - 1 } else { n };
+    if end > 253 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(end + 2);
+    let mut pos: usize = 0;
+    let mut fuel: usize = end + 1;
+    while fuel > 0 {
+        if pos >= end {
+            out.push(0);
+            return Some(out);
+        }
+        let dot = find_dot(domain, pos, end);
+        let l = dot - pos;
+        if l == 0 || l > 63 {
+            return None;
+        }
+        if !check_valid_label(domain, pos, l) {
+            return None;
+        }
+        if dot == end - 1 {
+            return None;
+        }
+        out.push(l as u8);
+        let mut k: usize = 0;
+        while k < l {
+            out.push(domain[pos + k]);
+            k = k + 1;
+        }
+        pos = if dot < end { dot + 1 } else { end };
+        fuel = fuel - 1;
+    }
+    None
+}
+
+/// RFC 1035 §4.1.4: decode a DNS wire name starting at `offset` in `packet`,
+/// following 14-bit `0xC0xx` compression pointers with proved cycle-free termination
+/// (<= 128 hops) and bounded output length (<= 253 bytes).
+/// Returns `Some((ascii_domain_bytes, next_offset_after_name))` or `None` on malformed/cyclic wire data.
+#[total]
+#[inline]
+pub fn decode_qname(packet: &[u8], offset: usize) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ decode_qname_spec packet.now offset }
+{
+    let plen = packet.len();
+    let mut pos = offset;
+    let mut jumped = false;
+    let mut next_off = offset;
+    let mut out: Vec<u8> = Vec::with_capacity(64);
+    let mut fuel: usize = 128;
+    while fuel > 0 {
+        if pos >= plen {
+            return None;
+        }
+        let tag = packet[pos] as usize;
+        if tag == 0 {
+            let final_off = if jumped { next_off } else { pos + 1 };
+            return Some((out, final_off));
+        }
+        if tag >= 192 {
+            if pos + 1 >= plen {
+                return None;
+            }
+            let ptr = (tag - 192) * 256 + (packet[pos + 1] as usize);
+            if ptr >= plen {
+                return None;
+            }
+            if !jumped {
+                next_off = pos + 2;
+                jumped = true;
+            }
+            pos = ptr;
+        } else {
+            if tag > 63 {
+                return None;
+            }
+            if pos + 1 + tag > plen {
+                return None;
+            }
+            let sep_len: usize = if out.len() == 0 { 0 } else { 1 };
+            if out.len() + sep_len + tag > 253 {
+                return None;
+            }
+            if out.len() > 0 {
+                out.push(b'.');
+            }
+            let mut k: usize = 0;
+            while k < tag {
+                out.push(packet[pos + 1 + k]);
+                k = k + 1;
+            }
+            pos = pos + 1 + tag;
+        }
+        fuel = fuel - 1;
+    }
+    None
+}
+
+/// RFC 1035 §4.1.2: encode a DNS Question (`QNAME + QTYPE(be16) + QCLASS(be16)`).
+#[total]
+#[inline]
+pub fn encode_question(domain: &[u8], qtype: u16, qclass: u16) -> Option<Vec<u8>>
+    ensures { result ≡ encode_question_spec domain.now qtype qclass }
+{
+    let mut qn = match encode_qname(domain) {
+        Some(v) => v,
+        None => return None,
+    };
+    qn.push(((qtype / 256) % 256) as u8);
+    qn.push((qtype % 256) as u8);
+    qn.push(((qclass / 256) % 256) as u8);
+    qn.push((qclass % 256) as u8);
+    Some(qn)
+}
+
+/// RFC 1035 §4.1.2: decode a DNS Question starting at `offset` in `packet`.
+/// Returns `Some((domain_bytes, qtype, qclass, next_offset))`.
+#[total]
+#[inline]
+pub fn decode_question(packet: &[u8], offset: usize) -> Option<(Vec<u8>, u16, u16, usize)>
+    ensures { result ≡ decode_question_spec packet.now offset }
+{
+    let (name, npos) = match decode_qname(packet, offset) {
+        Some(r) => r,
+        None => return None,
+    };
+    if npos > packet.len() || packet.len() - npos < 4 {
+        return None;
+    }
+    let qtype = (packet[npos] as u16) * 256 + (packet[npos + 1] as u16);
+    let qclass = (packet[npos + 2] as u16) * 256 + (packet[npos + 3] as u16);
+    Some((name, qtype, qclass, npos + 4))
+}
+
+/// Build a complete RFC 1035 UDP DNS standard query packet (12-byte header + IN Question).
+#[total]
+#[inline]
+pub fn build_query(id: u16, domain: &[u8], qtype: u16, rd: bool) -> Option<Vec<u8>>
+    ensures { result ≡ build_query_spec id domain.now qtype rd }
+{
+    let q = match encode_question(domain, qtype, QCLASS_IN) {
+        Some(v) => v,
+        None => return None,
+    };
+    let flags = encode_flags(DnsFlags {
+        qr: false,
+        opcode: 0,
+        aa: false,
+        tc: false,
+        rd,
+        ra: false,
+        rcode: 0,
+    });
+    let hdr = encode_header(DnsHeader {
+        id,
+        flags,
+        qdcount: 1,
+        ancount: 0,
+        nscount: 0,
+        arcount: 0,
+    });
+    let mut out: Vec<u8> = Vec::with_capacity(12 + q.len());
+    let mut i: usize = 0;
+    while i < 12 {
+        out.push(hdr[i]);
+        i = i + 1;
+    }
+    let mut j: usize = 0;
+    while j < q.len() {
+        out.push(q[j]);
+        j = j + 1;
+    }
+    Some(out)
+}
+
+#[test]
+#[unconfined]
+pub fn test_rfc1035_dns_wire_and_compression_pointers() {
+    // Header & flags roundtrip
+    let flags = DnsFlags { qr: true, opcode: 0, aa: true, tc: false, rd: true, ra: true, rcode: 3 };
+    let fw = encode_flags(flags);
+    assert_eq!(decode_flags(fw), flags);
+
+    let pkt = build_query(0x1337, b"maraca.dev", QTYPE_A, true).unwrap();
+    let hdr = decode_header(pkt.as_slice()).unwrap();
+    assert_eq!(hdr.id, 0x1337);
+    assert_eq!(hdr.qdcount, 1);
+    assert!(decode_flags(hdr.flags).rd);
+
+    let (name, qt, qc, end_off) = decode_question(pkt.as_slice(), 12).unwrap();
+    assert_eq!(name.as_slice(), b"maraca.dev");
+    assert_eq!(qt, QTYPE_A);
+    assert_eq!(qc, QCLASS_IN);
+    assert_eq!(end_off, pkt.len());
+
+    // RFC 1035 §4.1.4 compression pointer test: "www" + pointer to "maraca.dev" at offset 12
+    let mut comp = pkt;
+    let ptr_off = comp.len();
+    comp.push(3);
+    comp.push(b'w');
+    comp.push(b'w');
+    comp.push(b'w');
+    comp.push(0xC0);
+    comp.push(12);
+    let (cname, cnext) = decode_qname(comp.as_slice(), ptr_off).unwrap();
+    assert_eq!(cname.as_slice(), b"www.maraca.dev");
+    assert_eq!(cnext, ptr_off + 6);
+
+    // Self-referential pointer loop MUST be cleanly rejected (anti-DoS!)
+    let cyclic: [u8; 2] = [0xC0, 0x00];
+    assert_eq!(decode_qname(&cyclic, 0), None);
+}

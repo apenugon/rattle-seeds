@@ -1,0 +1,264 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.dns_wire.crate.invariants {𝓁} use opt_prepend
+from Rattle.dns_wire.crate.needs use
+    find_dot-returns-then-bs-eq46-goal,
+    find_dot-loop-i-preserved-goal,
+    find_dot-returns-goal,
+    check_valid_label-returns-then-b-eq46-goal,
+    check_valid_label-loop-i-preserved-goal,
+    check_valid_label-returns-goal,
+    encode_qname-loop-fuel-init-goal,
+    encode_qname-returns-then-pos-end-goal,
+    encode_qname-returns-then-l-gt63-goal,
+    encode_qname-returns-then-not-check_valid_label-goal,
+    encode_qname-returns-then-dot-end-goal,
+    encode_qname-loop-k-init-goal,
+    encode_qname-loop-k-preserved-goal,
+    encode_qname-loop-fuel-preserved-goal,
+    encode_qname-returns-goal,
+    decode_qname-returns-then-pos-plen-goal,
+    decode_qname-returns-then-pos-plen-2-goal,
+    decode_qname-returns-then-pos-plen-3-goal,
+    decode_qname-returns-then-tag-eq0-goal,
+    decode_qname-returns-then-ptr-plen-goal,
+    decode_qname-returns-then-tag-gt63-goal,
+    decode_qname-returns-then-len-gt253-goal,
+    decode_qname-loop-k-init-goal,
+    decode_qname-loop-k-preserved-goal,
+    decode_qname-loop-fuel-preserved-goal,
+    decode_qname-returns-goal,
+    encode_question-returns-goal,
+    build_query-loop-i-preserved-goal,
+    build_query-loop-j-init-goal,
+    build_query-loop-j-preserved-goal,
+    build_query-returns-goal
+from Rattle.dns_wire.specs use
+    idx, valid_label_byte, find_dot_go, all_valid_label_go, subslice,
+    encode_labels_go, decode_qname_go
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+len_take : (xs : List ℕ) (n : ℕ) → n ≤ length xs → length (take n xs) ≡ n
+len_take _ zero _ = refl
+len_take [] (suc _) h = absurd (grind only h)
+len_take (_ ∷ xs) (suc n) h = grind only (len_take xs n (grind only h))
+
+len_drop : (xs : List ℕ) (n : ℕ) → n ≤ length xs → length (drop n xs) ≡ length xs - n
+len_drop xs zero _ = grind
+len_drop [] (suc _) h = absurd (grind only h)
+len_drop (_ ∷ xs) (suc n) h = grind only (len_drop xs n (grind only h))
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+get_elem_drop : (xs : List ℕ) (start i : ℕ) → get_elem? (drop start xs) i ≡ get_elem? xs (start + i)
+get_elem_drop xs zero i = grind
+get_elem_drop [] (suc _) _ = refl
+get_elem_drop (_ ∷ xs) (suc start) i = grind only (get_elem_drop xs start i)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+opt_prepend_nil : (o : Option (List ℕ)) → opt_prepend [] o ≡ o
+opt_prepend_nil none = refl
+opt_prepend_nil (some _) = refl
+
+opt_prepend_assoc : (a b : List ℕ) (o : Option (List ℕ))
+  → opt_prepend (a ++ b) o ≡ opt_prepend a (opt_prepend b o)
+opt_prepend_assoc _ _ none = refl
+opt_prepend_assoc a b (some t) = ap (λ xs. some xs) (list_append_assoc a b t)
+
+find_dot_step : (bs : List ℕ) (i end rem : ℕ) → 0 < rem
+  → find_dot_go bs i end rem ≡ cond (eqb (idx bs i) 46) i (find_dot_go bs (i + 1) end (rem - 1))
+unfolding find_dot_go
+find_dot_step _ _ _ zero h = absurd (grind only h)
+find_dot_step _ _ _ (suc _) _ = grind
+
+all_valid_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → all_valid_label_go bs i rem ≡ (valid_label_byte (idx bs i) && all_valid_label_go bs (i + 1) (rem - 1))
+unfolding all_valid_label_go
+all_valid_step _ _ zero h = absurd (grind only h)
+all_valid_step _ _ (suc _) _ = grind
+
+enc_labels_step : (bs : List ℕ) (pos end fuel : ℕ) → 0 < fuel
+  → encode_labels_go bs pos end fuel ≡
+      cond (leb end pos) (some (0 ∷ []))
+        (let dot = find_dot_go bs pos end (end - pos) in
+         let l = dot - pos in
+         cond (eqb l 0) none
+           (cond (ltb 63 l) none
+             (cond (not (all_valid_label_go bs pos l)) none
+               (let next_pos = cond (ltb dot end) (dot + 1) end in
+                cond (eqb dot (end - 1)) none
+                  (opt_prepend (l ∷ subslice bs pos dot) (encode_labels_go bs next_pos end (fuel - 1)))))))
+unfolding encode_labels_go
+enc_labels_step _ _ _ zero h = absurd (grind only h)
+enc_labels_step _ _ _ (suc _) _ = grind
+
+dec_qname_step : (pkt : List ℕ) (pos : ℕ) (jumped : Bool) (next_off : ℕ) (out : List ℕ) (fuel : ℕ) → 0 < fuel
+  → decode_qname_go pkt pos jumped next_off out fuel ≡
+      cond (leb (length pkt) pos) none
+        (let tag = idx pkt pos in
+         cond (eqb tag 0)
+           (some (out, cond jumped next_off (pos + 1)))
+           (cond (leb 192 tag)
+             (cond (leb (length pkt) (pos + 1)) none
+               (let ptr = (tag - 192) * 256 + idx pkt (pos + 1) in
+                cond (leb (length pkt) ptr) none
+                  (let noff = cond jumped next_off (pos + 2) in
+                   decode_qname_go pkt ptr true noff out (fuel - 1))))
+             (cond (ltb 63 tag) none
+               (cond (ltb (length pkt) (pos + 1 + tag)) none
+                 (let sep = cond (eqb (length out) 0) [] (46 ∷ []) in
+                  let chunk = subslice pkt (pos + 1) (pos + 1 + tag) in
+                  let nout = out ++ sep ++ chunk in
+                  cond (ltb 253 (length nout)) none
+                    (decode_qname_go pkt (pos + 1 + tag) jumped next_off nout (fuel - 1)))))))
+unfolding decode_qname_go
+dec_qname_step _ _ _ _ _ zero h = absurd (grind only h)
+dec_qname_step _ _ _ _ _ (suc _) _ = grind
+
+pub find_dot-returns-then-bs-eq46 : find_dot-returns-then-bs-eq46-goal {𝓁}
+find_dot-returns-then-bs-eq46 known = grind (find_dot_step)
+
+pub find_dot-loop-i-preserved : find_dot-loop-i-preserved-goal {𝓁}
+find_dot-loop-i-preserved known = grind (find_dot_step)
+
+pub find_dot-returns : find_dot-returns-goal {𝓁}
+unfolding find_dot_go
+find_dot-returns known = grind
+
+pub check_valid_label-returns-then-b-eq46 : check_valid_label-returns-then-b-eq46-goal {𝓁}
+check_valid_label-returns-then-b-eq46 known = grind (all_valid_step)
+
+pub check_valid_label-loop-i-preserved : check_valid_label-loop-i-preserved-goal {𝓁}
+check_valid_label-loop-i-preserved known = grind (all_valid_step)
+
+pub check_valid_label-returns : check_valid_label-returns-goal {𝓁}
+unfolding all_valid_label_go
+check_valid_label-returns known = grind
+
+pub encode_qname-loop-fuel-init : encode_qname-loop-fuel-init-goal {𝓁}
+encode_qname-loop-fuel-init known = grind (opt_prepend_nil)
+
+pub encode_qname-returns-then-pos-end : encode_qname-returns-then-pos-end-goal {𝓁}
+encode_qname-returns-then-pos-end known = grind (enc_labels_step)
+
+pub encode_qname-returns-then-l-gt63 : encode_qname-returns-then-l-gt63-goal {𝓁}
+encode_qname-returns-then-l-gt63 known = grind (enc_labels_step)
+
+pub encode_qname-returns-then-not-check_valid_label : encode_qname-returns-then-not-check_valid_label-goal {𝓁}
+encode_qname-returns-then-not-check_valid_label known = grind (enc_labels_step)
+
+pub encode_qname-returns-then-dot-end : encode_qname-returns-then-dot-end-goal {𝓁}
+encode_qname-returns-then-dot-end known = grind (enc_labels_step)
+
+pub encode_qname-loop-k-init : encode_qname-loop-k-init-goal {𝓁}
+encode_qname-loop-k-init known = grind (list_append_nil)
+
+pub encode_qname-loop-k-preserved : encode_qname-loop-k-preserved-goal {𝓁}
+encode_qname-loop-k-preserved known = grind (get_elem_drop, take_snoc, list_append_assoc)
+
+dec_qname_zero : (pkt : List ℕ) (pos : ℕ) (jumped : Bool) (next_off : ℕ) (out : List ℕ)
+  → decode_qname_go pkt pos jumped next_off out 0 ≡ none
+unfolding decode_qname_go
+dec_qname_zero _ _ _ _ _ = refl
+
+pub encode_qname-loop-fuel-preserved : encode_qname-loop-fuel-preserved-goal {𝓁}
+encode_qname-loop-fuel-preserved known =
+  let hs = enc_labels_step known.args.domain.now known.loop-fuel.pos known.if-domain-eq46-2.end known.loop-fuel.fuel (grind) in
+  grind (hs, opt_prepend_assoc, list_append_assoc)
+
+pub encode_qname-returns : encode_qname-returns-goal {𝓁}
+unfolding encode_labels_go
+encode_qname-returns known = grind
+
+pub decode_qname-returns-then-pos-plen : decode_qname-returns-then-pos-plen-goal {𝓁}
+decode_qname-returns-then-pos-plen known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-pos-plen-2 : decode_qname-returns-then-pos-plen-2-goal {𝓁}
+decode_qname-returns-then-pos-plen-2 known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-pos-plen-3 : decode_qname-returns-then-pos-plen-3-goal {𝓁}
+decode_qname-returns-then-pos-plen-3 known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-tag-eq0 : decode_qname-returns-then-tag-eq0-goal {𝓁}
+decode_qname-returns-then-tag-eq0 known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-ptr-plen : decode_qname-returns-then-ptr-plen-goal {𝓁}
+decode_qname-returns-then-ptr-plen known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-tag-gt63 : decode_qname-returns-then-tag-gt63-goal {𝓁}
+decode_qname-returns-then-tag-gt63 known = grind (dec_qname_step)
+
+pub decode_qname-returns-then-len-gt253 : decode_qname-returns-then-len-gt253-goal {𝓁}
+decode_qname-returns-then-len-gt253 known =
+  let hs = dec_qname_step known.args.packet.now known.loop-fuel.pos known.loop-fuel.jumped known.loop-fuel.next_off known.loop-fuel.out known.loop-fuel.fuel (grind) in
+  let hd = len_drop known.args.packet.now (known.loop-fuel.pos + 1) (grind) in
+  let ht = len_take (drop (known.loop-fuel.pos + 1) known.args.packet.now) known.tag.result (grind (hd)) in
+  grind (hs, len_append, hd, ht)
+
+pub decode_qname-loop-k-init : decode_qname-loop-k-init-goal {𝓁}
+decode_qname-loop-k-init known = grind (list_append_nil)
+
+pub decode_qname-loop-k-preserved : decode_qname-loop-k-preserved-goal {𝓁}
+decode_qname-loop-k-preserved known = grind (get_elem_drop, take_snoc, list_append_assoc)
+
+pub decode_qname-loop-fuel-preserved : decode_qname-loop-fuel-preserved-goal {𝓁}
+decode_qname-loop-fuel-preserved known =
+  let hs = dec_qname_step known.args.packet.now known.loop-fuel.pos known.loop-fuel.jumped known.loop-fuel.next_off known.loop-fuel.out known.loop-fuel.fuel (grind) in
+  grind (hs, len_append, len_take, len_drop, list_append_nil, list_append_assoc)
+
+pub decode_qname-returns : decode_qname-returns-goal {𝓁}
+decode_qname-returns known =
+  let hz = dec_qname_zero known.args.packet.now known.loop-fuel.pos known.loop-fuel.jumped known.loop-fuel.next_off known.loop-fuel.out in
+  grind (hz)
+
+pub encode_question-returns : encode_question-returns-goal {𝓁}
+encode_question-returns known = grind (list_append_assoc)
+
+pub build_query-loop-i-preserved : build_query-loop-i-preserved-goal {𝓁}
+build_query-loop-i-preserved known = grind (take_snoc)
+
+pub build_query-loop-j-init : build_query-loop-j-init-goal {𝓁}
+build_query-loop-j-init known = grind (take_all, list_append_nil)
+
+pub build_query-loop-j-preserved : build_query-loop-j-preserved-goal {𝓁}
+build_query-loop-j-preserved known = grind (take_snoc, list_append_assoc)
+
+pub build_query-returns : build_query-returns-goal {𝓁}
+build_query-returns known = grind (take_all)

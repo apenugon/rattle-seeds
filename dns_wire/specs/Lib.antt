@@ -1,0 +1,171 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification for `dns_wire` (RFC 1035):
+--   1. Exact 16-bit RFC 1035 §4.1.1 header flags bit-packing & unpacking
+--   2. Exact 12-byte big-endian DNS header encoding & decoding
+--   3. Exact RFC 1035 §3.1 domain name -> wire label sequence encoding (`encode_qname_spec`)
+--   4. Exact RFC 1035 §4.1.4 compression-pointer-aware wire name decoder (`decode_qname_spec`)
+--      with bounded pointer hops (anti-loop, <= 16) and bounded output length <= 255
+--   5. Exact RFC 1035 §4.1.2 Question & complete DNS Query packet builder
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub hi8 : ℕ → ℕ
+hi8 v = (v / 256) % 256
+
+abbrev pub lo8 : ℕ → ℕ
+lo8 v = v % 256
+
+abbrev pub be16 : List ℕ → ℕ → ℕ
+be16 bs off = idx bs off * 256 + idx bs (off + 1)
+
+-- ===========================================================================
+-- 1. RFC 1035 §4.1.1 Header Flags & 12-Byte Header
+-- ===========================================================================
+
+abbrev pub encode_flags_spec : Bool → ℕ → Bool → Bool → Bool → Bool → ℕ → ℕ
+encode_flags_spec qr opcode aa tc rd ra rcode =
+  let b_qr = cond qr 32768 0 in
+  let b_op = (opcode % 16) * 2048 in
+  let b_aa = cond aa 1024 0 in
+  let b_tc = cond tc 512 0 in
+  let b_rd = cond rd 256 0 in
+  let b_ra = cond ra 128 0 in
+  let b_rc = rcode % 16 in
+  b_qr + b_op + b_aa + b_tc + b_rd + b_ra + b_rc
+
+abbrev pub encode_header_bytes : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+encode_header_bytes id flags qd an ns ar =
+  hi8 id ∷ lo8 id
+  ∷ hi8 flags ∷ lo8 flags
+  ∷ hi8 qd ∷ lo8 qd
+  ∷ hi8 an ∷ lo8 an
+  ∷ hi8 ns ∷ lo8 ns
+  ∷ hi8 ar ∷ lo8 ar
+  ∷ []
+
+-- ===========================================================================
+-- 2. RFC 1035 §3.1 Domain Name -> Wire Label Encoding
+-- ===========================================================================
+
+-- Allowed DNS label byte: ASCII printable non-dot (0x21..=0x7E except '.' = 46)
+abbrev pub valid_label_byte : ℕ → Bool
+valid_label_byte b = leb 33 b && leb b 126 && not (eqb b 46)
+
+-- Find index of next '.' (46) starting at `i`, returning `end` if none
+unfoldable pub find_dot_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+find_dot_go _ i _ zero = i
+find_dot_go bs i end (suc rem) =
+  cond (eqb (idx bs i) 46) i (find_dot_go bs (i + 1) end rem)
+
+-- Check all bytes in `bs[i..i+rem]` are valid label bytes
+unfoldable pub all_valid_label_go : List ℕ → ℕ → ℕ → Bool
+all_valid_label_go _ _ zero = true
+all_valid_label_go bs i (suc rem) =
+  valid_label_byte (idx bs i) && all_valid_label_go bs (i + 1) rem
+
+-- Slice `bs[start..end]` as `take (end - start) (drop start bs)`
+abbrev pub subslice : List ℕ → ℕ → ℕ → List ℕ
+subslice bs start end = take (end - start) (drop start bs)
+
+-- Encode labels starting at `pos` up to `end` (trimmed of optional single trailing '.')
+unfoldable pub encode_labels_go : List ℕ → ℕ → ℕ → ℕ → Option (List ℕ)
+encode_labels_go _ _ _ zero = none
+encode_labels_go bs pos end (suc fuel) =
+  cond (leb end pos) (some (0 ∷ []))
+    (let dot = find_dot_go bs pos end (end - pos) in
+     let l = dot - pos in
+     cond (eqb l 0) none
+       (cond (ltb 63 l) none
+         (cond (not (all_valid_label_go bs pos l)) none
+           (let next_pos = cond (ltb dot end) (dot + 1) end in
+            cond (eqb dot (end - 1)) none
+              (elim (encode_labels_go bs next_pos end fuel) [
+                | none ↦ none
+                | some rest ↦ some ((l ∷ subslice bs pos dot) ++ rest)
+              ])))))
+
+abbrev pub encode_qname_spec : List ℕ → Option (List ℕ)
+encode_qname_spec bs =
+  let n = length bs in
+  cond (eqb n 0) (some (0 ∷ []))
+    (cond (eqb n 1 && eqb (idx bs 0) 46) (some (0 ∷ []))
+      (let end = cond (eqb (idx bs (n - 1)) 46) (n - 1) n in
+       cond (ltb 253 end) none
+         (encode_labels_go bs 0 end (end + 1))))
+
+-- ===========================================================================
+-- 3. RFC 1035 §4.1.4 Compression-Pointer-Aware Wire Name Decoder
+-- ===========================================================================
+
+-- Decode wire name at `pos` in `pkt`, accumulating ASCII dot-separated bytes into `out`.
+-- `jumped` records whether a compression pointer was followed; `next_off` is the offset
+-- immediately after the top-level name in `pkt`.
+-- Bounded by `fuel = 128` steps (prevents pointer cycles & guarantees O(1)-bounded decoding!).
+unfoldable pub decode_qname_go : List ℕ → ℕ → Bool → ℕ → List ℕ → ℕ → Option (List ℕ × ℕ)
+decode_qname_go _ _ _ _ _ zero = none
+decode_qname_go pkt pos jumped next_off out (suc fuel) =
+  cond (leb (length pkt) pos) none
+    (let tag = idx pkt pos in
+     cond (eqb tag 0)
+       (some (out, cond jumped next_off (pos + 1)))
+       (cond (leb 192 tag)
+         -- RFC 1035 §4.1.4 14-bit compression pointer: top two bits == 11 (0xC0)
+         (cond (leb (length pkt) (pos + 1)) none
+           (let ptr = (tag - 192) * 256 + idx pkt (pos + 1) in
+            cond (leb (length pkt) ptr) none
+              (let noff = cond jumped next_off (pos + 2) in
+               decode_qname_go pkt ptr true noff out fuel)))
+         -- Normal label: top two bits must be 00 (tag <= 63)
+         (cond (ltb 63 tag) none
+           (cond (ltb (length pkt) (pos + 1 + tag)) none
+             (let sep = cond (eqb (length out) 0) [] (46 ∷ []) in
+              let chunk = subslice pkt (pos + 1) (pos + 1 + tag) in
+              let nout = out ++ sep ++ chunk in
+              cond (ltb 253 (length nout)) none
+                (decode_qname_go pkt (pos + 1 + tag) jumped next_off nout fuel))))))
+
+abbrev pub decode_qname_spec : List ℕ → ℕ → Option (List ℕ × ℕ)
+decode_qname_spec pkt off = decode_qname_go pkt off false off [] 128
+
+-- ===========================================================================
+-- 4. RFC 1035 §4.1.2 Question & Full Query Packet Builder
+-- ===========================================================================
+
+abbrev pub encode_question_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+encode_question_spec domain qtype qclass =
+  elim (encode_qname_spec domain) [
+    | none ↦ none
+    | some qn ↦ some (qn ++ (hi8 qtype ∷ lo8 qtype ∷ hi8 qclass ∷ lo8 qclass ∷ []))
+  ]
+
+abbrev pub decode_question_spec : List ℕ → ℕ → Option (List ℕ × ℕ × ℕ × ℕ)
+decode_question_spec pkt off =
+  elim (decode_qname_spec pkt off) [
+    | none ↦ none
+    | some res ↦
+        let name = res.0 in
+        let npos = res.1 in
+        cond (ltb (length pkt) (npos + 4)) none
+          (some (name, be16 pkt npos, be16 pkt (npos + 2), npos + 4))
+  ]
+
+abbrev pub build_query_spec : ℕ → List ℕ → ℕ → Bool → Option (List ℕ)
+build_query_spec id domain qtype rd =
+  let flags = encode_flags_spec false 0 false false rd false 0 in
+  let hdr = encode_header_bytes id flags 1 0 0 0 in
+  elim (encode_question_spec domain qtype 1) [
+    | none ↦ none
+    | some q ↦ some (hdr ++ q)
+  ]

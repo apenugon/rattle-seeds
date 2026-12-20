@@ -1,0 +1,80 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dns_wire.crate.given use
+    find_dot-given,
+    check_valid_label-given,
+    encode_qname-given,
+    decode_qname-given,
+    build_query-given
+from Rattle.dns_wire.specs use
+    find_dot_go, all_valid_label_go, encode_labels_go, decode_qname_go
+from native.List use drop, length, take
+from std.Bool use false
+from std.List use List, [], ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend pfx o = elim o [ | none ↦ none | some tail ↦ some (pfx ++ tail) ]
+
+abbrev pub find_dot : find_dot-given {𝓁, _}
+find_dot = record {
+  loop-i = λ now.
+    (now.args.start ≤ now.i)
+    × (now.i ≤ now.args.end)
+    × (find_dot_go now.args.bs.now now.i now.args.end (now.args.end - now.i)
+        ≡ find_dot_go now.args.bs.now now.args.start now.args.end (now.args.end - now.args.start));
+  loop-i-measure = λ now. now.args.end - now.i;
+}
+
+abbrev pub check_valid_label : check_valid_label-given {𝓁, _}
+check_valid_label = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.len)
+    × (all_valid_label_go now.args.bs.now (now.args.start + now.i) (now.args.len - now.i)
+        ≡ all_valid_label_go now.args.bs.now now.args.start now.args.len);
+  loop-i-measure = λ now. now.args.len - now.i;
+}
+
+abbrev pub encode_qname : encode_qname-given {𝓁, _}
+encode_qname = record {
+  loop-fuel = λ now.
+    (now.pos ≤ now.end)
+    × (opt_prepend now.out (encode_labels_go now.args.domain.now now.pos now.end now.fuel)
+        ≡ encode_labels_go now.args.domain.now 0 now.end (now.end + 1));
+  loop-fuel-measure = λ now. now.fuel;
+  loop-k = λ now.
+    (now.k ≤ now.l)
+    × (now.out ≡ now.out-initial ++ take now.k (drop now.pos now.args.domain.now));
+  loop-k-measure = λ now. now.l - now.k;
+}
+
+abbrev pub decode_qname : decode_qname-given {𝓁, _}
+decode_qname = record {
+  loop-fuel = λ now.
+    (length now.out ≤ 253)
+    × (decode_qname_go now.args.packet.now now.pos now.jumped now.next_off now.out now.fuel
+        ≡ decode_qname_go now.args.packet.now now.args.offset false now.args.offset [] 128);
+  loop-fuel-measure = λ now. now.fuel;
+  loop-k = λ now.
+    (now.k ≤ now.tag)
+    × (now.out ≡ now.out-initial ++ take now.k (drop (now.pos + 1) now.args.packet.now));
+  loop-k-measure = λ now. now.tag - now.k;
+}
+
+abbrev pub build_query : build_query-given {𝓁, _}
+build_query = record {
+  loop-i = λ now.
+    (now.i ≤ 12)
+    × (now.out ≡ take now.i now.hdr);
+  loop-i-measure = λ now. 12 - now.i;
+  loop-j = λ now.
+    (now.j ≤ length now.q)
+    × (now.out ≡ now.hdr ++ take now.j now.q);
+  loop-j-measure = λ now. length now.q - now.j;
+}
