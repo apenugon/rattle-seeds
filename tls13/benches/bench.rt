@@ -1,0 +1,197 @@
+#![targets("x86_64-linux")]
+
+use tls13::{compute_record_nonce, dns_name_matches, unpad_inner_plaintext, build_client_hello, parse_server_hello};
+use std::time::Instant;
+
+const ITERS_NONCE: u64 = 500000;
+const ITERS_DNS: u64 = 200000;
+const ITERS_UNPAD: u64 = 100000;
+const ITERS_HELLO: u64 = 20000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_compute_record_nonce() {
+    let mut iv: [u8; 12] = [0; 12];
+    for i in 0usize..12 {
+        iv[i] = (i as u8).wrapping_mul(31).wrapping_add(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NONCE {
+        iv[0] = (i & 0xff) as u8;
+        let n = compute_record_nonce(&iv, i as u64);
+        acc = acc
+            .wrapping_add(n[0] as u64)
+            .wrapping_add(n[4] as u64)
+            .wrapping_add(n[11] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("compute_record_nonce", ns, ITERS_NONCE);
+}
+
+#[unconfined]
+fn bench_dns_name_matches() {
+    let pat = b"*.rattle-seeds.example.dev";
+    let mut host = [0u8; 32];
+    let base = b"api.rattle-seeds.example.dev";
+    for i in 0..base.len() {
+        host[i] = base[i];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DNS {
+        // Vary the left-most label so the wildcard match path does real work each iter
+        host[0] = b'a' + ((i & 0x1f) as u8);
+        host[1] = ((i >> 5) & 0x07) as u8;
+        if dns_name_matches(pat, host.as_slice()) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+        // Occasionally mismatch on purpose
+        if i % 97 == 0 {
+            host[5] ^= 0x20;
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("dns_name_matches", ns, ITERS_DNS);
+}
+
+#[unconfined]
+fn bench_unpad_inner_plaintext() {
+    let mut plain = [0u8; 256];
+    for i in 0usize..250 {
+        plain[i] = ((i as u8).wrapping_mul(17) ^ 0x5a).wrapping_add(1);
+    }
+    plain[250] = 0x17;
+    plain[251] = 0;
+    plain[252] = 0;
+    plain[253] = 0;
+    plain[254] = 0;
+    plain[255] = 0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_UNPAD {
+        // Shift the padding boundary so the scan length varies per iteration
+        plain[250] = 0x17 ^ ((i & 0x0f) as u8);
+        plain[249usize - (i & 0x07) as usize] = 0x17;
+        match unpad_inner_plaintext(plain.as_slice()) {
+            Ok((t, c)) => acc = acc.wrapping_add(t as u64).wrapping_add(c.len() as u64),
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("unpad_inner_plaintext", ns, ITERS_UNPAD);
+}
+
+#[unconfined]
+fn bench_build_client_hello() {
+    let mut rand: [u8; 32] = [0; 32];
+    let mut sid: [u8; 32] = [0; 32];
+    let mut pk: [u8; 32] = [0; 32];
+    for i in 0usize..32 {
+        rand[i] = (i as u8).wrapping_mul(13).wrapping_add(1);
+        sid[i] = (i as u8).wrapping_mul(29).wrapping_add(2);
+        pk[i] = (i as u8).wrapping_mul(37).wrapping_add(3);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_HELLO {
+        rand[0] = (i & 0xff) as u8;
+        pk[31] = ((i >> 8) & 0xff) as u8;
+        let ch = build_client_hello("www.rattle-seeds.example.dev", &rand, &sid, &pk);
+        acc = acc.wrapping_add(ch.len() as u64).wrapping_add(ch[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("build_client_hello", ns, ITERS_HELLO);
+}
+
+#[unconfined]
+fn bench_parse_server_hello() {
+    // Build a well-formed ServerHello body: legacy_version(2) + random(32)
+    // + sid_len(1)=0 + cipher(2)=0x1303 + compression(1)
+    // + ext_len(2) + supported_versions ext + key_share ext
+    let mut body: Vec<u8> = Vec::new();
+    body.push(0x03);
+    body.push(0x03);
+    for i in 0..32 {
+        body.push((i as u8).wrapping_mul(11));
+    }
+    body.push(0x00); // legacy_session_id length = 0
+    body.push(0x13);
+    body.push(0x03); // cipher suite TLS_CHACHA20_POLY1305_SHA256
+    body.push(0x00); // compression null
+    // placeholder ext_len, patched below
+    let ext_len_pos = body.len();
+    body.push(0x00);
+    body.push(0x00);
+    // supported_versions (0x002b), len 2, value 0x0304
+    body.push(0x00);
+    body.push(0x2b);
+    body.push(0x00);
+    body.push(0x02);
+    body.push(0x03);
+    body.push(0x04);
+    // key_share (0x0033), len 36: group(2)=0x001d, klen(2)=32, then 32 bytes
+    body.push(0x00);
+    body.push(0x33);
+    body.push(0x00);
+    body.push(0x24);
+    body.push(0x00);
+    body.push(0x1d);
+    body.push(0x00);
+    body.push(0x20);
+    for i in 0..32 {
+        body.push((i as u8).wrapping_mul(19).wrapping_add(5));
+    }
+    let ext_len = body.len() - ext_len_pos - 2;
+    body[ext_len_pos] = ((ext_len >> 8) & 0xff) as u8;
+    body[ext_len_pos + 1] = (ext_len & 0xff) as u8;
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_HELLO {
+        body[ext_len_pos + 1] = ((ext_len as u8) ^ (i & 0xff) as u8);
+        match parse_server_hello(body.as_slice()) {
+            Ok(pk) => acc = acc.wrapping_add(pk[0] as u64).wrapping_add(pk[31] as u64),
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_server_hello", ns, ITERS_HELLO);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_compute_record_nonce();
+    bench_dns_name_matches();
+    bench_unpad_inner_plaintext();
+    bench_build_client_hello();
+    bench_parse_server_hello();
+}
