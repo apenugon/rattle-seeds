@@ -1,0 +1,83 @@
+#![targets("x86_64-linux")]
+
+use totp::{hotp_sha256, totp_sha256, verify_totp_window};
+use std::time::Instant;
+
+const ITERS_TOTP: u64 = 20000;
+const ITERS_HOTP: u64 = 20000;
+const ITERS_VERIFY_WINDOW: u64 = 2000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_totp_sha256() {
+    let seed = b"12345678901234567890123456789012";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_TOTP {
+        let t: u64 = 1_234_567_890 + i;
+        match totp_sha256(seed, t, 30, 8) {
+            Some(code) => acc = acc.wrapping_add(code as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("totp_sha256", ns, ITERS_TOTP);
+}
+
+#[unconfined]
+fn bench_hotp_sha256() {
+    let key = b"12345678901234567890123456789012";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_HOTP {
+        match hotp_sha256(key, i, 8) {
+            Some(code) => acc = acc.wrapping_add(code as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("hotp_sha256", ns, ITERS_HOTP);
+}
+
+#[unconfined]
+fn bench_verify_totp_window() {
+    let seed = b"12345678901234567890123456789012";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_VERIFY_WINDOW {
+        let t: u64 = 1_234_567_890 + i;
+        // Window of 1 checks 3 HMAC-SHA256 rounds per call.
+        if verify_totp_window(seed, t, 30, 8, 1, 91819424) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("verify_totp_window", ns, ITERS_VERIFY_WINDOW);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_totp_sha256();
+    bench_hotp_sha256();
+    bench_verify_totp_window();
+}

@@ -1,0 +1,97 @@
+#![targets("x86_64-linux")]
+
+use itoa::{format_u64, format_i64, write_u64, write_i64};
+use std::time::Instant;
+
+const ITERS_U64: u64 = 200000;
+const ITERS_I64: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_format_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U64 {
+        let n = (i as u64).wrapping_mul(7919).wrapping_add(1);
+        let bytes = format_u64(n);
+        acc = acc.wrapping_add(bytes.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("itoa_u64", ns, ITERS_U64);
+}
+
+#[unconfined]
+fn bench_format_i64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_I64 {
+        let n = ((i as i64) % 2 == 0) as i64 * (i as i64) - (i as i64);
+        let bytes = format_i64(n);
+        acc = acc.wrapping_add(bytes.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("itoa_i64", ns, ITERS_I64);
+}
+
+#[unconfined]
+fn bench_write_u64() {
+    let mut buf: [u8; 20] = [0u8; 20];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U64 {
+        let n = (i as u64).wrapping_mul(7919).wrapping_add(1);
+        match write_u64(n, buf.as_mut_slice()) {
+            Some(len) => acc = acc.wrapping_add(len as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("itoa_write_u64", ns, ITERS_U64);
+}
+
+#[unconfined]
+fn bench_write_i64() {
+    let mut buf: [u8; 20] = [0u8; 20];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_I64 {
+        let n = ((i as i64) % 2 == 0) as i64 * (i as i64) - (i as i64);
+        match write_i64(n, buf.as_mut_slice()) {
+            Some(len) => acc = acc.wrapping_add(len as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("itoa_write_i64", ns, ITERS_I64);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_format_u64();
+    bench_format_i64();
+    bench_write_u64();
+    bench_write_i64();
+}

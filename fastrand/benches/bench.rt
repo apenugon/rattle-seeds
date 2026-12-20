@@ -1,0 +1,132 @@
+#![targets("x86_64-linux")]
+
+use fastrand::Rng;
+use std::time::Instant;
+
+const ITERS_NEXT_U64: u64 = 500000;
+const ITERS_BOUNDED: u64 = 500000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_next_u64() {
+    let mut rng = Rng::with_seed(0x1234_5678_9abc_def0);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_NEXT_U64 {
+        acc = acc.wrapping_add(rng.next_u64());
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_next_u64", ns, ITERS_NEXT_U64);
+}
+
+#[unconfined]
+fn bench_next_u32() {
+    let mut rng = Rng::with_seed(0x9abc_def0_1234_5678);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_NEXT_U64 {
+        acc = acc.wrapping_add(rng.next_u32() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_next_u32", ns, ITERS_NEXT_U64);
+}
+
+#[unconfined]
+fn bench_next_bool() {
+    let mut rng = Rng::with_seed(0xdead_beef_0000_1111);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_NEXT_U64 {
+        if rng.next_bool() {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_next_bool", ns, ITERS_NEXT_U64);
+}
+
+#[unconfined]
+fn bench_next_u64_bounded() {
+    let mut rng = Rng::with_seed(0x1111_2222_3333_4444);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BOUNDED {
+        let bound = ((i % 1000) + 1) as u64;
+        acc = acc.wrapping_add(rng.next_u64_bounded(bound));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_next_u64_bounded", ns, ITERS_BOUNDED);
+}
+
+#[unconfined]
+fn bench_fill_bytes() {
+    let mut rng = Rng::with_seed(0xabcd_ef01_2345_6789);
+    let mut buf: [u8; 64] = [0u8; 64];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_NEXT_U64 {
+        rng.fill_bytes(buf.as_mut_slice());
+        acc = acc.wrapping_add(buf[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_fill_bytes", ns, ITERS_NEXT_U64);
+}
+
+#[unconfined]
+fn bench_shuffle_u64() {
+    let mut rng = Rng::with_seed(0x5555_6666_7777_8888);
+    let mut arr: [u64; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_BOUNDED {
+        // Reset array for reproducibility
+        for (j, val) in arr.iter_mut().enumerate() {
+            *val = j as u64;
+        }
+        rng.shuffle_u64(arr.as_mut_slice());
+        for i in 0..10usize {
+            acc = acc.wrapping_add(arr[i]);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("fastrand_shuffle_u64", ns, ITERS_BOUNDED);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_next_u64();
+    bench_next_u32();
+    bench_next_bool();
+    bench_next_u64_bounded();
+    bench_fill_bytes();
+    bench_shuffle_u64();
+}

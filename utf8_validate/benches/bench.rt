@@ -1,0 +1,144 @@
+#![targets("x86_64-linux")]
+
+use utf8_validate::{count_codepoints, encode_codepoint, is_valid_utf8};
+use std::time::Instant;
+
+// Iteration counts chosen so each measured region lasts on the order of a few
+// hundred microseconds: the reported ns/op is then dominated by the workload
+// rather than by loop or timer overhead.
+const ITERS_ASCII: u64 = 2000;
+const ITERS_MULTI: u64 = 2000;
+const ITERS_COUNT: u64 = 2000;
+const ITERS_ENCODE: u64 = 20000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn build_ascii(len: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(b'a' + ((i % 26) as u8));
+        i = i + 1;
+    }
+    v
+}
+
+// Multilingual RFC 3629 buffer cycling through 2-, 3-, and 4-byte sequences:
+// "Héllo wörld — 你好 🦀 café" with a trailing lead byte completed each round.
+#[unconfined]
+fn build_multilingual(len: u64) -> Vec<u8> {
+    let pattern: [u8; 34] = [
+        0x48, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F, 0x20, 0x77,
+        0xC3, 0xB6, 0x72, 0x6C, 0x64, 0x20, 0xE2, 0x80,
+        0x94, 0x20, 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD,
+        0x20, 0xF0, 0x9F, 0xA6, 0x80, 0x20, 0x63, 0x61,
+        0x66, 0xC3,
+    ];
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(pattern[(i % 34) as usize]);
+        i = i + 1;
+    }
+    // Terminate the trailing "café" 2-byte lead so the buffer is strictly valid.
+    v.push(0xA9);
+    v
+}
+
+#[unconfined]
+fn bench_is_valid_utf8_ascii() {
+    let input = build_ascii(1024);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ASCII {
+        if is_valid_utf8(slice) {
+            acc = acc.wrapping_add(1).wrapping_add(i);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_valid_utf8_ascii", ns, ITERS_ASCII);
+}
+
+#[unconfined]
+fn bench_is_valid_utf8_multilingual() {
+    let input = build_multilingual(1024);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MULTI {
+        if is_valid_utf8(slice) {
+            acc = acc.wrapping_add(1).wrapping_add(i);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_valid_utf8_multilingual", ns, ITERS_MULTI);
+}
+
+#[unconfined]
+fn bench_count_codepoints() {
+    let input = build_multilingual(1024);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_COUNT {
+        match count_codepoints(slice) {
+            Some(n) => acc = acc.wrapping_add(n as u64).wrapping_add(i),
+            None => acc = acc.wrapping_add(1).wrapping_add(i),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("count_codepoints", ns, ITERS_COUNT);
+}
+
+#[unconfined]
+fn bench_encode_codepoint() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE {
+        // Cycle through all four UTF-8 width classes (1..=4 bytes).
+        let cp: u32 = match i % 4 {
+            0 => 0x0041,
+            1 => 0x00E9,
+            2 => 0x20AC,
+            _ => 0x1F980,
+        };
+        match encode_codepoint(cp) {
+            Some(out) => acc = acc.wrapping_add(out.len() as u64).wrapping_add(i),
+            None => acc = acc.wrapping_add(1).wrapping_add(i),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_codepoint", ns, ITERS_ENCODE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_is_valid_utf8_ascii();
+    bench_is_valid_utf8_multilingual();
+    bench_count_codepoints();
+    bench_encode_codepoint();
+}

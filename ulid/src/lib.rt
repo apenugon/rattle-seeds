@@ -1,0 +1,305 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `ulid` — **100% mathematically spec-verified** ULID (Crockford Base32
+//! 26-character lexicographically sortable 128-bit ID) encoder, strict decoder,
+//! timestamp extractor, and 80-bit monotonic incrementer for Rattle.
+//!
+//! Zero heap allocations, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.ulid.specs use
+        crockford_char_raw, crockford_encode_spec, crockford_decode_spec,
+        build_ulid_spec, timestamp_ms_spec, encode_ulid_spec,
+        decode_5bytes_spec, decode_ulid_spec, inc_monotonic_spec
+};
+
+#[total]
+#[inline(always)]
+fn crockford_char(v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ crockford_char_raw v }
+{
+    if v < 10 {
+        b'0' + v
+    } else if v < 18 {
+        b'A' + (v - 10)
+    } else if v < 20 {
+        b'J' + (v - 18)
+    } else if v < 22 {
+        b'M' + (v - 20)
+    } else if v < 27 {
+        b'P' + (v - 22)
+    } else {
+        b'V' + (v - 27)
+    }
+}
+
+/// Encode a 5-bit value (`0..32`) into its canonical uppercase Crockford Base32
+/// ASCII byte (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), or `None` if `v >= 32`.
+#[total]
+pub fn crockford_encode(v: u8) -> Option<u8>
+    ensures { result ≡ crockford_encode_spec v }
+{
+    if v < 32 {
+        Some(crockford_char(v))
+    } else {
+        None
+    }
+}
+
+/// Decode a Crockford Base32 ASCII byte (case-insensitive, with official
+/// canonicalization `O/o -> 0` and `I/i/L/l -> 1`). Returns `None` for invalid bytes.
+#[total]
+pub fn crockford_decode(b: u8) -> Option<u8>
+    ensures { result ≡ crockford_decode_spec b }
+    ensures { (v : ℕ) → result ≡ Some v → v < 32 }
+{
+    if b == b'0' || b == b'O' || b == b'o' {
+        Some(0)
+    } else if b == b'1' || b == b'I' || b == b'i' || b == b'L' || b == b'l' {
+        Some(1)
+    } else if b >= b'2' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'A' && b <= b'H' {
+        Some(b - b'A' + 10)
+    } else if b >= b'a' && b <= b'h' {
+        Some(b - b'a' + 10)
+    } else if b == b'J' || b == b'j' {
+        Some(18)
+    } else if b == b'K' || b == b'k' {
+        Some(19)
+    } else if b == b'M' || b == b'm' {
+        Some(20)
+    } else if b == b'N' || b == b'n' {
+        Some(21)
+    } else if b >= b'P' && b <= b'T' {
+        Some(b - b'P' + 22)
+    } else if b >= b'p' && b <= b't' {
+        Some(b - b'p' + 22)
+    } else if b >= b'V' && b <= b'Z' {
+        Some(b - b'V' + 27)
+    } else if b >= b'v' && b <= b'z' {
+        Some(b - b'v' + 27)
+    } else {
+        None
+    }
+}
+
+/// Construct a 16-byte ULID from a 48-bit big-endian Unix millisecond timestamp
+/// and 80 bits of randomness (`rand_hi: u16`, `rand_lo: u64`).
+#[total]
+pub fn build_ulid(timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> [u8; 16]
+    ensures { result ≡ build_ulid_spec timestamp_ms rand_hi rand_lo }
+{
+    [
+        ((timestamp_ms >> 40) % 256) as u8,
+        ((timestamp_ms >> 32) % 256) as u8,
+        ((timestamp_ms >> 24) % 256) as u8,
+        ((timestamp_ms >> 16) % 256) as u8,
+        ((timestamp_ms >> 8) % 256) as u8,
+        (timestamp_ms % 256) as u8,
+        ((rand_hi >> 8) % 256) as u8,
+        (rand_hi % 256) as u8,
+        ((rand_lo >> 56) % 256) as u8,
+        ((rand_lo >> 48) % 256) as u8,
+        ((rand_lo >> 40) % 256) as u8,
+        ((rand_lo >> 32) % 256) as u8,
+        ((rand_lo >> 24) % 256) as u8,
+        ((rand_lo >> 16) % 256) as u8,
+        ((rand_lo >> 8) % 256) as u8,
+        (rand_lo % 256) as u8,
+    ]
+}
+
+/// Extract the 48-bit big-endian Unix millisecond timestamp from a ULID.
+#[total]
+pub fn timestamp_ms(u: &[u8; 16]) -> u64
+    ensures { result ≡ timestamp_ms_spec u.now }
+{
+    ((u[0] as u64) * 1099511627776)
+        + ((u[1] as u64) * 4294967296)
+        + ((u[2] as u64) * 16777216)
+        + ((u[3] as u64) * 65536)
+        + ((u[4] as u64) * 256)
+        + (u[5] as u64)
+}
+
+/// Encode a 16-byte ULID into its canonical 26-character uppercase Crockford Base32 representation.
+#[total]
+pub fn encode_ulid(u: &[u8; 16]) -> [u8; 26]
+    ensures { result ≡ encode_ulid_spec u.now }
+{
+    let b0 = u[0]; let b1 = u[1]; let b2 = u[2]; let b3 = u[3];
+    let b4 = u[4]; let b5 = u[5]; let b6 = u[6]; let b7 = u[7];
+    let b8 = u[8]; let b9 = u[9]; let b10 = u[10]; let b11 = u[11];
+    let b12 = u[12]; let b13 = u[13]; let b14 = u[14]; let b15 = u[15];
+    [
+        crockford_char(b0 / 32),
+        crockford_char(b0 % 32),
+        crockford_char(b1 / 8),
+        crockford_char((b1 % 8) * 4 + b2 / 64),
+        crockford_char((b2 / 2) % 32),
+        crockford_char((b2 % 2) * 16 + b3 / 16),
+        crockford_char((b3 % 16) * 2 + b4 / 128),
+        crockford_char((b4 / 4) % 32),
+        crockford_char((b4 % 4) * 8 + b5 / 32),
+        crockford_char(b5 % 32),
+        crockford_char(b6 / 8),
+        crockford_char((b6 % 8) * 4 + b7 / 64),
+        crockford_char((b7 / 2) % 32),
+        crockford_char((b7 % 2) * 16 + b8 / 16),
+        crockford_char((b8 % 16) * 2 + b9 / 128),
+        crockford_char((b9 / 4) % 32),
+        crockford_char((b9 % 4) * 8 + b10 / 32),
+        crockford_char(b10 % 32),
+        crockford_char(b11 / 8),
+        crockford_char((b11 % 8) * 4 + b12 / 64),
+        crockford_char((b12 / 2) % 32),
+        crockford_char((b12 % 2) * 16 + b13 / 16),
+        crockford_char((b13 % 16) * 2 + b14 / 128),
+        crockford_char((b14 / 4) % 32),
+        crockford_char((b14 % 4) * 8 + b15 / 32),
+        crockford_char(b15 % 32),
+    ]
+}
+
+#[total]
+#[inline]
+fn decode_5bytes(s: &[u8], off: usize) -> Option<[u8; 5]>
+    requires { off + 8 ≤ length s.now }
+    ensures { result ≡ decode_5bytes_spec s.now off }
+{
+    let c0 = crockford_decode(s[off])?;
+    let c1 = crockford_decode(s[off + 1])?;
+    let c2 = crockford_decode(s[off + 2])?;
+    let c3 = crockford_decode(s[off + 3])?;
+    let c4 = crockford_decode(s[off + 4])?;
+    let c5 = crockford_decode(s[off + 5])?;
+    let c6 = crockford_decode(s[off + 6])?;
+    let c7 = crockford_decode(s[off + 7])?;
+    Some([
+        c0 * 8 + c1 / 4,
+        (c1 % 4) * 64 + c2 * 2 + c3 / 16,
+        (c3 % 16) * 16 + c4 / 2,
+        (c4 % 2) * 128 + c5 * 4 + c6 / 8,
+        (c6 % 8) * 32 + c7,
+    ])
+}
+
+/// Strictly decode a 26-character Crockford Base32 ULID, rejecting wrong
+/// length, invalid characters, and 128-bit overflow (`first_val > 7`, i.e.,
+/// strings above `7ZZZZZZZZZZZZZZZZZZZZZZZZZ`).
+#[total]
+pub fn decode_ulid(s: &[u8]) -> Option<[u8; 16]>
+    ensures { result ≡ decode_ulid_spec s.now }
+{
+    if s.len() != 26 {
+        return None;
+    }
+    let c0 = crockford_decode(s[0])?;
+    if c0 >= 8 {
+        return None;
+    }
+    let c1 = crockford_decode(s[1])?;
+    let g1 = decode_5bytes(s, 2)?;
+    let g2 = decode_5bytes(s, 10)?;
+    let g3 = decode_5bytes(s, 18)?;
+    Some([
+        c0 * 32 + c1,
+        g1[0], g1[1], g1[2], g1[3], g1[4],
+        g2[0], g2[1], g2[2], g2[3], g2[4],
+        g3[0], g3[1], g3[2], g3[3], g3[4],
+    ])
+}
+
+/// Monotonically increment the 80-bit random portion (`u[6..16]`) while
+/// preserving the 48-bit timestamp (`u[0..6]`). Returns `None` on 80-bit
+/// overflow (when all 10 random bytes are `0xFF`).
+#[total]
+pub fn increment_monotonic(u: &[u8; 16]) -> Option<[u8; 16]>
+    ensures { result ≡ inc_monotonic_spec u.now }
+{
+    let s15: u16 = (u[15] as u16) + 1;   let c15: u16 = s15 / 256;
+    let s14: u16 = (u[14] as u16) + c15; let c14: u16 = s14 / 256;
+    let s13: u16 = (u[13] as u16) + c14; let c13: u16 = s13 / 256;
+    let s12: u16 = (u[12] as u16) + c13; let c12: u16 = s12 / 256;
+    let s11: u16 = (u[11] as u16) + c12; let c11: u16 = s11 / 256;
+    let s10: u16 = (u[10] as u16) + c11; let c10: u16 = s10 / 256;
+    let s9:  u16 = (u[9]  as u16) + c10; let c9:  u16 = s9  / 256;
+    let s8:  u16 = (u[8]  as u16) + c9;  let c8:  u16 = s8  / 256;
+    let s7:  u16 = (u[7]  as u16) + c8;  let c7:  u16 = s7  / 256;
+    let s6:  u16 = (u[6]  as u16) + c7;  let c6:  u16 = s6  / 256;
+    if c6 == 0 {
+        Some([
+            u[0], u[1], u[2], u[3], u[4], u[5],
+            (s6 % 256) as u8, (s7 % 256) as u8, (s8 % 256) as u8, (s9 % 256) as u8, (s10 % 256) as u8,
+            (s11 % 256) as u8, (s12 % 256) as u8, (s13 % 256) as u8, (s14 % 256) as u8, (s15 % 256) as u8,
+        ])
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (official ULID spec vectors, Crockford aliases, monotonic carry/overflow)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_crockford_bijection_and_aliases() {
+    for v in 0u8..32u8 {
+        let ch = crockford_encode(v).unwrap();
+        assert_eq!(crockford_decode(ch), Some(v));
+    }
+    assert_eq!(crockford_encode(32), None);
+    assert_eq!(crockford_decode(b'O'), Some(0));
+    assert_eq!(crockford_decode(b'o'), Some(0));
+    assert_eq!(crockford_decode(b'I'), Some(1));
+    assert_eq!(crockford_decode(b'i'), Some(1));
+    assert_eq!(crockford_decode(b'L'), Some(1));
+    assert_eq!(crockford_decode(b'l'), Some(1));
+    assert_eq!(crockford_decode(b'U'), None);
+    assert_eq!(crockford_decode(b'u'), None);
+}
+
+#[test]
+fn test_ulid_spec_vectors_and_overflow() {
+    let min_u = [0u8; 16];
+    assert_eq!(&encode_ulid(&min_u), b"00000000000000000000000000");
+    assert_eq!(decode_ulid(b"00000000000000000000000000"), Some(min_u));
+
+    let max_u = [255u8; 16];
+    assert_eq!(&encode_ulid(&max_u), b"7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+    assert_eq!(decode_ulid(b"7ZZZZZZZZZZZZZZZZZZZZZZZZZ"), Some(max_u));
+    // Lowercase + Crockford alias decoding
+    assert_eq!(decode_ulid(b"7zzzzzzzzzzzzzzzzzzzzzzzzz"), Some(max_u));
+    assert_eq!(decode_ulid(b"0000000000oooooooooooooooo"), Some(min_u));
+
+    // Overflow (> 128-bit max) and bad lengths/chars rejected
+    assert_eq!(decode_ulid(b"80000000000000000000000000"), None);
+    assert_eq!(decode_ulid(b"01AN4Z07BY79KA1307SR9X4MV"), None);
+    assert_eq!(decode_ulid(b"01AN4Z07BY79KA1307SR9X4MVU"), None);
+
+    // Official ULID example timestamp & round-trip
+    let u = decode_ulid(b"01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    assert_eq!(&encode_ulid(&u), b"01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    let built = build_ulid(timestamp_ms(&u), 0x1234, 0x0102_0304_0506_0708);
+    assert_eq!(timestamp_ms(&built), timestamp_ms(&u));
+    assert_eq!(decode_ulid(&encode_ulid(&built)), Some(built));
+}
+
+#[test]
+fn test_monotonic_increment_carry_and_overflow() {
+    let u = build_ulid(1_700_000_000_000, 0x0000, 0x0000_0000_0000_00FF);
+    let next = increment_monotonic(&u).unwrap();
+    assert_eq!(timestamp_ms(&next), 1_700_000_000_000);
+    assert_eq!(next[14], 1);
+    assert_eq!(next[15], 0);
+
+    // 80-bit overflow returns None without touching timestamp
+    let max_rand = build_ulid(1_700_000_000_000, 0xFFFF, u64::MAX);
+    assert_eq!(increment_monotonic(&max_rand), None);
+}

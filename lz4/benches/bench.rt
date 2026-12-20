@@ -1,0 +1,85 @@
+#![targets("x86_64-linux")]
+
+use lz4::{compress_block, decompress_block};
+use std::time::Instant;
+
+const ITERS_COMPRESS: u64 = 2000;
+const ITERS_DECOMPRESS: u64 = 5000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+// 1 KiB of structured, highly compressible log-like text.
+#[unconfined]
+fn build_payload(len: u64) -> Vec<u8> {
+    let pattern: [u8; 63] = [
+        0x32, 0x30, 0x32, 0x36, 0x2D, 0x31, 0x32, 0x2D,
+        0x31, 0x39, 0x54, 0x31, 0x30, 0x3A, 0x30, 0x30,
+        0x3A, 0x30, 0x30, 0x5A, 0x20, 0x49, 0x4E, 0x46,
+        0x4F, 0x20, 0x70, 0x61, 0x74, 0x68, 0x3D, 0x2F,
+        0x61, 0x70, 0x69, 0x2F, 0x76, 0x31, 0x2F, 0x73,
+        0x65, 0x65, 0x64, 0x73, 0x2F, 0x6C, 0x7A, 0x34,
+        0x20, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x3D,
+        0x32, 0x30, 0x30, 0x20, 0x6F, 0x6B, 0x0A,
+    ];
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(pattern[(i % 63) as usize]);
+        i = i + 1;
+    }
+    v
+}
+
+#[unconfined]
+fn bench_compress() {
+    let src = build_payload(1024);
+    let slice = src.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_COMPRESS {
+        let out = compress_block(slice);
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lz4_compress", ns, ITERS_COMPRESS);
+}
+
+#[unconfined]
+fn bench_decompress() {
+    let src = build_payload(1024);
+    let compressed = compress_block(src.as_slice());
+    let slice = compressed.as_slice();
+    let cap = 1024;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECOMPRESS {
+        match decompress_block(slice, 1024) {
+            Some(out) => acc = acc.wrapping_add(out.len() as u64).wrapping_add(i),
+            None => acc = acc.wrapping_add(cap as u64).wrapping_add(i),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lz4_decompress", ns, ITERS_DECOMPRESS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_compress();
+    bench_decompress();
+}

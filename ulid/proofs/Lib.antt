@@ -1,0 +1,64 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ulid.crate.needs {𝓁} use
+    encode_ulid-returns-goal,
+    decode_5bytes-returns-in_err-c0-goal,
+    decode_5bytes-returns-in_err-c1-goal,
+    decode_5bytes-returns-in_err-c2-goal,
+    decode_5bytes-returns-in_err-c3-goal,
+    decode_5bytes-returns-in_err-c4-goal,
+    decode_5bytes-returns-in_err-c5-goal,
+    decode_5bytes-returns-in_err-c6-goal,
+    decode_5bytes-returns-in_err-c7-goal,
+    decode_5bytes-returns-goal,
+    increment_monotonic-returns-goal
+from Rattle.ulid.specs use encode_ulid_spec, decode_5bytes_spec, inc_monotonic_spec
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub encode_ulid-returns : encode_ulid-returns-goal
+unfolding encode_ulid_spec
+encode_ulid-returns known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c0 : decode_5bytes-returns-in_err-c0-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c0 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c1 : decode_5bytes-returns-in_err-c1-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c1 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c2 : decode_5bytes-returns-in_err-c2-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c2 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c3 : decode_5bytes-returns-in_err-c3-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c3 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c4 : decode_5bytes-returns-in_err-c4-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c4 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c5 : decode_5bytes-returns-in_err-c5-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c5 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c6 : decode_5bytes-returns-in_err-c6-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c6 known = grind default_tactic
+
+pub decode_5bytes-returns-in_err-c7 : decode_5bytes-returns-in_err-c7-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns-in_err-c7 known = grind default_tactic
+
+pub decode_5bytes-returns : decode_5bytes-returns-goal
+unfolding decode_5bytes_spec
+decode_5bytes-returns known = grind default_tactic
+
+pub increment_monotonic-returns : increment_monotonic-returns-goal
+unfolding inc_monotonic_spec
+increment_monotonic-returns known = grind default_tactic

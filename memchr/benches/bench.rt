@@ -1,0 +1,169 @@
+#![targets("x86_64-linux")]
+
+use memchr::{memchr, memrchr, memchr2, memchr3, count_byte, memmem};
+use std::time::Instant;
+
+const ITERS_1KB: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_memchr_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    buf[512] = 0xff; // target byte
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        match memchr(0xff, buf.as_slice()) {
+            Some(idx) => acc = acc.wrapping_add(idx),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("memchr_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_memrchr_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    buf[700] = 0xff; // target byte
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        match memrchr(0xff, buf.as_slice()) {
+            Some(idx) => acc = acc.wrapping_add(idx),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("memrchr_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_memchr2_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    buf[300] = 0xfe; // target byte 1
+    buf[800] = 0xfd; // target byte 2
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        match memchr2(0xfe, 0xfd, buf.as_slice()) {
+            Some(idx) => acc = acc.wrapping_add(idx),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("memchr2_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_memchr3_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    buf[200] = 0xfe;
+    buf[500] = 0xfd;
+    buf[900] = 0xfc;
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        match memchr3(0xfe, 0xfd, 0xfc, buf.as_slice()) {
+            Some(idx) => acc = acc.wrapping_add(idx),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("memchr3_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_count_byte_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(count_byte(0x5f, buf.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("count_byte_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_memmem_1kb() {
+    let mut buf: [u8; 1024] = [0u8; 1024];
+    for i in 0usize..1024usize {
+        buf[i] = (i % 251) as u8;
+    }
+    // needle will appear at a known position
+    buf[10] = 0xff;
+    buf[11] = 0xee;
+    buf[12] = 0xdd;
+    let needle: [u8; 3] = [0xff, 0xee, 0xdd];
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        buf[0] = (i & 0xff) as u8;
+        match memmem(buf.as_slice(), needle.as_slice()) {
+            Some(idx) => acc = acc.wrapping_add(idx),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("memmem_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_memchr_1kb();
+    bench_memrchr_1kb();
+    bench_memchr2_1kb();
+    bench_memchr3_1kb();
+    bench_count_byte_1kb();
+    bench_memmem_1kb();
+}

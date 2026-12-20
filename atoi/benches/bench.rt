@@ -1,0 +1,127 @@
+#![targets("x86_64-linux")]
+
+use atoi::{parse_u64, parse_i64, parse_u32, parse_i32};
+use std::time::Instant;
+
+const ITERS_U64: u64 = 200000;
+const ITERS_I64: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_u64() {
+    // Realistic workload: parse 20-digit u64 values
+    let inputs: [&[u8]; 5] = [
+        b"18446744073709551615",  // u64::MAX
+        b"12345678901234567890",
+        b"99999999999999999999",
+        b"42",
+        b"00000000000000000001",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U64 {
+        let idx = (i % 5) as usize;
+        match parse_u64(inputs[idx]) {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("atoi_u64", ns, ITERS_U64);
+}
+
+#[unconfined]
+fn bench_parse_i64() {
+    // Realistic workload: parse signed i64 values (positive and negative)
+    let inputs: [&[u8]; 5] = [
+        b"9223372036854775807",   // i64::MAX
+        b"-9223372036854775808",  // i64::MIN
+        b"-123456789012345",
+        b"+42",
+        b"9223372036854775806",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_I64 {
+        let idx = (i % 5) as usize;
+        match parse_i64(inputs[idx]) {
+            Some(v) => acc = acc.wrapping_add(v as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("atoi_i64", ns, ITERS_I64);
+}
+
+#[unconfined]
+fn bench_parse_u32() {
+    let inputs: [&[u8]; 4] = [
+        b"4294967295",  // u32::MAX
+        b"2147483648",
+        b"12345",
+        b"1",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U64 {
+        let idx = (i % 4) as usize;
+        match parse_u32(inputs[idx]) {
+            Some(v) => acc = acc.wrapping_add(v as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("atoi_u32", ns, ITERS_U64);
+}
+
+#[unconfined]
+fn bench_parse_i32() {
+    let inputs: [&[u8]; 4] = [
+        b"2147483647",   // i32::MAX
+        b"-2147483648",  // i32::MIN
+        b"-12345",
+        b"+99",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_I64 {
+        let idx = (i % 4) as usize;
+        match parse_i32(inputs[idx]) {
+            Some(v) => acc = acc.wrapping_add(v as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("atoi_i32", ns, ITERS_I64);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_u64();
+    bench_parse_i64();
+    bench_parse_u32();
+    bench_parse_i32();
+}

@@ -1,0 +1,161 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical ULID & Crockford Base32 specification.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub byte_at_shift : ℕ → ℕ → ℕ
+byte_at_shift x s = (x / 2 ^ s) % 256
+
+-- Official 32-character Crockford Base32 alphabet: 0123456789ABCDEFGHJKMNPQRSTVWXYZ
+abbrev pub crockford_char_raw : ℕ → ℕ
+crockford_char_raw v =
+  cond (ltb v 10) (48 + v)
+    (cond (ltb v 18) (65 + (v - 10))
+      (cond (ltb v 20) (74 + (v - 18))
+        (cond (ltb v 22) (77 + (v - 20))
+          (cond (ltb v 27) (80 + (v - 22))
+            (86 + (v - 27))))))
+
+abbrev pub crockford_encode_spec : ℕ → Option ℕ
+crockford_encode_spec v = cond (ltb v 32) (some (crockford_char_raw v)) none
+
+-- Official case-insensitive Crockford Base32 decoder (with O/o->0, I/i/L/l->1)
+abbrev pub crockford_decode_spec : ℕ → Option ℕ
+crockford_decode_spec b =
+  cond (eqb b 48 || eqb b 79 || eqb b 111) (some 0)
+  (cond (eqb b 49 || eqb b 73 || eqb b 105 || eqb b 76 || eqb b 108) (some 1)
+  (cond (leb 50 b && leb b 57) (some (b - 48))
+  (cond (leb 65 b && leb b 72) (some (b - 65 + 10))
+  (cond (leb 97 b && leb b 104) (some (b - 97 + 10))
+  (cond (eqb b 74 || eqb b 106) (some 18)
+  (cond (eqb b 75 || eqb b 107) (some 19)
+  (cond (eqb b 77 || eqb b 109) (some 20)
+  (cond (eqb b 78 || eqb b 110) (some 21)
+  (cond (leb 80 b && leb b 84) (some (b - 80 + 22))
+  (cond (leb 112 b && leb b 116) (some (b - 112 + 22))
+  (cond (leb 86 b && leb b 90) (some (b - 86 + 27))
+  (cond (leb 118 b && leb b 122) (some (b - 118 + 27))
+  none))))))))))))
+
+-- 48-bit BE timestamp + 16-bit BE rand_hi + 64-bit BE rand_lo
+abbrev pub build_ulid_spec : ℕ → ℕ → ℕ → List ℕ
+build_ulid_spec ts rhi rlo =
+  byte_at_shift ts 40 ∷ byte_at_shift ts 32 ∷ byte_at_shift ts 24 ∷
+  byte_at_shift ts 16 ∷ byte_at_shift ts 8  ∷ byte_at_shift ts 0  ∷
+  byte_at_shift rhi 8 ∷ byte_at_shift rhi 0 ∷
+  byte_at_shift rlo 56 ∷ byte_at_shift rlo 48 ∷ byte_at_shift rlo 40 ∷ byte_at_shift rlo 32 ∷
+  byte_at_shift rlo 24 ∷ byte_at_shift rlo 16 ∷ byte_at_shift rlo 8  ∷ byte_at_shift rlo 0  ∷ []
+
+abbrev pub timestamp_ms_spec : List ℕ → ℕ
+timestamp_ms_spec u =
+  idx u 0 * 2 ^ 40 + idx u 1 * 2 ^ 32 + idx u 2 * 2 ^ 24 +
+  idx u 3 * 2 ^ 16 + idx u 4 * 2 ^ 8 + idx u 5
+
+-- Exact 26-character Crockford Base32 encoding of a 128-bit ULID
+unfoldable pub encode_ulid_spec : List ℕ → List ℕ
+encode_ulid_spec u =
+  let b0 = idx u 0 in let b1 = idx u 1 in let b2 = idx u 2 in let b3 = idx u 3 in
+  let b4 = idx u 4 in let b5 = idx u 5 in let b6 = idx u 6 in let b7 = idx u 7 in
+  let b8 = idx u 8 in let b9 = idx u 9 in let b10 = idx u 10 in let b11 = idx u 11 in
+  let b12 = idx u 12 in let b13 = idx u 13 in let b14 = idx u 14 in let b15 = idx u 15 in
+  crockford_char_raw (b0 / 32) ∷
+  crockford_char_raw (b0 % 32) ∷
+  crockford_char_raw (b1 / 8) ∷
+  crockford_char_raw ((b1 % 8) * 4 + b2 / 64) ∷
+  crockford_char_raw ((b2 / 2) % 32) ∷
+  crockford_char_raw ((b2 % 2) * 16 + b3 / 16) ∷
+  crockford_char_raw ((b3 % 16) * 2 + b4 / 128) ∷
+  crockford_char_raw ((b4 / 4) % 32) ∷
+  crockford_char_raw ((b4 % 4) * 8 + b5 / 32) ∷
+  crockford_char_raw (b5 % 32) ∷
+  crockford_char_raw (b6 / 8) ∷
+  crockford_char_raw ((b6 % 8) * 4 + b7 / 64) ∷
+  crockford_char_raw ((b7 / 2) % 32) ∷
+  crockford_char_raw ((b7 % 2) * 16 + b8 / 16) ∷
+  crockford_char_raw ((b8 % 16) * 2 + b9 / 128) ∷
+  crockford_char_raw ((b9 / 4) % 32) ∷
+  crockford_char_raw ((b9 % 4) * 8 + b10 / 32) ∷
+  crockford_char_raw (b10 % 32) ∷
+  crockford_char_raw (b11 / 8) ∷
+  crockford_char_raw ((b11 % 8) * 4 + b12 / 64) ∷
+  crockford_char_raw ((b12 / 2) % 32) ∷
+  crockford_char_raw ((b12 % 2) * 16 + b13 / 16) ∷
+  crockford_char_raw ((b13 % 16) * 2 + b14 / 128) ∷
+  crockford_char_raw ((b14 / 4) % 32) ∷
+  crockford_char_raw ((b14 % 4) * 8 + b15 / 32) ∷
+  crockford_char_raw (b15 % 32) ∷ []
+
+-- Decode a 5-byte block (8 Crockford Base32 chars -> 40 bits = 5 bytes)
+abbrev pub opt_bind : {A B : Type 0} → Option A → (A → Option B) → Option B
+opt_bind o f = elim o [ | none ↦ none | some x ↦ f x ]
+
+unfoldable pub decode_5bytes_spec : List ℕ → ℕ → Option (List ℕ)
+decode_5bytes_spec s off =
+  opt_bind (crockford_decode_spec (idx s off)) (λ c0.
+  opt_bind (crockford_decode_spec (idx s (off + 1))) (λ c1.
+  opt_bind (crockford_decode_spec (idx s (off + 2))) (λ c2.
+  opt_bind (crockford_decode_spec (idx s (off + 3))) (λ c3.
+  opt_bind (crockford_decode_spec (idx s (off + 4))) (λ c4.
+  opt_bind (crockford_decode_spec (idx s (off + 5))) (λ c5.
+  opt_bind (crockford_decode_spec (idx s (off + 6))) (λ c6.
+  opt_bind (crockford_decode_spec (idx s (off + 7))) (λ c7.
+    some (
+      (c0 * 8 + c1 / 4) ∷
+      ((c1 % 4) * 64 + c2 * 2 + c3 / 16) ∷
+      ((c3 % 16) * 16 + c4 / 2) ∷
+      ((c4 % 2) * 128 + c5 * 4 + c6 / 8) ∷
+      ((c6 % 8) * 32 + c7) ∷ []
+    )
+  ))))))))
+
+-- Strict 26-char Crockford Base32 ULID decoder (rejects len != 26, bad chars, and c0 > 7 overflow)
+abbrev pub decode_ulid_spec : List ℕ → Option (List ℕ)
+decode_ulid_spec s =
+  cond (eqb (length s) 26)
+    (opt_bind (crockford_decode_spec (idx s 0)) (λ c0.
+     cond (ltb c0 8)
+       (opt_bind (crockford_decode_spec (idx s 1)) (λ c1.
+        opt_bind (decode_5bytes_spec s 2) (λ g1.
+        opt_bind (decode_5bytes_spec s 10) (λ g2.
+        opt_bind (decode_5bytes_spec s 18) (λ g3.
+          some (
+            (c0 * 32 + c1) ∷
+            idx g1 0 ∷ idx g1 1 ∷ idx g1 2 ∷ idx g1 3 ∷ idx g1 4 ∷
+            idx g2 0 ∷ idx g2 1 ∷ idx g2 2 ∷ idx g2 3 ∷ idx g2 4 ∷
+            idx g3 0 ∷ idx g3 1 ∷ idx g3 2 ∷ idx g3 3 ∷ idx g3 4 ∷ []
+          )
+        )))))
+       none))
+    none
+
+-- Exact 80-bit monotonic random-part increment preserving the 48-bit timestamp,
+-- returning `none` on 80-bit overflow (all 10 random bytes == 0xFF).
+unfoldable pub inc_monotonic_spec : List ℕ → Option (List ℕ)
+inc_monotonic_spec u =
+  let b15 = idx u 15 in let s15 = b15 + 1 in let c15 = s15 / 256 in
+  let b14 = idx u 14 in let s14 = b14 + c15 in let c14 = s14 / 256 in
+  let b13 = idx u 13 in let s13 = b13 + c14 in let c13 = s13 / 256 in
+  let b12 = idx u 12 in let s12 = b12 + c13 in let c12 = s12 / 256 in
+  let b11 = idx u 11 in let s11 = b11 + c12 in let c11 = s11 / 256 in
+  let b10 = idx u 10 in let s10 = b10 + c11 in let c10 = s10 / 256 in
+  let b9  = idx u 9  in let s9  = b9  + c10 in let c9  = s9  / 256 in
+  let b8  = idx u 8  in let s8  = b8  + c9  in let c8  = s8  / 256 in
+  let b7  = idx u 7  in let s7  = b7  + c8  in let c7  = s7  / 256 in
+  let b6  = idx u 6  in let s6  = b6  + c7  in let c6  = s6  / 256 in
+  cond (eqb c6 0)
+    (some (
+      idx u 0 ∷ idx u 1 ∷ idx u 2 ∷ idx u 3 ∷ idx u 4 ∷ idx u 5 ∷
+      (s6 % 256) ∷ (s7 % 256) ∷ (s8 % 256) ∷ (s9 % 256) ∷ (s10 % 256) ∷
+      (s11 % 256) ∷ (s12 % 256) ∷ (s13 % 256) ∷ (s14 % 256) ∷ (s15 % 256) ∷ []
+    ))
+    none
