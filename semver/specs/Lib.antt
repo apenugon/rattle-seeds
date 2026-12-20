@@ -1,12 +1,239 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for SemVer 2.0 version comparison.
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+-- Complete bit-for-bit mathematical specification for `semver v0.3.0`:
+--   1. Exact lexicographic `compare_spec` (`Less`, `Equal`, `Greater`) & `VersionsEqual`
+--   2. Exact SemVer 2.0 `MAJOR.MINOR.PATCH` parser (`parse_version_spec`, rejecting leading zeros & u64 overflow)
+--   3. Exact canonical decimal formatter (`format_version_spec`)
+--   4. Exact Cargo-style requirement matcher (`matches_spec`: `*`, `=`, `>`, `<`, `>=`, `<=`, `^`, comma-AND)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use Ordering, Less, Equal, Greater
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
--- Exact-equality spec for version comparison: two versions are equal
--- iff all three components (major, minor, patch) are equal.
+mod specs where
+
+abbrev pub MAX_U64_DIV10 : ℕ
+MAX_U64_DIV10 = 1844674407370955161
+
+abbrev pub U64_MOD : ℕ
+U64_MOD = 18446744073709551616
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+unfoldable pub rev_list : List ℕ → List ℕ
+rev_list [] = []
+rev_list (x ∷ xs) = rev_list xs ++ (x ∷ [])
+
+-- ===========================================================================
+-- 1. Lexicographic Version Comparison
+-- ===========================================================================
+
 abbrev pub VersionsEqual : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 VersionsEqual a_maj a_min a_pat b_maj b_min b_pat =
-    (a_maj ≡ b_maj) × (a_min ≡ b_min) × (a_pat ≡ b_pat)
+  (a_maj ≡ b_maj) × (a_min ≡ b_min) × (a_pat ≡ b_pat)
+
+abbrev pub compare_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Ordering
+compare_spec a_maj a_min a_pat b_maj b_min b_pat =
+  cond (ltb a_maj b_maj) Less
+    (cond (ltb b_maj a_maj) Greater
+      (cond (ltb a_min b_min) Less
+        (cond (ltb b_min a_min) Greater
+          (cond (ltb a_pat b_pat) Less
+            (cond (ltb b_pat a_pat) Greater Equal)))))
+
+abbrev pub ord_eq : Ordering → Ordering → Bool
+ord_eq Less Less = true
+ord_eq Equal Equal = true
+ord_eq Greater Greater = true
+ord_eq _ _ = false
+
+-- ===========================================================================
+-- 2. Canonical Decimal Formatting
+-- ===========================================================================
+
+unfoldable pub dec_digits_go : ℕ → ℕ → List ℕ → List ℕ
+dec_digits_go _ zero acc = acc
+dec_digits_go v (suc fuel) acc =
+  cond (eqb v 0) acc (dec_digits_go (v / 10) fuel ((48 + v % 10) ∷ acc))
+
+abbrev pub decimal_digits_spec : ℕ → List ℕ
+decimal_digits_spec v = cond (eqb v 0) (48 ∷ []) (dec_digits_go v 20 [])
+
+abbrev pub format_version_spec : ℕ → ℕ → ℕ → List ℕ
+format_version_spec maj min pat =
+  decimal_digits_spec maj ++ (46 ∷ []) ++ decimal_digits_spec min ++ (46 ∷ []) ++ decimal_digits_spec pat
+
+-- ===========================================================================
+-- 3. SemVer MAJOR.MINOR.PATCH Parser (Error codes: 0=Empty, 1=InvalidFormat, 2=Overflow, 3=InvalidReq)
+-- ===========================================================================
+
+-- Parse non-leading-zero decimal component in `bs[start..end]` until `delim` (or end-of-slice if `delim == 0`).
+-- Returns `0` (ok) + `(val, next_pos)` or error tag `1` (InvalidFormat) / `2` (Overflow).
+-- Encoded as `Option (ℕ × ℕ × ℕ)` where tag `0` = Ok(val, next), tag `1` = InvalidFormat, tag `2` = Overflow.
+abbrev pub not_zero_eq : ℕ → ℕ → Bool
+not_zero_eq d b = cond (eqb d 0) false (eqb b d)
+
+unfoldable pub parse_comp_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ
+parse_comp_go _ pos _ acc delim zero =
+  cond (eqb delim 0) (0, acc, pos) (1, 0, pos)
+parse_comp_go bs pos end acc delim (suc rem) =
+  cond (leb end pos)
+    (cond (eqb delim 0) (0, acc, pos) (1, 0, pos))
+    (let b = idx bs pos in
+     cond (not_zero_eq delim b)
+       (0, acc, pos + 1)
+       (cond (leb 48 b && leb b 57)
+         (let d = b - 48 in
+          cond (ltb MAX_U64_DIV10 acc) (2, 0, pos)
+            (cond (eqb acc MAX_U64_DIV10 && ltb 5 d) (2, 0, pos)
+              (parse_comp_go bs (pos + 1) end (acc * 10 + d) delim rem)))
+         (1, 0, pos)))
+
+abbrev pub parse_comp_spec : List ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ
+parse_comp_spec bs start end delim =
+  cond (leb end start) (1, 0, start)
+    (let b0 = idx bs start in
+     cond (eqb b0 48)
+       -- Leading zero: must immediately hit delim (or end if delim == 0)
+       (cond (eqb delim 0)
+         (cond (eqb (start + 1) end) (0, 0, end) (1, 0, start))
+         (cond (leb end (start + 1)) (1, 0, start)
+           (cond (eqb (idx bs (start + 1)) delim) (0, 0, start + 2) (1, 0, start))))
+       (cond (leb 49 b0 && leb b0 57)
+         (parse_comp_go bs (start + 1) end (b0 - 48) delim (end - start))
+         (1, 0, start)))
+
+-- Parse `bs[start..end]` as `[v]MAJOR.MINOR.PATCH`:
+-- Returns `(tag, maj, min, pat)` with tag: 0=Ok, 1=Empty, 2=InvalidFormat, 3=Overflow
+unfoldable pub parse_ver_range_spec : List ℕ → ℕ → ℕ → ℕ × ℕ × ℕ × ℕ
+parse_ver_range_spec bs start end =
+  cond (leb end start) (1, 0, 0, 0)
+    (let i0 = cond (eqb (idx bs start) 118) (start + 1) start in
+     let r1 = parse_comp_spec bs i0 end 46 in
+     cond (eqb r1.0 0)
+       (let r2 = parse_comp_spec bs r1.2 end 46 in
+        cond (eqb r2.0 0)
+          (let r3 = parse_comp_spec bs r2.2 end 0 in
+           cond (eqb r3.0 0)
+             (0, r1.1, r2.1, r3.1)
+             (cond (eqb r3.0 2) (3, 0, 0, 0) (2, 0, 0, 0)))
+          (cond (eqb r2.0 2) (3, 0, 0, 0) (2, 0, 0, 0)))
+       (cond (eqb r1.0 2) (3, 0, 0, 0) (2, 0, 0, 0)))
+
+-- ===========================================================================
+-- 4. Cargo-Style Requirement Matcher
+-- ===========================================================================
+
+abbrev pub is_ws_byte : ℕ → Bool
+is_ws_byte b = eqb b 32 || eqb b 9 || eqb b 13 || eqb b 10
+
+unfoldable pub skip_ws_go : List ℕ → ℕ → ℕ → ℕ
+skip_ws_go _ i zero = i
+skip_ws_go bs i (suc rem) =
+  cond (leb (length bs) i) i
+    (cond (is_ws_byte (idx bs i)) (skip_ws_go bs (i + 1) rem) i)
+
+abbrev pub skip_ws_spec : List ℕ → ℕ → ℕ
+skip_ws_spec bs i = skip_ws_go bs i (length bs - i)
+
+unfoldable pub find_comma_go : List ℕ → ℕ → ℕ → ℕ
+find_comma_go _ i zero = i
+find_comma_go bs i (suc rem) =
+  cond (leb (length bs) i) i
+    (cond (eqb (idx bs i) 44) i (find_comma_go bs (i + 1) rem))
+
+abbrev pub find_comma_spec : List ℕ → ℕ → ℕ
+find_comma_spec bs i = find_comma_go bs i (length bs - i)
+
+unfoldable pub trim_ws_end_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+trim_ws_end_go _ _ e zero = e
+trim_ws_end_go bs start e (suc rem) =
+  cond (leb e start) e
+    (cond (is_ws_byte (idx bs (e - 1))) (trim_ws_end_go bs start (e - 1) rem) e)
+
+abbrev pub trim_ws_end_spec : List ℕ → ℕ → ℕ → ℕ
+trim_ws_end_spec bs start e = trim_ws_end_go bs start e (e - start)
+
+abbrev pub skip_comma_spec : List ℕ → ℕ → ℕ
+skip_comma_spec bs i =
+  cond (ltb i (length bs) && eqb (idx bs i) 44) (i + 1) i
+
+-- Read operator at `i`: returns `some (op, next_i)` or `none` (InvalidRequirement)
+-- op codes: 42='*', 61='=', 62='>', 60='<', 94='^', 2='>=', 3='<='
+unfoldable pub read_op_spec : List ℕ → ℕ → Option (ℕ × ℕ)
+read_op_spec bs i =
+  let j = skip_ws_spec bs i in
+  cond (leb (length bs) j) none
+    (let b = idx bs j in
+     cond (eqb b 42) (some (42, j + 1))
+       (cond (eqb b 62)
+         (cond (ltb (j + 1) (length bs) && eqb (idx bs (j + 1)) 61)
+           (some (2, j + 2)) (some (62, j + 1)))
+         (cond (eqb b 60)
+           (cond (ltb (j + 1) (length bs) && eqb (idx bs (j + 1)) 61)
+             (some (3, j + 2)) (some (60, j + 1)))
+           (cond (eqb b 61 || eqb b 94) (some (b, j + 1)) (some (61, j))))))
+
+-- Evaluate a single operator clause against target version `(vmaj, vmin, vpat)`
+-- Returns `(err_tag, matched)` where err_tag 0 = Ok, 4 = InvalidRequirement
+unfoldable pub eval_clause_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × Bool
+eval_clause_spec op bmaj bmin bpat vmaj vmin vpat =
+  let c = compare_spec vmaj vmin vpat bmaj bmin bpat in
+  cond (eqb op 42) (0, true)
+    (cond (eqb op 61) (0, eqb vmaj bmaj && eqb vmin bmin && eqb vpat bpat)
+      (cond (eqb op 62) (0, ord_eq c Greater)
+        (cond (eqb op 60) (0, ord_eq c Less)
+          (cond (eqb op 2) (0, cond (ord_eq c Less) false true)
+            (cond (eqb op 3) (0, cond (ord_eq c Greater) false true)
+              (cond (eqb op 94)
+                (cond (ltb 0 bmaj)
+                  (let c_up = compare_spec vmaj vmin vpat ((bmaj + 1) % U64_MOD) 0 0 in
+                   (0, cond (ord_eq c Less) false (ord_eq c_up Less)))
+                  (cond (ltb 0 bmin)
+                    (let c_up = compare_spec vmaj vmin vpat 0 ((bmin + 1) % U64_MOD) 0 in
+                     (0, cond (ord_eq c Less) false (ord_eq c_up Less)))
+                    (0, eqb vmaj bmaj && eqb vmin bmin && eqb vpat bpat)))
+                (4, false)))))))
+
+-- Evaluate comma-separated clauses: returns `(tag, all_match)`
+-- tag: 0=Ok, 1=Empty, 2=InvalidFormat, 3=Overflow, 4=InvalidRequirement
+unfoldable pub matches_go : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ × Bool
+matches_go _ _ _ _ _ all_m seen zero =
+  cond (eqb seen 0) (4, false) (0, all_m)
+matches_go bs i vmaj vmin vpat all_m seen (suc fuel) =
+  let i1 = skip_ws_spec bs i in
+  cond (leb (length bs) i1)
+    (cond (eqb seen 0) (4, false) (0, all_m))
+    (elim (read_op_spec bs i1) [
+      | none ↦ (4, false)
+      | some op_res ↦
+          let op = op_res.0 in
+          let i2 = skip_ws_spec bs op_res.1 in
+          cond (eqb op 42)
+            (matches_go bs (skip_comma_spec bs i2) vmaj vmin vpat all_m (seen + 1) fuel)
+            (cond (leb (length bs) i2) (4, false)
+              (let end = find_comma_spec bs i2 in
+               let bend = trim_ws_end_spec bs i2 end in
+               cond (leb bend i2) (4, false)
+                 (let pv = parse_ver_range_spec bs i2 bend in
+                  cond (eqb pv.0 0)
+                    (let ev = eval_clause_spec op pv.1 pv.2 pv.3 vmaj vmin vpat in
+                     cond (eqb ev.0 0)
+                       (let na = all_m && ev.1 in
+                        matches_go bs (skip_comma_spec bs end) vmaj vmin vpat na (seen + 1) fuel)
+                       (4, false))
+                    (pv.0, false))))
+    ])
+
+abbrev pub matches_spec : List ℕ → ℕ → ℕ → ℕ → ℕ × Bool
+matches_spec bs vmaj vmin vpat =
+  let i0 = skip_ws_spec bs 0 in
+  cond (leb (length bs) i0) (1, false)
+    (matches_go bs i0 vmaj vmin vpat true 0 (length bs + 1))

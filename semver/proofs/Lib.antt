@@ -1,5 +1,416 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Proofs for the semver seed.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.semver.crate.needs use
+    parse_comp_rest-returns-then-delim-eq0-goal,
+    parse_comp_rest-returns-else-delim-eq0-goal,
+    parse_comp_rest-returns-then-b-delim-goal,
+    parse_comp_rest-returns-then-b-gt57-goal,
+    parse_comp_rest-returns-then-acc-gt1844674407370955161-goal,
+    parse_comp_rest-returns-then-d-gt5-goal,
+    parse_comp_rest-loop-rem-preserved-goal,
+    parse_comp_rest-returns-goal,
+    parse_ver_range-returns-goal,
+    parse_ver_range-returns-then-start-end-goal,
+    parse_ver_range-returns-then-t1-ne0-goal,
+    parse_ver_range-returns-then-t2-ne0-goal,
+    parse_ver_range-returns-then-t3-ne0-goal,
+    read_operator-returns-then-j-n-goal,
+    read_operator-returns-then-b-eq42-goal,
+    read_operator-returns-then-s-eq61-goal,
+    read_operator-returns-then-b-eq62-goal,
+    read_operator-returns-then-s-eq61-2-goal,
+    read_operator-returns-then-b-eq60-goal,
+    read_operator-returns-then-b-eq94-goal,
+    read_operator-returns-goal,
+    eval_clause-returns-goal,
+    push_u64-loop-fuel-init-goal,
+    push_u64-loop-fuel-preserved-goal,
+    push_u64-loop-i-init-goal,
+    push_u64-loop-i-preserved-goal,
+    push_u64-returns-goal,
+    skip_ws-returns-else-is_ws-goal,
+    skip_ws-loop-i-preserved-goal,
+    skip_ws-returns-goal,
+    find_comma-returns-then-s-eq44-goal,
+    find_comma-loop-i-preserved-goal,
+    find_comma-returns-goal,
+    trim_ws_end-returns-else-is_ws-goal,
+    trim_ws_end-loop-e-preserved-goal,
+    trim_ws_end-returns-goal,
+    format_version-returns-goal,
+    matches-returns-then-seen-eq0-goal,
+    matches-returns-then-i1-n-goal,
+    matches-returns-in-None-goal,
+    matches-returns-then-i2-n-goal,
+    matches-returns-then-bend-i2-goal,
+    matches-returns-then-tag-eq1-goal,
+    matches-returns-then-tag-eq2-goal,
+    matches-returns-else-tag-eq2-goal,
+    matches-returns-then-etag-ne0-goal,
+    matches-loop-fuel-preserved-goal,
+    matches-returns-goal
+from Rattle.semver.specs use
+    MAX_U64_DIV10, idx, rev_list, dec_digits_go, parse_comp_go,
+    parse_ver_range_spec, is_ws_byte, skip_ws_go, skip_ws_spec,
+    find_comma_go, find_comma_spec, trim_ws_end_go, trim_ws_end_spec,
+    skip_comma_spec, read_op_spec, eval_clause_spec, matches_go
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+rev_append : (a b : List ℕ) → rev_list (a ++ b) ≡ rev_list b ++ rev_list a
+unfolding rev_list
+rev_append [] b = grind only (list_append_nil (rev_list b))
+rev_append (x ∷ a) b =
+  let ih = rev_append a b in
+  let ha = list_append_assoc (rev_list b) (rev_list a) (x ∷ []) in
+  grind only (ih, ha)
+
+rev_snoc : (xs : List ℕ) (x : ℕ) → rev_list (xs ++ (x ∷ [])) ≡ x ∷ rev_list xs
+unfolding rev_list
+rev_snoc xs x = rev_append xs (x ∷ [])
+
+len_rev : (xs : List ℕ) → length (rev_list xs) ≡ length xs
+unfolding rev_list
+len_rev [] = refl
+len_rev (x ∷ xs) =
+  let hl = len_append (rev_list xs) (x ∷ []) in
+  let ih = len_rev xs in
+  grind only (hl, ih)
+
+get_elem_append_left : (a b : List ℕ) (i : ℕ) → i < length a → get_elem? (a ++ b) i ≡ get_elem? a i
+get_elem_append_left [] _ _ h = absurd (grind only h)
+get_elem_append_left (_ ∷ _) _ zero _ = refl
+get_elem_append_left (_ ∷ a) b (suc i) h = get_elem_append_left a b i (grind only h)
+
+get_elem_append_right : (a b : List ℕ) (i : ℕ) → length a ≤ i → get_elem? (a ++ b) i ≡ get_elem? b (i - length a)
+get_elem_append_right [] b i _ = grind
+get_elem_append_right (_ ∷ a) b zero h = absurd (grind only h)
+get_elem_append_right (_ ∷ a) b (suc i) h = grind only (get_elem_append_right a b i (grind only h))
+
+get_elem_rev : (xs : List ℕ) (i : ℕ) → i < length xs → get_elem? (rev_list xs) i ≡ get_elem? xs (length xs - 1 - i)
+unfolding rev_list
+get_elem_rev [] _ h = absurd (grind only h)
+get_elem_rev (x ∷ xs) i h =
+  let lr = len_rev xs in
+  let gl = get_elem_append_left (rev_list xs) (x ∷ []) i in
+  let gr = get_elem_append_right (rev_list xs) (x ∷ []) i in
+  let ih = get_elem_rev xs i in
+  grind only (h, lr, gl, gr, ih)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+dec_digits_step : (v fuel : ℕ) (acc : List ℕ) → 0 < fuel
+  → dec_digits_go v fuel acc ≡ cond (eqb v 0) acc (dec_digits_go (v / 10) (fuel - 1) ((48 + v % 10) ∷ acc))
+unfolding dec_digits_go
+dec_digits_step _ zero _ h = absurd (grind only h)
+dec_digits_step _ (suc _) _ _ = grind
+
+dec_digits_zero_v : (fuel : ℕ) (acc : List ℕ) → dec_digits_go 0 fuel acc ≡ acc
+unfolding dec_digits_go
+dec_digits_zero_v zero _ = refl
+dec_digits_zero_v (suc _) _ = refl
+
+parse_comp_step : (bs : List ℕ) (pos end acc delim rem : ℕ) → 0 < rem
+  → parse_comp_go bs pos end acc delim rem ≡
+      cond (leb end pos)
+        (cond (eqb delim 0) (0, acc, pos) (1, 0, pos))
+        (let b = idx bs pos in
+         cond (cond (eqb delim 0) false (eqb b delim))
+           (0, acc, pos + 1)
+           (cond (leb 48 b && leb b 57)
+             (let d = b - 48 in
+              cond (ltb MAX_U64_DIV10 acc) (2, 0, pos)
+                (cond (eqb acc MAX_U64_DIV10 && ltb 5 d) (2, 0, pos)
+                  (parse_comp_go bs (pos + 1) end (acc * 10 + d) delim (rem - 1))))
+             (1, 0, pos)))
+unfolding parse_comp_go
+parse_comp_step _ _ _ _ _ zero h = absurd (grind only h)
+parse_comp_step _ _ _ _ _ (suc _) _ = grind
+
+skip_ws_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → skip_ws_go bs i rem ≡ cond (leb (length bs) i) i (cond (is_ws_byte (idx bs i)) (skip_ws_go bs (i + 1) (rem - 1)) i)
+unfolding skip_ws_go
+skip_ws_step _ _ zero h = absurd (grind only h)
+skip_ws_step _ _ (suc _) _ = grind
+
+find_comma_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → find_comma_go bs i rem ≡ cond (leb (length bs) i) i (cond (eqb (idx bs i) 44) i (find_comma_go bs (i + 1) (rem - 1)))
+unfolding find_comma_go
+find_comma_step _ _ zero h = absurd (grind only h)
+find_comma_step _ _ (suc _) _ = grind
+
+trim_ws_step : (bs : List ℕ) (start e rem : ℕ) → 0 < rem
+  → trim_ws_end_go bs start e rem ≡ cond (leb e start) e (cond (is_ws_byte (idx bs (e - 1))) (trim_ws_end_go bs start (e - 1) (rem - 1)) e)
+unfolding trim_ws_end_go
+trim_ws_step _ _ _ zero h = absurd (grind only h)
+trim_ws_step _ _ _ (suc _) _ = grind
+
+matches_step : (bs : List ℕ) (i vmaj vmin vpat : ℕ) (all_m : Bool) (seen fuel : ℕ) → 0 < fuel
+  → matches_go bs i vmaj vmin vpat all_m seen fuel ≡
+      let i1 = skip_ws_spec bs i in
+      cond (leb (length bs) i1)
+        (cond (eqb seen 0) (4, false) (0, all_m))
+        (elim (read_op_spec bs i1) [
+          | none ↦ (4, false)
+          | some op_res ↦
+              let op = op_res.0 in
+              let i2 = skip_ws_spec bs op_res.1 in
+              cond (eqb op 42)
+                (matches_go bs (skip_comma_spec bs i2) vmaj vmin vpat all_m (seen + 1) (fuel - 1))
+                (cond (leb (length bs) i2) (4, false)
+                  (let end = find_comma_spec bs i2 in
+                   let bend = trim_ws_end_spec bs i2 end in
+                   cond (leb bend i2) (4, false)
+                     (let pv = parse_ver_range_spec bs i2 bend in
+                      cond (eqb pv.0 0)
+                        (let ev = eval_clause_spec op pv.1 pv.2 pv.3 vmaj vmin vpat in
+                         cond (eqb ev.0 0)
+                           (let na = all_m && ev.1 in
+                            matches_go bs (skip_comma_spec bs end) vmaj vmin vpat na (seen + 1) (fuel - 1))
+                           (4, false))
+                        (pv.0, false))))
+        ])
+unfolding matches_go
+matches_step _ _ _ _ _ _ _ zero h = absurd (grind only h)
+matches_step _ _ _ _ _ _ _ (suc _) _ = grind
+
+pub parse_comp_rest-returns-then-delim-eq0 : parse_comp_rest-returns-then-delim-eq0-goal {𝓁}
+parse_comp_rest-returns-then-delim-eq0 known = grind (parse_comp_step)
+
+pub parse_comp_rest-returns-else-delim-eq0 : parse_comp_rest-returns-else-delim-eq0-goal {𝓁}
+parse_comp_rest-returns-else-delim-eq0 known = grind (parse_comp_step)
+
+pub parse_comp_rest-returns-then-b-delim : parse_comp_rest-returns-then-b-delim-goal {𝓁}
+parse_comp_rest-returns-then-b-delim known = grind (parse_comp_step)
+
+pub parse_comp_rest-returns-then-b-gt57 : parse_comp_rest-returns-then-b-gt57-goal {𝓁}
+parse_comp_rest-returns-then-b-gt57 known = grind (parse_comp_step)
+
+pub parse_comp_rest-returns-then-acc-gt1844674407370955161 : parse_comp_rest-returns-then-acc-gt1844674407370955161-goal {𝓁}
+parse_comp_rest-returns-then-acc-gt1844674407370955161 known = grind (parse_comp_step)
+
+pub parse_comp_rest-returns-then-d-gt5 : parse_comp_rest-returns-then-d-gt5-goal {𝓁}
+parse_comp_rest-returns-then-d-gt5 known = grind (parse_comp_step)
+
+pub parse_comp_rest-loop-rem-preserved : parse_comp_rest-loop-rem-preserved-goal {𝓁}
+parse_comp_rest-loop-rem-preserved known = grind (parse_comp_step)
+
+parse_comp_zero : (bs : List ℕ) (pos end acc delim : ℕ)
+  → parse_comp_go bs pos end acc delim 0 ≡ cond (eqb delim 0) (0, acc, pos) (1, 0, pos)
+unfolding parse_comp_go
+parse_comp_zero _ _ _ _ _ = refl
+
+pub parse_comp_rest-returns : parse_comp_rest-returns-goal {𝓁}
+parse_comp_rest-returns known =
+  let hz = parse_comp_zero known.args.bs.now known.loop-rem.pos known.args.end known.loop-rem.acc known.args.delim in
+  grind (hz)
+
+pub parse_ver_range-returns-then-start-end : parse_ver_range-returns-then-start-end-goal {𝓁}
+unfolding parse_ver_range_spec
+parse_ver_range-returns-then-start-end known = grind
+
+pub parse_ver_range-returns-then-t1-ne0 : parse_ver_range-returns-then-t1-ne0-goal {𝓁}
+unfolding parse_ver_range_spec
+parse_ver_range-returns-then-t1-ne0 known = grind
+
+pub parse_ver_range-returns-then-t2-ne0 : parse_ver_range-returns-then-t2-ne0-goal {𝓁}
+unfolding parse_ver_range_spec
+parse_ver_range-returns-then-t2-ne0 known = grind
+
+pub parse_ver_range-returns-then-t3-ne0 : parse_ver_range-returns-then-t3-ne0-goal {𝓁}
+unfolding parse_ver_range_spec
+parse_ver_range-returns-then-t3-ne0 known = grind
+
+pub parse_ver_range-returns : parse_ver_range-returns-goal {𝓁}
+unfolding parse_ver_range_spec
+parse_ver_range-returns known = grind
+
+pub read_operator-returns-then-j-n : read_operator-returns-then-j-n-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-j-n known = grind
+
+pub read_operator-returns-then-b-eq42 : read_operator-returns-then-b-eq42-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-b-eq42 known = grind
+
+pub read_operator-returns-then-s-eq61 : read_operator-returns-then-s-eq61-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-s-eq61 known = grind
+
+pub read_operator-returns-then-b-eq62 : read_operator-returns-then-b-eq62-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-b-eq62 known = grind
+
+pub read_operator-returns-then-s-eq61-2 : read_operator-returns-then-s-eq61-2-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-s-eq61-2 known = grind
+
+pub read_operator-returns-then-b-eq60 : read_operator-returns-then-b-eq60-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-b-eq60 known = grind
+
+pub read_operator-returns-then-b-eq94 : read_operator-returns-then-b-eq94-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns-then-b-eq94 known = grind
+
+pub read_operator-returns : read_operator-returns-goal {𝓁}
+unfolding read_op_spec
+read_operator-returns known = grind
+
+pub eval_clause-returns : eval_clause-returns-goal {𝓁}
+unfolding eval_clause_spec
+eval_clause-returns known = grind
+
+pub push_u64-loop-fuel-init : push_u64-loop-fuel-init-goal {𝓁}
+unfolding rev_list
+push_u64-loop-fuel-init known = grind
+
+pub push_u64-loop-fuel-preserved : push_u64-loop-fuel-preserved-goal {𝓁}
+push_u64-loop-fuel-preserved known =
+  let hs = dec_digits_step known.loop-fuel.cur known.loop-fuel.fuel (rev_list known.loop-fuel.rev) (grind) in
+  (grind, (λ k hk.
+    let gl = get_elem_append_left known.loop-fuel.rev ((48 + known.loop-fuel.cur % 10) ∷ []) k in
+    let gr = get_elem_append_right known.loop-fuel.rev ((48 + known.loop-fuel.cur % 10) ∷ []) k in
+    let hl = len_append known.loop-fuel.rev ((48 + known.loop-fuel.cur % 10) ∷ []) in
+    let prev = known.loop-fuel.invariant.1 k in
+    grind (gl, gr, hl, prev)), grind (hs, rev_snoc))
+
+pub push_u64-loop-i-init : push_u64-loop-i-init-goal {𝓁}
+push_u64-loop-i-init known = grind (list_append_nil)
+
+pub push_u64-loop-i-preserved : push_u64-loop-i-preserved-goal {𝓁}
+push_u64-loop-i-preserved known =
+  let gr = get_elem_rev known.loop-fuel.rev known.loop-i.i (grind) in
+  let hlt = known.loop-fuel.invariant.1 (known.len-rlen.result - 1 - known.loop-i.i) (grind) in
+  grind (gr, hlt, take_snoc, list_append_assoc)
+
+pub push_u64-returns : push_u64-returns-goal {𝓁}
+unfolding dec_digits_go
+push_u64-returns known =
+  let lr = len_rev known.loop-fuel.rev in
+  let ta = take_all (rev_list known.loop-fuel.rev) in
+  grind (lr, ta, dec_digits_zero_v)
+
+pub skip_ws-returns-else-is_ws : skip_ws-returns-else-is_ws-goal {𝓁}
+skip_ws-returns-else-is_ws known = grind (skip_ws_step)
+
+pub skip_ws-loop-i-preserved : skip_ws-loop-i-preserved-goal {𝓁}
+skip_ws-loop-i-preserved known = grind (skip_ws_step)
+
+pub skip_ws-returns : skip_ws-returns-goal {𝓁}
+unfolding skip_ws_go
+skip_ws-returns known = grind
+
+pub find_comma-returns-then-s-eq44 : find_comma-returns-then-s-eq44-goal {𝓁}
+find_comma-returns-then-s-eq44 known = grind (find_comma_step)
+
+pub find_comma-loop-i-preserved : find_comma-loop-i-preserved-goal {𝓁}
+find_comma-loop-i-preserved known = grind (find_comma_step)
+
+pub find_comma-returns : find_comma-returns-goal {𝓁}
+unfolding find_comma_go
+find_comma-returns known = grind
+
+pub trim_ws_end-returns-else-is_ws : trim_ws_end-returns-else-is_ws-goal {𝓁}
+trim_ws_end-returns-else-is_ws known = grind (trim_ws_step)
+
+pub trim_ws_end-loop-e-preserved : trim_ws_end-loop-e-preserved-goal {𝓁}
+trim_ws_end-loop-e-preserved known = grind (trim_ws_step)
+
+pub trim_ws_end-returns : trim_ws_end-returns-goal {𝓁}
+unfolding trim_ws_end_go
+trim_ws_end-returns known = grind
+
+pub format_version-returns : format_version-returns-goal {𝓁}
+format_version-returns known = grind (list_append_assoc)
+
+pub matches-returns-then-seen-eq0 : matches-returns-then-seen-eq0-goal {𝓁}
+matches-returns-then-seen-eq0 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-i1-n : matches-returns-then-i1-n-goal {𝓁}
+matches-returns-then-i1-n known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-in-None : matches-returns-in-None-goal {𝓁}
+matches-returns-in-None known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-i2-n : matches-returns-then-i2-n-goal {𝓁}
+matches-returns-then-i2-n known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-bend-i2 : matches-returns-then-bend-i2-goal {𝓁}
+matches-returns-then-bend-i2 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-tag-eq1 : matches-returns-then-tag-eq1-goal {𝓁}
+matches-returns-then-tag-eq1 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-tag-eq2 : matches-returns-then-tag-eq2-goal {𝓁}
+matches-returns-then-tag-eq2 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-else-tag-eq2 : matches-returns-else-tag-eq2-goal {𝓁}
+matches-returns-else-tag-eq2 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns-then-etag-ne0 : matches-returns-then-etag-ne0-goal {𝓁}
+matches-returns-then-etag-ne0 known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-loop-fuel-preserved : matches-loop-fuel-preserved-goal {𝓁}
+matches-loop-fuel-preserved known =
+  let hs = matches_step known.as_bytes-s.result.now known.loop-fuel.i known.args.v.major known.args.v.minor known.args.v.patch known.loop-fuel.all_match known.loop-fuel.seen known.loop-fuel.fuel (grind) in
+  grind (hs)
+
+pub matches-returns : matches-returns-goal {𝓁}
+unfolding matches_go
+matches-returns known = grind

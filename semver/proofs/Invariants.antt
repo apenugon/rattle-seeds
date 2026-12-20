@@ -1,15 +1,82 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌
+from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
-from Rattle.semver.crate.given {𝓁} use push_u64-given
-from native.List use length
 
-abbrev pub push_u64 : push_u64-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.semver.crate.given use
+    parse_comp_rest-given,
+    push_u64-given,
+    skip_ws-given,
+    find_comma-given,
+    trim_ws_end-given,
+    matches-given
+from Rattle.semver.specs use
+    idx, rev_list, dec_digits_go, parse_comp_go, skip_ws_go, find_comma_go,
+    trim_ws_end_go, matches_go
+from native.List use length, take
+from std.Bool use true
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub parse_comp_rest : parse_comp_rest-given {𝓁, _}
+parse_comp_rest = record {
+  loop-rem = λ now.
+    parse_comp_go now.args.bs.now now.pos now.args.end now.acc now.args.delim now.rem
+      ≡ parse_comp_go now.args.bs.now now.args.start now.args.end now.args.acc0 now.args.delim now.args.rem0;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub push_u64 : push_u64-given {𝓁, _}
 push_u64 = record {
-  loop-v = λ now. length now.out.old ≡ length now.args.out.old;
-  loop-j = λ now. (now.j ≤ now.i) × (length now.args.out.old + 1 ≤ length now.out.old);
-  loop-j-measure = λ now. now.i - now.j;
+  loop-fuel = λ now.
+    (now.fuel ≤ 20)
+    × ((k : ℕ) → k < length now.rev → idx now.rev k < 128)
+    × (dec_digits_go now.cur now.fuel (rev_list now.rev) ≡ dec_digits_go now.args.v 20 []);
+  loop-fuel-measure = λ now. now.fuel;
+  loop-i = λ now.
+    (now.i ≤ now.rlen)
+    × (now.out.old ≡ now.args.out.old ++ take now.i (rev_list now.rev));
+  loop-i-measure = λ now. now.rlen - now.i;
+}
+
+abbrev pub skip_ws : skip_ws-given {𝓁, _}
+skip_ws = record {
+  loop-i = λ now.
+    (now.args.start ≤ now.i)
+    × (now.i ≤ now.n)
+    × (skip_ws_go now.args.s.now now.i (now.n - now.i)
+        ≡ skip_ws_go now.args.s.now now.args.start (now.n - now.args.start));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub find_comma : find_comma-given {𝓁, _}
+find_comma = record {
+  loop-i = λ now.
+    (now.args.start ≤ now.i)
+    × (now.i ≤ now.n)
+    × (find_comma_go now.args.s.now now.i (now.n - now.i)
+        ≡ find_comma_go now.args.s.now now.args.start (now.n - now.args.start));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub trim_ws_end : trim_ws_end-given {𝓁, _}
+trim_ws_end = record {
+  loop-e = λ now.
+    (now.args.start ≤ now.e)
+    × (now.e ≤ now.args.end)
+    × (trim_ws_end_go now.args.s.now now.args.start now.e (now.e - now.args.start)
+        ≡ trim_ws_end_go now.args.s.now now.args.start now.args.end (now.args.end - now.args.start));
+  loop-e-measure = λ now. now.e - now.args.start;
+}
+
+abbrev pub matches : matches-given {𝓁, _}
+matches = record {
+  loop-fuel = λ now.
+    (now.i ≤ now.n)
+    × (now.seen + now.fuel ≡ now.n + 1)
+    × (matches_go now.s.now now.i now.args.v.major now.args.v.minor now.args.v.patch now.all_match now.seen now.fuel
+        ≡ matches_go now.s.now now.i-initial now.args.v.major now.args.v.minor now.args.v.patch true 0 (now.n + 1));
+  loop-fuel-measure = λ now. now.fuel;
 }
