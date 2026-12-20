@@ -1,0 +1,31 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.crc64.crate.needs {𝓁} use
+    crc64_fold-loop-rem-preserved-goal,
+    crc64_fold-returns-goal
+from Rattle.crc64.specs use crc64_fold_spec, crc64_step_byte, idx
+from std.List use List
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+fold_step : (poly state : ℕ) → (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → crc64_fold_spec poly state xs off rem
+    ≡ crc64_fold_spec poly (crc64_step_byte poly state (idx xs off)) xs (off + 1) (rem - 1)
+unfolding crc64_fold_spec
+fold_step _ _ _ _ zero h = absurd (omega h)
+fold_step _ _ _ _ (suc _) _ = grind default_tactic
+
+pub crc64_fold-loop-rem-preserved : crc64_fold-loop-rem-preserved-goal
+unfolding crc64_fold_spec
+crc64_fold-loop-rem-preserved known =
+  let hs = fold_step known.args.poly known.loop-rem.state known.args.data.now known.loop-rem.off known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub crc64_fold-returns : crc64_fold-returns-goal
+unfolding crc64_fold_spec
+crc64_fold-returns known = grind default_tactic

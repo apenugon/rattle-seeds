@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌
+from Rattle.crc64.crate.given {𝓁} use crc64_fold-given
+from Rattle.crc64.specs use crc64_fold_spec
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub crc64_fold : crc64_fold-given
+crc64_fold = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.data.now)
+      × (crc64_fold_spec now.args.poly now.state now.args.data.now now.off now.rem
+         ≡ crc64_fold_spec now.args.poly now.args.state now.args.data.now 0 (length now.args.data.now));
+  loop-rem-measure = λ now. now.rem;
+}

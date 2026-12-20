@@ -1,0 +1,76 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification of reflected CRC-64:
+--   * CRC-64/NVME (Rocksoft / NVMe 2.0 / AWS S3 / Linux kernel): poly 0x9a6c9329ac4bc9b5
+--   * CRC-64/XZ (ECMA-182 / .xz): poly 0xc96c5795d7870f42
+--   * Arbitrary reflected 64-bit polynomial `crc64_with_poly`
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub POLY_NVME : ℕ
+POLY_NVME = 0x9a6c9329ac4bc9b5
+
+abbrev pub POLY_XZ : ℕ
+POLY_XZ = 0xc96c5795d7870f42
+
+abbrev pub CRC64_INIT : ℕ
+CRC64_INIT = 0xffffffffffffffff
+
+abbrev pub crc64_bit_step : ℕ → ℕ → ℕ
+crc64_bit_step poly c =
+  cond (eqb (bit_and c 1) 1) (bit_xor (c / 2) poly) (c / 2)
+
+abbrev pub crc64_byte_bits : ℕ → ℕ → ℕ
+crc64_byte_bits poly c =
+  let b1 = crc64_bit_step poly c in
+  let b2 = crc64_bit_step poly b1 in
+  let b3 = crc64_bit_step poly b2 in
+  let b4 = crc64_bit_step poly b3 in
+  let b5 = crc64_bit_step poly b4 in
+  let b6 = crc64_bit_step poly b5 in
+  let b7 = crc64_bit_step poly b6 in
+  crc64_bit_step poly b7
+
+abbrev pub crc64_step_byte : ℕ → ℕ → ℕ → ℕ
+crc64_step_byte poly crc b = crc64_byte_bits poly (bit_xor crc b)
+
+unfoldable pub crc64_fold_spec : ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ
+crc64_fold_spec _ state _ _ zero = state
+crc64_fold_spec poly state xs off (suc rem) =
+  crc64_fold_spec poly (crc64_step_byte poly state (idx xs off)) xs (off + 1) rem
+
+abbrev pub crc64_finalize_spec : ℕ → ℕ
+crc64_finalize_spec state = bit_xor state CRC64_INIT
+
+abbrev pub crc64_with_poly_spec : ℕ → List ℕ → ℕ
+crc64_with_poly_spec poly xs =
+  crc64_finalize_spec (crc64_fold_spec poly CRC64_INIT xs 0 (length xs))
+
+abbrev pub crc64_update_with_poly_spec : ℕ → ℕ → List ℕ → ℕ
+crc64_update_with_poly_spec poly running xs =
+  crc64_finalize_spec (crc64_fold_spec poly (crc64_finalize_spec running) xs 0 (length xs))
+
+abbrev pub crc64_nvme_spec : List ℕ → ℕ
+crc64_nvme_spec xs = crc64_with_poly_spec POLY_NVME xs
+
+abbrev pub crc64_xz_spec : List ℕ → ℕ
+crc64_xz_spec xs = crc64_with_poly_spec POLY_XZ xs
+
+abbrev pub byte_at : ℕ → ℕ → ℕ
+byte_at x s = (x / 2 ^ s) % 256
+
+-- AWS S3 x-amz-checksum-crc64nvme 8-byte big-endian wire encoding
+abbrev pub crc64_nvme_bytes_be_spec : List ℕ → List ℕ
+crc64_nvme_bytes_be_spec xs =
+  let c = crc64_nvme_spec xs in
+  byte_at c 56 ∷ byte_at c 48 ∷ byte_at c 40 ∷ byte_at c 32 ∷
+  byte_at c 24 ∷ byte_at c 16 ∷ byte_at c 8 ∷ byte_at c 0 ∷ []
