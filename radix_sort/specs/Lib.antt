@@ -1,18 +1,131 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from std.List use List
-from native.List use get_elem?, length
-from std.Option use some
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, Perm, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
--- Adjacent non-decreasing predicate over a prefix of length `k` of a `u64`/`u32` list.
-abbrev pub SortedPrefix : List ℕ → ℕ → Type 0
-SortedPrefix xs k =
-  (i : ℕ) → (i + 1 < k) → (a b : ℕ) →
-    get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → a ≤ b
+-- ===========================================================================
+-- Sortedness predicates (u32 / u64 / i64)
+-- ===========================================================================
 
--- Full list sortedness predicate for unsigned integer slices.
-abbrev pub IsSortedNat : List ℕ → Type 0
-IsSortedNat xs = SortedPrefix xs (length xs)
+abbrev pub is_sorted_nat : List ℕ → Bool
+is_sorted_nat [] = true
+is_sorted_nat (_ ∷ []) = true
+is_sorted_nat (x ∷ y ∷ rest) = leb x y && is_sorted_nat (y ∷ rest)
+
+abbrev pub int_leb : ℤ → ℤ → Bool
+int_leb (pos a) (pos b) = leb a b
+int_leb (pos _) (negsuc _) = false
+int_leb (negsuc _) (pos _) = true
+int_leb (negsuc a) (negsuc b) = leb b a
+
+abbrev pub is_sorted_int : List ℤ → Bool
+is_sorted_int [] = true
+is_sorted_int (_ ∷ []) = true
+is_sorted_int (x ∷ y ∷ rest) = int_leb x y && is_sorted_int (y ∷ rest)
+
+-- ===========================================================================
+-- Exact binary search specification
+-- ===========================================================================
+
+abbrev pub bsearch_go : ℕ → ℕ → ℕ → List ℕ → ℕ → Option ℕ
+bsearch_go zero _ _ _ _ = none
+bsearch_go (suc fuel) lo hi xs target =
+  cond (ltb lo hi)
+    (let mid = lo + (hi - lo) / 2 in
+     let v = get_or xs mid 0 in
+     cond (eqb v target)
+       (some mid)
+       (cond (ltb v target)
+         (bsearch_go fuel (mid + 1) hi xs target)
+         (bsearch_go fuel lo mid xs target)))
+    none
+
+abbrev pub bsearch_spec : List ℕ → ℕ → Option ℕ
+bsearch_spec xs target = bsearch_go (length xs) 0 (length xs) xs target
+
+-- ===========================================================================
+-- 11-bit LSD Radix Sort mathematical specification
+-- ===========================================================================
+
+abbrev pub digit11 : ℕ → ℕ → ℕ
+digit11 shift v = (v / (2 ^ shift)) % 2048
+
+abbrev pub filter_bucket : ℕ → ℕ → List ℕ → List ℕ
+filter_bucket _ _ [] = []
+filter_bucket shift b (x ∷ xs) =
+  cond (eqb (digit11 shift x) b)
+    (x ∷ filter_bucket shift b xs)
+    (filter_bucket shift b xs)
+
+abbrev pub hist_count : ℕ → ℕ → List ℕ → ℕ
+hist_count shift b xs = length (filter_bucket shift b xs)
+
+-- Exclusive prefix sum of bucket counts for buckets 0 .. b-1.
+abbrev pub bucket_start : ℕ → ℕ → List ℕ → ℕ
+bucket_start _ zero _ = 0
+bucket_start shift (suc b) xs = bucket_start shift b xs + hist_count shift b xs
+
+-- Concatenates buckets [b .. b + k) in ascending bucket order.
+abbrev pub concat_buckets : ℕ → ℕ → ℕ → List ℕ → List ℕ
+concat_buckets _ _ zero _ = []
+concat_buckets shift b (suc k) xs =
+  filter_bucket shift b xs ++ concat_buckets shift (suc b) k xs
+
+-- Single stable 11-bit counting-sort pass at bit offset `shift`.
+-- Marked `unfoldable` so tactics treat `radix_pass_spec` as an atomic pass
+-- rather than expanding 2048 bucket concatenations during rewriting.
+unfoldable pub radix_pass_spec : ℕ → List ℕ → List ℕ
+radix_pass_spec shift xs = concat_buckets shift 0 2048 xs
+
+-- 3-pass 11-bit LSD radix sort for u32 (covers bits 0..32).
+abbrev pub sort_u32_spec : List ℕ → List ℕ
+sort_u32_spec xs =
+  radix_pass_spec 22 (radix_pass_spec 11 (radix_pass_spec 0 xs))
+
+-- 6-pass 11-bit LSD radix sort for u64 (covers bits 0..63).
+abbrev pub sort_u64_spec : List ℕ → List ℕ
+sort_u64_spec xs =
+  radix_pass_spec 55
+    (radix_pass_spec 44
+      (radix_pass_spec 33
+        (radix_pass_spec 22
+          (radix_pass_spec 11
+            (radix_pass_spec 0 xs)))))
+
+-- Order-preserving bijection between i64 ([-2^63, 2^63)) and u64 ([0, 2^64)).
+abbrev pub i64_to_u64_key : ℤ → ℕ
+i64_to_u64_key (pos n) = 2 ^ 63 + n
+i64_to_u64_key (negsuc m) = 2 ^ 63 - suc m
+
+abbrev pub u64_key_to_i64 : ℕ → ℤ
+u64_key_to_i64 k =
+  cond (ltb k (2 ^ 63)) (negsuc ((2 ^ 63 - k) - 1)) (pos (k - 2 ^ 63))
+
+abbrev pub sort_i64_spec : List ℤ → List ℤ
+sort_i64_spec xs =
+  map u64_key_to_i64 (sort_u64_spec (map i64_to_u64_key xs))
+
+-- Helper predicate: every bucket `b < 2048` in `counts` equals `hist_count shift b xs`.
+abbrev pub IsHist : ℕ → List ℕ → List ℕ → Type 0
+IsHist shift xs counts =
+  (length counts ≡ 2048) ×
+  ((b : ℕ) → b < 2048 → get_or counts b 0 ≡ hist_count shift b xs)
+
+-- Helper predicate: every bucket `b < 2048` in `starts` equals `bucket_start shift b xs`.
+abbrev pub IsBucketStarts : ℕ → List ℕ → List ℕ → Type 0
+IsBucketStarts shift xs starts =
+  (length starts ≡ 2048) ×
+  ((b : ℕ) → b < 2048 → get_or starts b 0 ≡ bucket_start shift b xs)
+
+-- Predicate asserting all elements of `xs` (and any permutation `ys`) share one
+-- 11-bit digit at `shift`, so skipping the pass is mathematically identical.
+abbrev pub SingleBucket : ℕ → List ℕ → Type 0
+SingleBucket shift xs =
+  (ys : List ℕ) → Perm xs ys → radix_pass_spec shift ys ≡ ys

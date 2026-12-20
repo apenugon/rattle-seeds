@@ -5,12 +5,116 @@ from RattleGenerated.Prelude use ThisTarget
 
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Rattle.radix_sort.crate.given {𝓁} use binary_search_u64-given
-from Prim.Native.Nat use ◌-◌, ◌≤◌
-from native.List use length
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.radix_sort.crate.given {𝓁} use
+    binary_search_u64-given,
+    is_sorted_i64-given,
+    is_sorted_u32-given,
+    is_sorted_u64-given,
+    prefix_sum_2048-given,
+    scatter_u32_pass-given,
+    scatter_u64_pass-given,
+    sort_i64-given,
+    sort_u32-given,
+    sort_u64-given
+from Rattle.radix_sort.specs use
+    IsHist, SingleBucket, bsearch_go, bsearch_spec, bucket_start, filter_bucket,
+    hist_count, i64_to_u64_key, is_sorted_int, is_sorted_nat, u64_key_to_i64
+from native.List use get_elem?, get_or, length, take
+from std.Bool use true
+from std.List use List, map
+from std.Path use ◌≡◌
+
+abbrev pub is_sorted_u32 : is_sorted_u32-given
+is_sorted_u32 = record {
+  loop-i = λ now. is_sorted_nat (take (now.i + 1) now.args.data.now) ≡ true;
+}
+
+abbrev pub is_sorted_u64 : is_sorted_u64-given
+is_sorted_u64 = record {
+  loop-i = λ now. is_sorted_nat (take (now.i + 1) now.args.data.now) ≡ true;
+}
+
+abbrev pub is_sorted_i64 : is_sorted_i64-given
+is_sorted_i64 = record {
+  loop-i = λ now. is_sorted_int (take (now.i + 1) now.args.data.now) ≡ true;
+}
 
 abbrev pub binary_search_u64 : binary_search_u64-given
 binary_search_u64 = record {
-  loop-lo = λ now. (now.lo ≤ now.hi) × (now.hi ≤ length now.data.now);
+  loop-lo = λ now.
+    (now.lo ≤ now.hi) ×
+    (now.hi ≤ length now.data.now) ×
+    (bsearch_spec now.data.now now.target ≡ bsearch_go (now.hi - now.lo) now.lo now.hi now.data.now now.target);
   loop-lo-measure = λ now. now.hi - now.lo;
+}
+
+abbrev pub prefix_sum_2048 : prefix_sum_2048-given
+prefix_sum_2048 = record {
+  loop-i = λ now.
+    (length now.counts.old ≡ 2048) ×
+    ((shift : ℕ) → (xs : List ℕ) →
+      length xs ≡ now.args.n →
+      IsHist shift xs now.args.counts.old →
+      (now.sum ≡ bucket_start shift now.i xs) ×
+      ((b : ℕ) → b < now.i → get_or now.counts.old b 0 ≡ bucket_start shift b xs) ×
+      ((b : ℕ) → now.i ≤ b → b < 2048 → get_or now.counts.old b 0 ≡ hist_count shift b xs) ×
+      (now.single_bucket ≡ true → SingleBucket shift xs));
+}
+
+abbrev pub scatter_u32_pass : scatter_u32_pass-given
+scatter_u32_pass = record {
+  loop-i = λ now.
+    (length now.counts.old ≡ 2048) ×
+    ((b : ℕ) → b < 2048 →
+      get_or now.counts.old b 0 ≡
+        bucket_start now.args.shift b now.args.src.now +
+        hist_count now.args.shift b (take now.i now.args.src.now)) ×
+    ((b k : ℕ) → b < 2048 → k < hist_count now.args.shift b (take now.i now.args.src.now) →
+      get_elem? now.dst.old (bucket_start now.args.shift b now.args.src.now + k) ≡
+        get_elem? (filter_bucket now.args.shift b (take now.i now.args.src.now)) k);
+}
+
+abbrev pub scatter_u64_pass : scatter_u64_pass-given
+scatter_u64_pass = record {
+  loop-i = λ now.
+    (length now.counts.old ≡ 2048) ×
+    ((b : ℕ) → b < 2048 →
+      get_or now.counts.old b 0 ≡
+        bucket_start now.args.shift b now.args.src.now +
+        hist_count now.args.shift b (take now.i now.args.src.now)) ×
+    ((b k : ℕ) → b < 2048 → k < hist_count now.args.shift b (take now.i now.args.src.now) →
+      get_elem? now.dst.old (bucket_start now.args.shift b now.args.src.now + k) ≡
+        get_elem? (filter_bucket now.args.shift b (take now.i now.args.src.now)) k);
+}
+
+abbrev pub sort_u32 : sort_u32-given
+sort_u32 = record {
+  loop-i = λ now.
+    IsHist 0 (take now.i now.args.data.old) now.h0 ×
+    IsHist 11 (take now.i now.args.data.old) now.h1 ×
+    IsHist 22 (take now.i now.args.data.old) now.h2;
+  loop-i-then-in_tmp = λ now.
+    take now.i now.data.old ≡ take now.i now.ts.now;
+}
+
+abbrev pub sort_u64 : sort_u64-given
+sort_u64 = record {
+  loop-i = λ now.
+    IsHist 0 (take now.i now.args.data.old) now.h0 ×
+    IsHist 11 (take now.i now.args.data.old) now.h1 ×
+    IsHist 22 (take now.i now.args.data.old) now.h2 ×
+    IsHist 33 (take now.i now.args.data.old) now.h3 ×
+    IsHist 44 (take now.i now.args.data.old) now.h4 ×
+    IsHist 55 (take now.i now.args.data.old) now.h5;
+  loop-i-then-in_tmp = λ now.
+    take now.i now.data.old ≡ take now.i now.ts.now;
+}
+
+abbrev pub sort_i64 : sort_i64-given
+sort_i64 = record {
+  loop-i = λ now.
+    take now.i now.ks.old ≡ map i64_to_u64_key (take now.i now.args.data.old);
+  loop-i-2 = λ now.
+    take now.i now.data.old ≡ map u64_key_to_i64 (take now.i now.ks.old);
 }

@@ -1,1 +1,1906 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.radix_sort.crate.needs {𝓁} use
+    apply_pass_u32-returns-clause-unnamed-3-goal,
+    apply_pass_u64-returns-clause-unnamed-3-goal,
+    binary_search_u64-loop-lo-preserved-goal,
+    binary_search_u64-returns-then-v-target-goal,
+    is_sorted_i64-loop-i-preserved-goal,
+    is_sorted_i64-returns-goal,
+    is_sorted_i64-returns-then-data-data-goal,
+    is_sorted_u32-loop-i-preserved-goal,
+    is_sorted_u32-returns-goal,
+    is_sorted_u32-returns-then-data-data-goal,
+    is_sorted_u64-loop-i-preserved-goal,
+    is_sorted_u64-returns-goal,
+    is_sorted_u64-returns-then-data-data-goal,
+    prefix_sum_2048-loop-i-preserved-goal,
+    prefix_sum_2048-returns-clause-unnamed-2-goal,
+    scatter_u32_pass-in_bounds-dst-goal,
+    scatter_u32_pass-loop-i-preserved-goal,
+    scatter_u32_pass-overflow_add-counts-goal,
+    scatter_u32_pass-returns-goal,
+    scatter_u64_pass-in_bounds-dst-goal,
+    scatter_u64_pass-loop-i-preserved-goal,
+    scatter_u64_pass-overflow_add-counts-goal,
+    scatter_u64_pass-returns-goal,
+    sort_i64-loop-i-2-preserved-goal,
+    sort_i64-loop-i-preserved-goal,
+    sort_i64-returns-clause-unnamed-2-goal,
+    sort_i64-returns-clause-unnamed-3-goal,
+    sort_i64-returns-goal,
+    sort_i64-returns-then-n-le1-clause-unnamed-3-goal,
+    sort_i64-returns-then-n-le1-goal,
+    sort_u32-apply_pass_u32-2-requires-goal,
+    sort_u32-apply_pass_u32-3-requires-goal,
+    sort_u32-apply_pass_u32-requires-goal,
+    sort_u32-in_bounds-data-2-goal,
+    sort_u32-in_bounds-ts-goal,
+    sort_u32-loop-i-init-goal,
+    sort_u32-loop-i-preserved-goal,
+    sort_u32-loop-i-then-in_tmp-preserved-goal,
+    sort_u32-overflow_add-h0-goal,
+    sort_u32-overflow_add-h1-goal,
+    sort_u32-overflow_add-h2-goal,
+    sort_u32-returns-clause-unnamed-2-goal,
+    sort_u32-returns-clause-unnamed-3-goal,
+    sort_u32-returns-goal,
+    sort_u32-returns-then-n-le1-clause-unnamed-3-goal,
+    sort_u32-returns-then-n-le1-goal,
+    sort_u64-apply_pass_u64-2-requires-goal,
+    sort_u64-apply_pass_u64-3-requires-goal,
+    sort_u64-apply_pass_u64-4-requires-goal,
+    sort_u64-apply_pass_u64-5-requires-goal,
+    sort_u64-apply_pass_u64-6-requires-goal,
+    sort_u64-apply_pass_u64-requires-goal,
+    sort_u64-in_bounds-data-2-goal,
+    sort_u64-in_bounds-ts-goal,
+    sort_u64-loop-i-init-goal,
+    sort_u64-loop-i-preserved-goal,
+    sort_u64-loop-i-then-in_tmp-preserved-goal,
+    sort_u64-overflow_add-h0-goal,
+    sort_u64-overflow_add-h1-goal,
+    sort_u64-overflow_add-h2-goal,
+    sort_u64-overflow_add-h3-goal,
+    sort_u64-overflow_add-h4-goal,
+    sort_u64-overflow_add-h5-goal,
+    sort_u64-returns-clause-unnamed-2-goal,
+    sort_u64-returns-clause-unnamed-3-goal,
+    sort_u64-returns-goal,
+    sort_u64-returns-then-n-le1-clause-unnamed-3-goal,
+    sort_u64-returns-then-n-le1-goal
+from Rattle.radix_sort.specs use
+    IsBucketStarts, IsHist, SingleBucket, bsearch_go, bsearch_spec, bucket_start,
+    concat_buckets, digit11, filter_bucket, hist_count, i64_to_u64_key, int_leb,
+    is_sorted_int, is_sorted_nat, radix_pass_spec, sort_i64_spec, sort_u32_spec,
+    sort_u64_spec, u64_key_to_i64
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleLanguage.Target use address_space
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, leb, ltb
+from native.List use Perm-length-eq, drop, get_elem?, get_or, length, length-append, length-map, length-replicate, length-set, length-take_of_le, replicate, set, take
+from native.Nat use add-mul-mod_self_right, div-add-mod, mul_comm
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, Perm, Permᴰ, [], append-nil, map, perm_middle, ◌++◌, ◌∷◌
+use std.List.Perm as P
+use std.List.Permᴰ as PD
+from std.Logic use inl as linl, inr as linr, ∥∥₁_map, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ===========================================================================
+-- Section 1: List extensionality, take/set, sortedness, and binary search
+-- ===========================================================================
+
+cond_split : {A : Type 0} → (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+cond_split true ft _ = ft refl
+cond_split false _ ff = ff refl
+
+get_or_of_get_elem : (xs : List ℕ) → (i v : ℕ) → get_elem? xs i ≡ some v → get_or xs i 0 ≡ v
+get_or_of_get_elem [] _ _ h = grind_qf
+get_or_of_get_elem (_ ∷ _) zero _ h = grind_qf
+get_or_of_get_elem (_ ∷ xs) (suc i) v h = get_or_of_get_elem xs i v h
+
+list_ext : {A : Type 0} → (xs ys : List A) →
+  length xs ≡ length ys →
+  ((i : ℕ) → i < length xs → get_elem? xs i ≡ get_elem? ys i) →
+  xs ≡ ys
+list_ext [] [] _ _ = refl
+list_ext [] (_ ∷ _) hl _ = grind_qf
+list_ext (_ ∷ _) [] hl _ = grind_qf
+list_ext (x ∷ xs) (y ∷ ys) hl h =
+  let h0 : some x ≡ some y = h 0 grind_qf in
+  let hxy : x ≡ y = grind_qf only (h0) in
+  let htl : xs ≡ ys = list_ext xs ys grind_qf (λ i hi. h (suc i) grind_qf) in
+  grind_qf only (hxy, htl)
+
+take_all : {A : Type 0} → (xs : List A) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+take_suc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+  get_elem? xs i ≡ some v →
+  take (i + 1) xs ≡ take i xs ++ (v ∷ [])
+take_suc [] _ _ h = grind_qf
+take_suc (x ∷ xs) zero v h = grind_qf
+take_suc (x ∷ xs) (suc i) v h =
+  let ih = take_suc xs i v h in
+  grind_qf only (ih)
+
+take_set_suc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+  i < length xs →
+  take (i + 1) (set xs i v) ≡ take i xs ++ (v ∷ [])
+take_set_suc [] _ _ h = grind_qf
+take_set_suc (x ∷ xs) zero v _ = refl
+take_set_suc (x ∷ xs) (suc i) v h =
+  let ih = take_set_suc xs i v grind_qf in
+  grind_qf only (ih)
+
+map_append : {A B : Type 0} → (f : A → B) → (xs ys : List A) →
+  map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_append _ [] _ = refl
+map_append f (x ∷ xs) ys = ap (λ t. f x ∷ t) (map_append f xs ys)
+
+get_elem?_append_left : {A : Type 0} → (xs ys : List A) → (i : ℕ) →
+  i < length xs →
+  get_elem? (xs ++ ys) i ≡ get_elem? xs i
+get_elem?_append_left [] _ _ h = grind_qf
+get_elem?_append_left (x ∷ xs) ys zero _ = refl
+get_elem?_append_left (x ∷ xs) ys (suc i) h = get_elem?_append_left xs ys i grind_qf
+
+get_elem?_append_right : {A : Type 0} → (xs ys : List A) → (k : ℕ) →
+  get_elem? (xs ++ ys) (length xs + k) ≡ get_elem? ys k
+get_elem?_append_right [] ys k = grind_qf
+get_elem?_append_right (x ∷ xs) ys k =
+  let ih = get_elem?_append_right xs ys k in
+  grind_qf only (ih)
+
+get_elem?_set_same : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+  i < length xs →
+  get_elem? (set xs i v) i ≡ some v
+get_elem?_set_same [] _ _ h = grind_qf
+get_elem?_set_same (_ ∷ _) zero _ _ = refl
+get_elem?_set_same (_ ∷ xs) (suc i) v h = get_elem?_set_same xs i v grind_qf
+
+get_elem?_set_other : {A : Type 0} → (xs : List A) → (i j : ℕ) → (v : A) →
+  ¬ (i ≡ j) →
+  get_elem? (set xs i v) j ≡ get_elem? xs j
+get_elem?_set_other [] _ _ _ _ = refl
+get_elem?_set_other (_ ∷ _) zero zero _ h = grind_qf
+get_elem?_set_other (_ ∷ _) zero (suc _) _ _ = refl
+get_elem?_set_other (_ ∷ _) (suc _) zero _ _ = refl
+get_elem?_set_other (_ ∷ xs) (suc i) (suc j) v h = get_elem?_set_other xs i j v grind_qf
+
+get_or_set_same : (xs : List ℕ) → (i v : ℕ) → i < length xs → get_or (set xs i v) i 0 ≡ v
+get_or_set_same [] _ _ h = grind_qf
+get_or_set_same (_ ∷ _) zero _ _ = refl
+get_or_set_same (_ ∷ xs) (suc i) v h = get_or_set_same xs i v grind_qf
+
+get_or_set_other : (xs : List ℕ) → (i j v : ℕ) → ¬ (i ≡ j) → get_or (set xs i v) j 0 ≡ get_or xs j 0
+get_or_set_other [] _ _ _ _ = refl
+get_or_set_other (_ ∷ _) zero zero _ h = grind_qf
+get_or_set_other (_ ∷ _) zero (suc _) _ _ = refl
+get_or_set_other (_ ∷ _) (suc _) zero _ _ = refl
+get_or_set_other (_ ∷ xs) (suc i) (suc j) v h = get_or_set_other xs i j v grind_qf
+
+get_or_replicate : (n i v : ℕ) → i < n → get_or (replicate n v) i 0 ≡ v
+unfolding replicate
+get_or_replicate zero _ _ h = grind_qf
+get_or_replicate (suc n) zero v _ = refl
+get_or_replicate (suc n) (suc i) v h = get_or_replicate n i v grind_qf
+
+-- Sortedness helpers (nat)
+is_sorted_nat_false_of_inv : (xs : List ℕ) → (i a b : ℕ) →
+  get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → b < a →
+  is_sorted_nat xs ≡ false
+is_sorted_nat_false_of_inv [] _ _ _ h _ _ = grind_qf
+is_sorted_nat_false_of_inv (_ ∷ []) _ _ _ _ h2 _ = grind_qf
+is_sorted_nat_false_of_inv (x ∷ y ∷ rest) zero a b h1 h2 hlt = grind_qf
+is_sorted_nat_false_of_inv (x ∷ y ∷ rest) (suc i) a b h1 h2 hlt =
+  let ih = is_sorted_nat_false_of_inv (y ∷ rest) i a b h1 (grind_qf only (h2)) hlt in
+  grind_qf only (ih)
+
+is_sorted_nat_step : (xs : List ℕ) → (i a b : ℕ) →
+  is_sorted_nat (take (i + 1) xs) ≡ true →
+  get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → a ≤ b →
+  is_sorted_nat (take (i + 2) xs) ≡ true
+is_sorted_nat_step [] _ _ _ _ h1 _ _ = grind_qf
+is_sorted_nat_step (_ ∷ []) _ _ _ _ _ h2 _ = grind_qf
+is_sorted_nat_step (x ∷ y ∷ rest) zero a b _ h1 h2 hle = grind_qf
+is_sorted_nat_step (x ∷ y ∷ rest) (suc i) a b hs h1 h2 hle =
+  let ih = is_sorted_nat_step (y ∷ rest) i a b grind_qf h1 (grind_qf only (h2)) hle in
+  grind_qf only (hs, ih)
+
+-- Sortedness helpers (int)
+int_leb_false_of_gt : (a b : ℤ) → b <ℤ a → int_leb a b ≡ false
+int_leb_false_of_gt (pos m) (pos n) h = grind_qf
+int_leb_false_of_gt (pos m) (negsuc n) h = refl
+int_leb_false_of_gt (negsuc m) (pos n) h = grind_qf
+int_leb_false_of_gt (negsuc m) (negsuc n) h = grind_qf
+
+int_leb_true_of_le : (a b : ℤ) → a ≤ℤ b → int_leb a b ≡ true
+int_leb_true_of_le (pos m) (pos n) h = grind_qf
+int_leb_true_of_le (pos m) (negsuc n) h = grind_qf
+int_leb_true_of_le (negsuc m) (pos n) h = refl
+int_leb_true_of_le (negsuc m) (negsuc n) h = grind_qf
+
+is_sorted_int_false_of_inv : (xs : List ℤ) → (i : ℕ) → (a b : ℤ) →
+  get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → b <ℤ a →
+  is_sorted_int xs ≡ false
+is_sorted_int_false_of_inv [] _ _ _ h _ _ = grind_qf
+is_sorted_int_false_of_inv (_ ∷ []) _ _ _ _ h2 _ = grind_qf
+is_sorted_int_false_of_inv (x ∷ y ∷ rest) zero a b h1 h2 hlt =
+  let hf = int_leb_false_of_gt a b hlt in
+  grind_qf only (h1, h2, hf)
+is_sorted_int_false_of_inv (x ∷ y ∷ rest) (suc i) a b h1 h2 hlt =
+  let ih = is_sorted_int_false_of_inv (y ∷ rest) i a b h1 (grind_qf only (h2)) hlt in
+  grind_qf only (ih)
+
+is_sorted_int_step : (xs : List ℤ) → (i : ℕ) → (a b : ℤ) →
+  is_sorted_int (take (i + 1) xs) ≡ true →
+  get_elem? xs i ≡ some a → get_elem? xs (i + 1) ≡ some b → a ≤ℤ b →
+  is_sorted_int (take (i + 2) xs) ≡ true
+is_sorted_int_step [] _ _ _ _ h1 _ _ = grind_qf
+is_sorted_int_step (_ ∷ []) _ _ _ _ _ h2 _ = grind_qf
+is_sorted_int_step (x ∷ y ∷ rest) zero a b _ h1 h2 hle =
+  let ht = int_leb_true_of_le a b hle in
+  grind_qf only (h1, h2, ht)
+is_sorted_int_step (x ∷ y ∷ rest) (suc i) a b hs h1 h2 hle =
+  let ih = is_sorted_int_step (y ∷ rest) i a b grind_qf h1 (grind_qf only (h2)) hle in
+  grind_qf only (hs, ih)
+
+-- Binary search fuel independence
+bsearch_go_mono : (f1 f2 lo hi : ℕ) → (xs : List ℕ) → (target : ℕ) →
+  hi - lo ≤ f1 → hi - lo ≤ f2 →
+  bsearch_go f1 lo hi xs target ≡ bsearch_go f2 lo hi xs target
+bsearch_go_mono zero zero _ _ _ _ _ _ = refl
+bsearch_go_mono zero (suc _) lo hi _ _ h1 _ = grind_qf
+bsearch_go_mono (suc _) zero lo hi _ _ _ h2 = grind_qf
+bsearch_go_mono (suc f1) (suc f2) lo hi xs target h1 h2 =
+  let mid = lo + (hi - lo) / 2 in
+  let ih_r = bsearch_go_mono f1 f2 (mid + 1) hi xs target in
+  let ih_l = bsearch_go_mono f1 f2 lo mid xs target in
+  cond_split (ltb lo hi)
+    (λ hlt.
+      let v = get_or xs mid 0 in
+      cond_split (eqb v target)
+        (λ heq. grind_qf only (hlt, heq))
+        (λ hne.
+          cond_split (ltb v target)
+            (λ hvlt.
+              let hr = ih_r grind_qf grind_qf in
+              grind_qf only (hlt, hne, hvlt, hr))
+            (λ hvge.
+              let hl = ih_l grind_qf grind_qf in
+              grind_qf only (hlt, hne, hvge, hl))))
+    (λ hge. grind_qf only (hge))
+
+-- ===========================================================================
+-- Section 2: Counting-sort / Radix-pass algebra, Perm, and SingleBucket
+-- ===========================================================================
+
+filter_bucket_append : (s b : ℕ) → (xs ys : List ℕ) →
+  filter_bucket s b (xs ++ ys) ≡ filter_bucket s b xs ++ filter_bucket s b ys
+filter_bucket_append _ _ [] _ = refl
+filter_bucket_append s b (x ∷ xs) ys =
+  let ih = filter_bucket_append s b xs ys in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht. grind_qf only (ht, ih))
+    (λ hf. grind_qf only (hf, ih))
+
+hist_count_append : (s b : ℕ) → (xs ys : List ℕ) →
+  hist_count s b (xs ++ ys) ≡ hist_count s b xs + hist_count s b ys
+hist_count_append s b xs ys =
+  let hf = filter_bucket_append s b xs ys in
+  let hl = length-append (filter_bucket s b xs) (filter_bucket s b ys) in
+  grind_qf only (hf, hl)
+
+filter_bucket_snoc : (s b v : ℕ) → (xs : List ℕ) →
+  filter_bucket s b (xs ++ (v ∷ [])) ≡
+    cond (eqb (digit11 s v) b) (filter_bucket s b xs ++ (v ∷ [])) (filter_bucket s b xs)
+filter_bucket_snoc s b v xs =
+  let hf = filter_bucket_append s b xs (v ∷ []) in
+  let hnil = append-nil (filter_bucket s b xs) in
+  cond_split (eqb (digit11 s v) b)
+    (λ ht. grind_qf only (hf, ht))
+    (λ hf2. grind_qf only (hf, hf2, hnil))
+
+hist_count_snoc : (s b v : ℕ) → (xs : List ℕ) →
+  hist_count s b (xs ++ (v ∷ [])) ≡
+    hist_count s b xs + cond (eqb (digit11 s v) b) 1 0
+hist_count_snoc s b v xs =
+  let hf = filter_bucket_snoc s b v xs in
+  let hl = length-append (filter_bucket s b xs) (v ∷ []) in
+  cond_split (eqb (digit11 s v) b)
+    (λ ht. grind_qf only (hf, ht, hl))
+    (λ hf2. grind_qf only (hf, hf2))
+
+bucket_start_nil : (s b : ℕ) → bucket_start s b [] ≡ 0
+bucket_start_nil _ zero = refl
+bucket_start_nil s (suc b) =
+  let ih = bucket_start_nil s b in
+  grind_qf only (ih)
+
+bucket_start_cons : (s k x : ℕ) → (xs : List ℕ) →
+  bucket_start s k (x ∷ xs) ≡ bucket_start s k xs + cond (ltb (digit11 s x) k) 1 0
+bucket_start_cons s zero x xs = grind_qf
+bucket_start_cons s (suc k) x xs =
+  let ih = bucket_start_cons s k x xs in
+  cond_split (eqb (digit11 s x) k)
+    (λ ht. grind_qf only (ih, ht))
+    (λ hf. grind_qf only (ih, hf))
+
+digit11_lt : (s x : ℕ) → digit11 s x < 2048
+digit11_lt s x = grind_qf
+
+bucket_start_2048 : (s : ℕ) → (xs : List ℕ) → bucket_start s 2048 xs ≡ length xs
+bucket_start_2048 s [] = bucket_start_nil s 2048
+bucket_start_2048 s (x ∷ xs) =
+  let hc = bucket_start_cons s 2048 x xs in
+  let ih = bucket_start_2048 s xs in
+  let hd_lt = digit11_lt s x in
+  let hd : ltb (digit11 s x) 2048 ≡ true = grind_qf only (hd_lt) in
+  let h1 : bucket_start s 2048 xs + cond (ltb (digit11 s x) 2048) 1 0 ≡ length xs + cond (ltb (digit11 s x) 2048) 1 0 =
+    ap (λ t. t + cond (ltb (digit11 s x) 2048) 1 0) ih in
+  let h2 : length xs + cond (ltb (digit11 s x) 2048) 1 0 ≡ length (x ∷ xs) = grind_qf only (hd) in
+  hc ∙ h1 ∙ h2
+
+bucket_start_mono : (s a b : ℕ) → (xs : List ℕ) → a ≤ b → bucket_start s a xs ≤ bucket_start s b xs
+bucket_start_mono _ a zero _ h = grind_qf
+bucket_start_mono s a (suc b) xs h =
+  cond_split (eqb a (suc b))
+    (λ ht. grind_qf only (ht))
+    (λ hf.
+      let ih = bucket_start_mono s a b xs grind_qf in
+      grind_qf only (ih))
+
+bucket_start_le_len : (s b : ℕ) → (xs : List ℕ) → b ≤ 2048 → bucket_start s b xs ≤ length xs
+bucket_start_le_len s b xs hb =
+  let hm = bucket_start_mono s b 2048 xs hb in
+  let h2 = bucket_start_2048 s xs in
+  grind_qf only (hm, h2)
+
+hist_count_le_len : (s b : ℕ) → (xs : List ℕ) → hist_count s b xs ≤ length xs
+hist_count_le_len _ _ [] = grind_qf
+hist_count_le_len s b (x ∷ xs) =
+  let ih = hist_count_le_len s b xs in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht. grind_qf only (ht, ih))
+    (λ hf. grind_qf only (hf, ih))
+
+take_drop_split : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+  get_elem? xs i ≡ some v →
+  xs ≡ take i xs ++ (v ∷ drop (i + 1) xs)
+take_drop_split [] _ _ h = grind_qf
+take_drop_split (x ∷ xs) zero v h = grind_qf
+take_drop_split (x ∷ xs) (suc i) v h =
+  let ih = take_drop_split xs i v h in
+  grind_qf only (ih)
+
+hist_count_take_lt : (s : ℕ) → (xs : List ℕ) → (i v : ℕ) →
+  get_elem? xs i ≡ some v →
+  hist_count s (digit11 s v) (take i xs) < hist_count s (digit11 s v) xs
+hist_count_take_lt s xs i v hg =
+  let hsp = take_drop_split xs i v hg in
+  let ha = hist_count_append s (digit11 s v) (take i xs) (v ∷ drop (i + 1) xs) in
+  grind_qf only (hsp, ha)
+
+bucket_ranges_disjoint : (s b1 b2 k1 k2 : ℕ) → (xs : List ℕ) →
+  ¬ (b1 ≡ b2) →
+  k1 < hist_count s b1 xs →
+  k2 < hist_count s b2 xs →
+  ¬ (bucket_start s b1 xs + k1 ≡ bucket_start s b2 xs + k2)
+bucket_ranges_disjoint s b1 b2 k1 k2 xs hne hk1 hk2 =
+  cond_split (ltb b1 b2)
+    (λ hlt.
+      let hm = bucket_start_mono s (suc b1) b2 xs grind_qf in
+      grind_qf only (hm, hk1))
+    (λ hge.
+      let hm = bucket_start_mono s (suc b2) b1 xs grind_qf in
+      grind_qf only (hm, hk2))
+
+concat_buckets_len : (s b k : ℕ) → (xs : List ℕ) →
+  length (concat_buckets s b k xs) ≡ bucket_start s (b + k) xs - bucket_start s b xs
+concat_buckets_len _ _ zero _ = grind_qf
+concat_buckets_len s b (suc k) xs =
+  let ih = concat_buckets_len s (suc b) k xs in
+  let hl = length-append (filter_bucket s b xs) (concat_buckets s (suc b) k xs) in
+  let hm = bucket_start_mono s (suc b) (suc b + k) xs grind_qf in
+  grind_qf only (ih, hl, hm)
+
+radix_pass_len : (s : ℕ) → (xs : List ℕ) → length (radix_pass_spec s xs) ≡ length xs
+unfolding radix_pass_spec
+radix_pass_len s xs =
+  let hl = concat_buckets_len s 0 2048 xs in
+  let h2 = bucket_start_2048 s xs in
+  grind_qf only (hl, h2)
+
+concat_buckets_lookup : (s b0 k b idx : ℕ) → (xs : List ℕ) →
+  b0 ≤ b → b < b0 + k → idx < hist_count s b xs →
+  get_elem? (concat_buckets s b0 k xs) ((bucket_start s b xs - bucket_start s b0 xs) + idx)
+    ≡ get_elem? (filter_bucket s b xs) idx
+concat_buckets_lookup s b0 zero b idx xs hle hlt _ = grind_qf only (hle, hlt)
+concat_buckets_lookup s b0 (suc k) b idx xs hle hlt hidx =
+  cond_split (eqb b0 b)
+    (λ heq.
+      let hg = get_elem?_append_left (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs) idx grind_qf in
+      grind_qf only (heq, hg))
+    (λ hne.
+      let hm = bucket_start_mono s (suc b0) b xs grind_qf in
+      let off = (bucket_start s b xs - bucket_start s (suc b0) xs) + idx in
+      let hr = get_elem?_append_right (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs) off in
+      let ih = concat_buckets_lookup s (suc b0) k b idx xs grind_qf grind_qf hidx in
+      grind_qf only (hm, hr, ih))
+
+radix_pass_lookup : (s b k : ℕ) → (xs : List ℕ) →
+  b < 2048 → k < hist_count s b xs →
+  get_elem? (radix_pass_spec s xs) (bucket_start s b xs + k) ≡ get_elem? (filter_bucket s b xs) k
+unfolding radix_pass_spec
+radix_pass_lookup s b k xs hb hk =
+  let hlk = concat_buckets_lookup s 0 2048 b k xs grind_qf hb hk in
+  let h0 : (bucket_start s b xs - bucket_start s 0 xs) + k ≡ bucket_start s b xs + k = omega in
+  subst (λ idx. get_elem? (concat_buckets s 0 2048 xs) idx ≡ get_elem? (filter_bucket s b xs) k) h0 hlk
+
+find_bucket : (s k p : ℕ) → (xs : List ℕ) →
+  p < bucket_start s k xs →
+  (b : ℕ) × (b < k) × (bucket_start s b xs ≤ p) × (p < bucket_start s (suc b) xs)
+find_bucket _ zero _ _ hp = grind_qf
+find_bucket s (suc k) p xs hp =
+  cond_split (ltb p (bucket_start s k xs))
+    (λ hlt.
+      let r = find_bucket s k p xs grind_qf in
+      (r.0, grind_qf only (r.1), r.2, r.3))
+    (λ hge. (k, grind_qf, grind_qf only (hge), hp))
+
+filter_bucket_eq_self : (s b : ℕ) → (xs : List ℕ) →
+  hist_count s b xs ≡ length xs →
+  filter_bucket s b xs ≡ xs
+filter_bucket_eq_self _ _ [] _ = refl
+filter_bucket_eq_self s b (x ∷ xs) h =
+  let hle = hist_count_le_len s b xs in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht.
+      let ih = filter_bucket_eq_self s b xs grind_qf in
+      grind_qf only (ht, ih))
+    (λ hf. grind_qf only (hf, h, hle))
+
+filter_bucket_empty_of_other : (s b1 b2 : ℕ) → (xs : List ℕ) →
+  ¬ (b1 ≡ b2) → hist_count s b1 xs ≡ length xs →
+  filter_bucket s b2 xs ≡ []
+filter_bucket_empty_of_other _ _ _ [] _ _ = refl
+filter_bucket_empty_of_other s b1 b2 (x ∷ xs) hne h =
+  let hle = hist_count_le_len s b1 xs in
+  cond_split (eqb (digit11 s x) b1)
+    (λ ht.
+      let ih = filter_bucket_empty_of_other s b1 b2 xs hne grind_qf in
+      grind_qf only (ht, hne, ih))
+    (λ hf. grind_qf only (hf, h, hle))
+
+concat_buckets_single : (s b0 k b_star : ℕ) → (xs : List ℕ) →
+  hist_count s b_star xs ≡ length xs →
+  concat_buckets s b0 k xs ≡ cond (leb b0 b_star && ltb b_star (b0 + k)) xs []
+concat_buckets_single _ _ zero _ _ _ = grind_qf
+concat_buckets_single s b0 (suc k) b_star xs h =
+  let ih = concat_buckets_single s (suc b0) k b_star xs h in
+  cond_split (eqb b0 b_star)
+    (λ heq.
+      let hself = filter_bucket_eq_self s b_star xs h in
+      let hnil = append-nil xs in
+      grind_qf only (heq, hself, ih, hnil))
+    (λ hne.
+      let hemp = filter_bucket_empty_of_other s b_star b0 xs grind_qf h in
+      grind_qf only (hne, hemp, ih))
+
+radix_pass_single_eq : (s b_star : ℕ) → (xs : List ℕ) →
+  b_star < 2048 → hist_count s b_star xs ≡ length xs →
+  radix_pass_spec s xs ≡ xs
+unfolding radix_pass_spec
+radix_pass_single_eq s b_star xs hb h =
+  let hc = concat_buckets_single s 0 2048 b_star xs h in
+  let hcond : cond (leb 0 b_star && ltb b_star (0 + 2048)) xs [] ≡ xs = grind_qf only (hb) in
+  hc ∙ hcond
+
+radix_pass_le1 : (s : ℕ) → (xs : List ℕ) → length xs ≤ 1 → radix_pass_spec s xs ≡ xs
+radix_pass_le1 s [] _ =
+  let hlen = radix_pass_len s [] in
+  list_ext (radix_pass_spec s []) [] hlen (λ i hi. grind_qf)
+radix_pass_le1 s (x ∷ []) _ =
+  radix_pass_single_eq s (digit11 s x) (x ∷ []) grind_qf grind_qf
+radix_pass_le1 _ (_ ∷ _ ∷ _) h = grind_qf
+
+-- Permutation algebra
+perm_filter_bucket_D : (s b : ℕ) → {xs ys : List ℕ} →
+  Permᴰ xs ys → Permᴰ (filter_bucket s b xs) (filter_bucket s b ys)
+perm_filter_bucket_D _ _ Permᴰ.nil = Permᴰ.nil
+perm_filter_bucket_D s b (Permᴰ.cons {a} {b = a'} {l₁ = l1} {l₂ = l2} heq d) =
+  let ih = perm_filter_bucket_D s b d in
+  cond_split (eqb (digit11 s a) b)
+    (λ ht.
+      let ht' : eqb (digit11 s a') b ≡ true = grind_qf only (heq, ht) in
+      subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym (grind_qf only (ht, ht'))) (Permᴰ.cons heq ih))
+    (λ hf.
+      let hf' : eqb (digit11 s a') b ≡ false = grind_qf only (heq, hf) in
+      subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym (grind_qf only (hf, hf'))) ih)
+perm_filter_bucket_D s b (Permᴰ.swap {a} {b = c} {a'} {b' = c'} {l} h1 h2) =
+  cond_split (eqb (digit11 s a) b)
+    (λ ha.
+      let hc' : eqb (digit11 s c') b ≡ true = grind_qf only (h1, ha) in
+      cond_split (eqb (digit11 s c) b)
+        (λ hc.
+          let ha' : eqb (digit11 s a') b ≡ true = grind_qf only (h2, hc) in
+          let hfb : (filter_bucket s b (a ∷ c ∷ l), filter_bucket s b (a' ∷ c' ∷ l)) ≡ (a ∷ c ∷ filter_bucket s b l, a' ∷ c' ∷ filter_bucket s b l) = grind_qf only (ha, hc, ha', hc') in
+          subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym hfb) (Permᴰ.swap {l = filter_bucket s b l} h1 h2))
+        (λ hc.
+          let ha' : eqb (digit11 s a') b ≡ false = grind_qf only (h2, hc) in
+          subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym (grind_qf only (ha, hc, ha', hc'))) (Permᴰ.cons h1 (PD.refl (filter_bucket s b l)))))
+    (λ ha.
+      let hc' : eqb (digit11 s c') b ≡ false = grind_qf only (h1, ha) in
+      cond_split (eqb (digit11 s c) b)
+        (λ hc.
+          let ha' : eqb (digit11 s a') b ≡ true = grind_qf only (h2, hc) in
+          subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym (grind_qf only (ha, hc, ha', hc'))) (Permᴰ.cons h2 (PD.refl (filter_bucket s b l))))
+        (λ hc.
+          let ha' : eqb (digit11 s a') b ≡ false = grind_qf only (h2, hc) in
+          subst (λ (p : List ℕ × List ℕ). Permᴰ p.0 p.1) (sym (grind_qf only (ha, hc, ha', hc'))) (PD.refl (filter_bucket s b l))))
+perm_filter_bucket_D s b (Permᴰ.trans d1 d2) =
+  Permᴰ.trans (perm_filter_bucket_D s b d1) (perm_filter_bucket_D s b d2)
+
+perm_filter_bucket : (s b : ℕ) → {xs ys : List ℕ} →
+  Perm xs ys → Perm (filter_bucket s b xs) (filter_bucket s b ys)
+perm_filter_bucket s b p = ∥∥₁_map p (perm_filter_bucket_D s b)
+
+perm_hist_count : (s b : ℕ) → {xs ys : List ℕ} →
+  Perm xs ys → hist_count s b xs ≡ hist_count s b ys
+perm_hist_count s b p = Perm-length-eq (perm_filter_bucket s b p)
+
+perm_bucket_start : (s b : ℕ) → {xs ys : List ℕ} →
+  Perm xs ys → bucket_start s b xs ≡ bucket_start s b ys
+perm_bucket_start _ zero _ = refl
+perm_bucket_start s (suc b) p =
+  let ih = perm_bucket_start s b p in
+  let hc = perm_hist_count s b p in
+  grind_qf only (ih, hc)
+
+perm_is_bucket_starts : (s : ℕ) → {xs ys : List ℕ} → (starts : List ℕ) →
+  Perm xs ys → IsBucketStarts s xs starts → IsBucketStarts s ys starts
+perm_is_bucket_starts s starts p h =
+  (h.0, λ b hb. h.1 b hb ∙ perm_bucket_start s b p)
+
+perm_single_bucket : (s : ℕ) → {xs ys : List ℕ} →
+  Perm xs ys → SingleBucket s xs → SingleBucket s ys
+perm_single_bucket _ p hsb = λ zs hp. hsb zs (P.trans p hp)
+
+single_bucket_of_count : (s b_star : ℕ) → (xs : List ℕ) →
+  b_star < 2048 → hist_count s b_star xs ≡ length xs →
+  SingleBucket s xs
+single_bucket_of_count s b_star xs hb hc =
+  λ ys hp.
+    let hlen = Perm-length-eq hp in
+    let hcy = sym (perm_hist_count s b_star hp) ∙ hc ∙ hlen in
+    radix_pass_single_eq s b_star ys hb hcy
+
+concat_buckets_cons_outside : (s b0 k x : ℕ) → (xs : List ℕ) →
+  (digit11 s x < b0) ⊎ (b0 + k ≤ digit11 s x) →
+  concat_buckets s b0 k (x ∷ xs) ≡ concat_buckets s b0 k xs
+concat_buckets_cons_outside _ _ zero _ _ _ = refl
+concat_buckets_cons_outside s b0 (suc k) x xs hor =
+  let hne : eqb (digit11 s x) b0 ≡ false =
+    elim hor [ | linl h1 ↦ grind_qf only (h1) | linr h2 ↦ grind_qf only (h2) ] in
+  let hor' : (digit11 s x < suc b0) ⊎ (suc b0 + k ≤ digit11 s x) =
+    elim hor [ | linl h1 ↦ linl (grind_qf only (h1)) | linr h2 ↦ linr (grind_qf only (h2)) ] in
+  let ih = concat_buckets_cons_outside s (suc b0) k x xs hor' in
+  grind_qf only (hne, ih)
+
+concat_buckets_cons_perm : (s b0 k x : ℕ) → (xs : List ℕ) →
+  b0 ≤ digit11 s x → digit11 s x < b0 + k →
+  Perm (x ∷ concat_buckets s b0 k xs) (concat_buckets s b0 k (x ∷ xs))
+concat_buckets_cons_perm s b0 zero x xs hle hlt = grind_qf only (hle, hlt)
+concat_buckets_cons_perm s b0 (suc k) x xs hle hlt =
+  cond_split (eqb (digit11 s x) b0)
+    (λ heq.
+      let hout = concat_buckets_cons_outside s (suc b0) k x xs (linl (grind_qf only (heq))) in
+      let hgoal : x ∷ concat_buckets s b0 (suc k) xs ≡ concat_buckets s b0 (suc k) (x ∷ xs) =
+        grind_qf only (heq, hout) in
+      subst (λ t. Perm (x ∷ concat_buckets s b0 (suc k) xs) t) hgoal (P.refl _))
+    (λ hne.
+      let ih = concat_buckets_cons_perm s (suc b0) k x xs grind_qf grind_qf in
+      let hmid : Perm (filter_bucket s b0 xs ++ (x ∷ concat_buckets s (suc b0) k xs))
+                      (x ∷ (filter_bucket s b0 xs ++ concat_buckets s (suc b0) k xs)) =
+        perm_middle (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs) in
+      let hstep : Perm (filter_bucket s b0 xs ++ (x ∷ concat_buckets s (suc b0) k xs))
+                       (filter_bucket s b0 xs ++ concat_buckets s (suc b0) k (x ∷ xs)) =
+        P.append (P.refl (filter_bucket s b0 xs)) ih in
+      let hcomb = P.trans (P.symm hmid) hstep in
+      subst (λ t. Perm (x ∷ concat_buckets s b0 (suc k) xs) t)
+        (sym (grind_qf only (hne))) hcomb)
+
+radix_pass_perm : (s : ℕ) → (xs : List ℕ) → Perm xs (radix_pass_spec s xs)
+unfolding radix_pass_spec
+radix_pass_perm s [] =
+  let hnil : concat_buckets s 0 2048 [] ≡ [] =
+    let hl = concat_buckets_len s 0 2048 [] in
+    let h2 = bucket_start_2048 s [] in
+    list_ext (concat_buckets s 0 2048 []) [] (grind_qf only (hl, h2)) (λ i hi. grind_qf only (hi, hl, h2)) in
+  subst (λ t. Perm [] t) (sym hnil) (P.refl [])
+radix_pass_perm s (x ∷ xs) =
+  let ih = radix_pass_perm s xs in
+  let hcons = P.cons x ih in
+  let hstep = concat_buckets_cons_perm s 0 2048 x xs grind_qf grind_qf in
+  P.trans hcons hstep
+
+perm_of_radix_eq : (s : ℕ) → (a b : List ℕ) → b ≡ radix_pass_spec s a → Perm a b
+perm_of_radix_eq s a b h = subst (λ t. Perm a t) (sym h) (radix_pass_perm s a)
+
+-- ===========================================================================
+-- Section 3: LSD Radix Sort Mathematical Sortedness Theorem!
+-- ===========================================================================
+
+abbrev SortedMod : ℕ → List ℕ → Bool
+SortedMod _ [] = true
+SortedMod _ (_ ∷ []) = true
+SortedMod m (x ∷ y ∷ rest) = leb (x % m) (y % m) && SortedMod m (y ∷ rest)
+
+abbrev AllBelow : ℕ → List ℕ → Type 0
+AllBelow bound [] = Unit
+AllBelow bound (x ∷ xs) = (x < bound) × AllBelow bound xs
+
+abbrev AllModGe : ℕ → ℕ → List ℕ → Type 0
+AllModGe _ _ [] = Unit
+AllModGe m lo (x ∷ xs) = (lo ≤ x % m) × AllModGe m lo xs
+
+all_mod_ge_mono : (m a b : ℕ) → (xs : List ℕ) →
+  a ≤ b → AllModGe m b xs → AllModGe m a xs
+all_mod_ge_mono _ _ _ [] _ _ = tt
+all_mod_ge_mono m a b (x ∷ xs) hle h =
+  (grind_qf only (hle, h.0), all_mod_ge_mono m a b xs hle h.1)
+
+sorted_mod_all_ge : (m x : ℕ) → (xs : List ℕ) →
+  SortedMod m (x ∷ xs) ≡ true →
+  AllModGe m (x % m) xs
+sorted_mod_all_ge _ _ [] _ = tt
+sorted_mod_all_ge m x (y ∷ rest) hs =
+  let hxy : x % m ≤ y % m = grind_qf only (hs) in
+  let ih = sorted_mod_all_ge m y rest grind_qf in
+  (hxy, all_mod_ge_mono m (x % m) (y % m) rest hxy ih)
+
+all_mod_ge_filter : (s b m lo : ℕ) → (xs : List ℕ) →
+  AllModGe m lo xs → AllModGe m lo (filter_bucket s b xs)
+all_mod_ge_filter _ _ _ _ [] _ = tt
+all_mod_ge_filter s b m lo (x ∷ xs) h =
+  let ih = all_mod_ge_filter s b m lo xs h.1 in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ x ∷ filter_bucket s b xs = grind_qf only (ht) in
+      subst (λ t. AllModGe m lo t) (sym hfb) (h.0, ih))
+    (λ hf.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ filter_bucket s b xs = grind_qf only (hf) in
+      subst (λ t. AllModGe m lo t) (sym hfb) ih)
+
+sorted_mod_tail : (m x : ℕ) → (xs : List ℕ) → SortedMod m (x ∷ xs) ≡ true → SortedMod m xs ≡ true
+sorted_mod_tail _ _ [] _ = refl
+sorted_mod_tail m x (y ∷ rest) hs = grind_qf only (hs)
+
+sorted_mod_cons : (m x : ℕ) → (xs : List ℕ) →
+  SortedMod m xs ≡ true → AllModGe m (x % m) xs →
+  SortedMod m (x ∷ xs) ≡ true
+sorted_mod_cons _ _ [] _ _ = refl
+sorted_mod_cons m x (y ∷ rest) hs hge = grind_qf only (hs, hge.0)
+
+sorted_mod_filter : (s b m : ℕ) → (xs : List ℕ) →
+  SortedMod m xs ≡ true →
+  SortedMod m (filter_bucket s b xs) ≡ true
+sorted_mod_filter _ _ _ [] _ = refl
+sorted_mod_filter s b m (x ∷ xs) hs =
+  let ih = sorted_mod_filter s b m xs (sorted_mod_tail m x xs hs) in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht.
+      let hge = all_mod_ge_filter s b m (x % m) xs (sorted_mod_all_ge m x xs hs) in
+      let hc = sorted_mod_cons m x (filter_bucket s b xs) ih hge in
+      grind_qf only (ht, hc))
+    (λ hf. grind_qf only (hf, ih))
+
+pow_pos : (s : ℕ) → 0 < 2 ^ s
+pow_pos zero = grind_qf
+pow_pos (suc s) =
+  let ih = pow_pos s in
+  grind_qf only (ih)
+
+pow_add_11 : (s : ℕ) → 2 ^ (s + 11) ≡ 2048 * (2 ^ s)
+pow_add_11 zero = refl
+pow_add_11 (suc s) =
+  let ih = pow_add_11 s in
+  grind_qf only (ih)
+
+mul_le_right : (a b p : ℕ) → a ≤ b → a * p ≤ b * p
+mul_le_right _ _ zero _ = grind_qf
+mul_le_right a b (suc p) h =
+  let ih = mul_le_right a b p h in
+  grind_qf only (ih, h)
+
+mul_lt_bound : (d r p : ℕ) → d ≤ 2047 → r < p → d * p + r < 2048 * p
+mul_lt_bound d r p hd hr =
+  let hm : d * p ≤ 2047 * p = mul_le_right d 2047 p hd in
+  grind_qf only (hm, hr)
+
+mul_add_dist : (a b p : ℕ) → (a + b) * p ≡ a * p + b * p
+mul_add_dist _ _ zero = grind_qf
+mul_add_dist a b (suc p) =
+  let ih = mul_add_dist a b p in
+  grind_qf only (ih)
+
+mul_dist_left : (a b c : ℕ) → a * (b + c) ≡ a * b + a * c
+mul_dist_left zero b c = grind_qf
+mul_dist_left (suc a) b c =
+  let ih = mul_dist_left a b c in
+  grind_qf only (ih)
+
+mul_assoc : (a b c : ℕ) → (a * b) * c ≡ a * (b * c)
+mul_assoc _ _ zero = grind_qf
+mul_assoc a b (suc c) =
+  let ih = mul_assoc a b c in
+  let hd2 = mul_dist_left a (b * c) b in
+  grind_qf only (ih, hd2)
+
+mod_lt : (r m : ℕ) → r < m → r % m ≡ r
+mod_lt r m hr =
+  let hdm = div-add-mod r m in
+  let hq0 : r / m ≡ 0 =
+    cond_split (eqb (r / m) 0)
+      (λ ht. grind_qf only (ht))
+      (λ hf.
+        let hge : 1 ≤ r / m = grind_qf only (hf) in
+        let hmul : 1 * m ≤ (r / m) * m = mul_le_right 1 (r / m) m hge in
+        let hmul2 : m * (r / m) ≡ (r / m) * m = mul_comm m (r / m) in
+        grind_qf only (hdm, hr, hmul, hmul2)) in
+  grind_qf only (hdm, hq0)
+
+mod_unique : (x q m r m' : ℕ) → m' ≡ m → x ≡ q * m + r → r < m → x % m' ≡ r
+mod_unique x q m r m' hm hx hr =
+  let hmod = add-mul-mod_self_right r q m in
+  let hrm = mod_lt r m hr in
+  grind_qf only (hm, hx, hmod, hrm)
+
+mod_split_11 : (s x : ℕ) →
+  x % (2 ^ (s + 11)) ≡ digit11 s x * (2 ^ s) + x % (2 ^ s)
+mod_split_11 s x =
+  let hp : 2 ^ (s + 11) ≡ 2048 * (2 ^ s) = pow_add_11 s in
+  let hd : 0 < 2 ^ s = pow_pos s in
+  let hdiv : x ≡ (x / (2 ^ s)) * (2 ^ s) + x % (2 ^ s) = grind_qf only (hd) in
+  let q = x / (2 ^ s) in
+  let hqdiv : q ≡ (q / 2048) * 2048 + q % 2048 = grind_qf in
+  let hdist = mul_add_dist ((q / 2048) * 2048) (q % 2048) (2 ^ s) in
+  let hassoc = mul_assoc (q / 2048) 2048 (2 ^ s) in
+  let htot : x ≡ (q / 2048) * (2048 * (2 ^ s)) + (digit11 s x * (2 ^ s) + x % (2 ^ s)) =
+    grind_qf only (hdiv, hqdiv, hdist, hassoc) in
+  let hr : digit11 s x * (2 ^ s) + x % (2 ^ s) < 2048 * (2 ^ s) =
+    mul_lt_bound (digit11 s x) (x % (2 ^ s)) (2 ^ s) grind_qf (grind_qf only (hd)) in
+  mod_unique x (q / 2048) (2048 * (2 ^ s)) (digit11 s x * (2 ^ s) + x % (2 ^ s)) (2 ^ (s + 11)) hp htot hr
+
+abbrev AllDigitEq : ℕ → ℕ → List ℕ → Type 0
+AllDigitEq _ _ [] = Unit
+AllDigitEq s b (x ∷ xs) = (digit11 s x ≡ b) × AllDigitEq s b xs
+
+filter_bucket_all_eq : (s b : ℕ) → (xs : List ℕ) → AllDigitEq s b (filter_bucket s b xs)
+filter_bucket_all_eq _ _ [] = tt
+filter_bucket_all_eq s b (x ∷ xs) =
+  let ih = filter_bucket_all_eq s b xs in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ x ∷ filter_bucket s b xs = grind_qf only (ht) in
+      subst (λ t. AllDigitEq s b t) (sym hfb) (grind_qf only (ht), ih))
+    (λ hf.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ filter_bucket s b xs = grind_qf only (hf) in
+      subst (λ t. AllDigitEq s b t) (sym hfb) ih)
+
+sorted_mod_upgrade_bucket : (s b : ℕ) → (xs : List ℕ) →
+  SortedMod (2 ^ s) xs ≡ true →
+  AllDigitEq s b xs →
+  SortedMod (2 ^ (s + 11)) xs ≡ true
+sorted_mod_upgrade_bucket _ _ [] _ _ = refl
+sorted_mod_upgrade_bucket _ _ (_ ∷ []) _ _ = refl
+sorted_mod_upgrade_bucket s b (x ∷ y ∷ rest) hs hdig =
+  let hx = mod_split_11 s x in
+  let hy = mod_split_11 s y in
+  let ih = sorted_mod_upgrade_bucket s b (y ∷ rest) grind_qf hdig.1 in
+  grind_qf only (hs, hdig.0, hdig.1.0, hx, hy, ih)
+
+abbrev AllDigitGe : ℕ → ℕ → List ℕ → Type 0
+AllDigitGe _ _ [] = Unit
+AllDigitGe s lo (x ∷ xs) = (lo ≤ digit11 s x) × AllDigitGe s lo xs
+
+all_digit_ge_append : (s lo : ℕ) → (xs ys : List ℕ) →
+  AllDigitGe s lo xs → AllDigitGe s lo ys → AllDigitGe s lo (xs ++ ys)
+all_digit_ge_append _ _ [] _ _ hy = hy
+all_digit_ge_append s lo (x ∷ xs) ys hx hy = (hx.0, all_digit_ge_append s lo xs ys hx.1 hy)
+
+all_digit_ge_of_eq : (s lo b : ℕ) → (xs : List ℕ) →
+  lo ≤ b → AllDigitEq s b xs → AllDigitGe s lo xs
+all_digit_ge_of_eq _ _ _ [] _ _ = tt
+all_digit_ge_of_eq s lo b (x ∷ xs) hle heq =
+  (grind_qf only (hle, heq.0), all_digit_ge_of_eq s lo b xs hle heq.1)
+
+all_digit_ge_mono : (s a b : ℕ) → (xs : List ℕ) → a ≤ b → AllDigitGe s b xs → AllDigitGe s a xs
+all_digit_ge_mono _ _ _ [] _ _ = tt
+all_digit_ge_mono s a b (x ∷ xs) hle h =
+  (grind_qf only (hle, h.0), all_digit_ge_mono s a b xs hle h.1)
+
+concat_buckets_all_ge : (s b0 k : ℕ) → (xs : List ℕ) →
+  AllDigitGe s b0 (concat_buckets s b0 k xs)
+concat_buckets_all_ge _ _ zero _ = tt
+concat_buckets_all_ge s b0 (suc k) xs =
+  let h1 = all_digit_ge_of_eq s b0 b0 (filter_bucket s b0 xs) grind_qf (filter_bucket_all_eq s b0 xs) in
+  let h2 = all_digit_ge_mono s b0 (suc b0) (concat_buckets s (suc b0) k xs) grind_qf (concat_buckets_all_ge s (suc b0) k xs) in
+  all_digit_ge_append s b0 (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs) h1 h2
+
+sorted_mod_append_buckets : (s b0 : ℕ) → (xs ys : List ℕ) →
+  SortedMod (2 ^ (s + 11)) xs ≡ true →
+  SortedMod (2 ^ (s + 11)) ys ≡ true →
+  AllDigitEq s b0 xs →
+  AllDigitGe s (suc b0) ys →
+  SortedMod (2 ^ (s + 11)) (xs ++ ys) ≡ true
+sorted_mod_append_buckets _ _ [] _ _ hsy _ _ = hsy
+sorted_mod_append_buckets s b0 (x ∷ []) [] _ _ _ _ = refl
+sorted_mod_append_buckets s b0 (x ∷ []) (y ∷ rest) _ hsy hdx hdy =
+  let hx = mod_split_11 s x in
+  let hy = mod_split_11 s y in
+  let hp : 0 < 2 ^ s = pow_pos s in
+  let hxr : x % (2 ^ s) < 2 ^ s = grind_qf only (hp) in
+  let hmul : suc b0 * (2 ^ s) ≤ digit11 s y * (2 ^ s) = mul_le_right (suc b0) (digit11 s y) (2 ^ s) hdy.0 in
+  let hle : x % (2 ^ (s + 11)) ≤ y % (2 ^ (s + 11)) =
+    grind_qf only (hx, hy, hdx.0, hxr, hmul) in
+  grind_qf only (hle, hsy)
+sorted_mod_append_buckets s b0 (x ∷ z ∷ xs) ys hsx hsy hdx hdy =
+  let ih = sorted_mod_append_buckets s b0 (z ∷ xs) ys grind_qf hsy hdx.1 hdy in
+  grind_qf only (hsx, ih)
+
+concat_buckets_sorted : (s b0 k : ℕ) → (xs : List ℕ) →
+  SortedMod (2 ^ s) xs ≡ true →
+  SortedMod (2 ^ (s + 11)) (concat_buckets s b0 k xs) ≡ true
+concat_buckets_sorted _ _ zero _ _ = refl
+concat_buckets_sorted s b0 (suc k) xs hs =
+  let hf_s = sorted_mod_filter s b0 (2 ^ s) xs hs in
+  let hf_eq = filter_bucket_all_eq s b0 xs in
+  let hf_up = sorted_mod_upgrade_bucket s b0 (filter_bucket s b0 xs) hf_s hf_eq in
+  let ih = concat_buckets_sorted s (suc b0) k xs hs in
+  let hge = concat_buckets_all_ge s (suc b0) k xs in
+  sorted_mod_append_buckets s b0 (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs) hf_up ih hf_eq hge
+
+radix_pass_sorted : (s : ℕ) → (xs : List ℕ) →
+  SortedMod (2 ^ s) xs ≡ true →
+  SortedMod (2 ^ (s + 11)) (radix_pass_spec s xs) ≡ true
+unfolding radix_pass_spec
+radix_pass_sorted s xs hs = concat_buckets_sorted s 0 2048 xs hs
+
+sorted_mod_1 : (xs : List ℕ) → SortedMod 1 xs ≡ true
+sorted_mod_1 [] = refl
+sorted_mod_1 (_ ∷ []) = refl
+sorted_mod_1 (x ∷ y ∷ rest) =
+  let ih = sorted_mod_1 (y ∷ rest) in
+  grind_qf only (ih)
+
+all_below_of_for_all : (bound : ℕ) → (xs : List ℕ) →
+  ((i v : ℕ) → get_elem? xs i ≡ some v → v < bound) →
+  AllBelow bound xs
+all_below_of_for_all _ [] _ = tt
+all_below_of_for_all bound (x ∷ xs) h =
+  (h 0 x refl, all_below_of_for_all bound xs (λ i v hg. h (suc i) v hg))
+
+all_below_filter : (bound s b : ℕ) → (xs : List ℕ) →
+  AllBelow bound xs → AllBelow bound (filter_bucket s b xs)
+all_below_filter _ _ _ [] _ = tt
+all_below_filter bound s b (x ∷ xs) h =
+  let ih = all_below_filter bound s b xs h.1 in
+  cond_split (eqb (digit11 s x) b)
+    (λ ht.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ x ∷ filter_bucket s b xs = grind_qf only (ht) in
+      subst (λ t. AllBelow bound t) (sym hfb) (h.0, ih))
+    (λ hf.
+      let hfb : filter_bucket s b (x ∷ xs) ≡ filter_bucket s b xs = grind_qf only (hf) in
+      subst (λ t. AllBelow bound t) (sym hfb) ih)
+
+all_below_append : (bound : ℕ) → (xs ys : List ℕ) →
+  AllBelow bound xs → AllBelow bound ys → AllBelow bound (xs ++ ys)
+all_below_append _ [] _ _ hy = hy
+all_below_append bound (x ∷ xs) ys hx hy = (hx.0, all_below_append bound xs ys hx.1 hy)
+
+all_below_concat : (bound s b0 k : ℕ) → (xs : List ℕ) →
+  AllBelow bound xs → AllBelow bound (concat_buckets s b0 k xs)
+all_below_concat _ _ _ zero _ _ = tt
+all_below_concat bound s b0 (suc k) xs h =
+  all_below_append bound (filter_bucket s b0 xs) (concat_buckets s (suc b0) k xs)
+    (all_below_filter bound s b0 xs h) (all_below_concat bound s (suc b0) k xs h)
+
+all_below_radix_pass : (bound s : ℕ) → (xs : List ℕ) →
+  AllBelow bound xs → AllBelow bound (radix_pass_spec s xs)
+unfolding radix_pass_spec
+all_below_radix_pass bound s xs h = all_below_concat bound s 0 2048 xs h
+
+is_sorted_of_sorted_mod : (m : ℕ) → (xs : List ℕ) →
+  AllBelow m xs → SortedMod m xs ≡ true → is_sorted_nat xs ≡ true
+is_sorted_of_sorted_mod _ [] _ _ = refl
+is_sorted_of_sorted_mod _ (_ ∷ []) _ _ = refl
+is_sorted_of_sorted_mod m (x ∷ y ∷ rest) hb hs =
+  let ih = is_sorted_of_sorted_mod m (y ∷ rest) hb.1 grind_qf in
+  let hxm = mod_lt x m hb.0 in
+  let hym = mod_lt y m hb.1.0 in
+  grind_qf only (hxm, hym, hs, ih)
+
+sort_u32_spec_sorted : (xs : List ℕ) → AllBelow (2 ^ 33) xs → is_sorted_nat (sort_u32_spec xs) ≡ true
+sort_u32_spec_sorted xs hb =
+  let s0 = sorted_mod_1 xs in
+  let s1 = radix_pass_sorted 0 xs s0 in
+  let s2 = radix_pass_sorted 11 (radix_pass_spec 0 xs) s1 in
+  let s3 = radix_pass_sorted 22 (radix_pass_spec 11 (radix_pass_spec 0 xs)) s2 in
+  let b1 = all_below_radix_pass (2 ^ 33) 0 xs hb in
+  let b2 = all_below_radix_pass (2 ^ 33) 11 _ b1 in
+  let b3 = all_below_radix_pass (2 ^ 33) 22 _ b2 in
+  is_sorted_of_sorted_mod (2 ^ 33) (sort_u32_spec xs) b3 s3
+
+sort_u64_spec_sorted : (xs : List ℕ) → AllBelow (2 ^ 66) xs → is_sorted_nat (sort_u64_spec xs) ≡ true
+sort_u64_spec_sorted xs hb =
+  let s0 = sorted_mod_1 xs in
+  let s1 = radix_pass_sorted 0 xs s0 in
+  let s2 = radix_pass_sorted 11 _ s1 in
+  let s3 = radix_pass_sorted 22 _ s2 in
+  let s4 = radix_pass_sorted 33 _ s3 in
+  let s5 = radix_pass_sorted 44 _ s4 in
+  let s6 = radix_pass_sorted 55 _ s5 in
+  let b1 = all_below_radix_pass (2 ^ 66) 0 xs hb in
+  let b2 = all_below_radix_pass (2 ^ 66) 11 _ b1 in
+  let b3 = all_below_radix_pass (2 ^ 66) 22 _ b2 in
+  let b4 = all_below_radix_pass (2 ^ 66) 33 _ b3 in
+  let b5 = all_below_radix_pass (2 ^ 66) 44 _ b4 in
+  let b6 = all_below_radix_pass (2 ^ 66) 55 _ b5 in
+  is_sorted_of_sorted_mod (2 ^ 66) (sort_u64_spec xs) b6 s6
+
+sort_u32_spec_perm : (xs : List ℕ) → Perm xs (sort_u32_spec xs)
+sort_u32_spec_perm xs =
+  P.trans (radix_pass_perm 0 xs)
+    (P.trans (radix_pass_perm 11 _) (radix_pass_perm 22 _))
+
+sort_u64_spec_perm : (xs : List ℕ) → Perm xs (sort_u64_spec xs)
+sort_u64_spec_perm xs =
+  P.trans (radix_pass_perm 0 xs)
+    (P.trans (radix_pass_perm 11 _)
+      (P.trans (radix_pass_perm 22 _)
+        (P.trans (radix_pass_perm 33 _)
+          (P.trans (radix_pass_perm 44 _) (radix_pass_perm 55 _)))))
+
+u64_i64_roundtrip : (v : ℤ) → neg_ℤ (pos (2 ^ 63)) ≤ℤ v → v ≤ℤ pos (2 ^ 63 - 1) →
+  u64_key_to_i64 (i64_to_u64_key v) ≡ v
+u64_i64_roundtrip (pos n) _ hlt = grind_qf
+u64_i64_roundtrip (negsuc m) hge _ = grind_qf
+
+u64_key_order : (a b : ℕ) → int_leb (u64_key_to_i64 a) (u64_key_to_i64 b) ≡ leb a b
+u64_key_order a b =
+  cond_split (ltb a (2 ^ 63))
+    (λ ha.
+      cond_split (ltb b (2 ^ 63))
+        (λ hb. grind_qf only (ha, hb))
+        (λ hb. grind_qf only (ha, hb)))
+    (λ ha.
+      cond_split (ltb b (2 ^ 63))
+        (λ hb. grind_qf only (ha, hb))
+        (λ hb. grind_qf only (ha, hb)))
+
+is_sorted_map_u64_i64 : (ks : List ℕ) →
+  is_sorted_nat ks ≡ true → is_sorted_int (map u64_key_to_i64 ks) ≡ true
+is_sorted_map_u64_i64 [] _ = refl
+is_sorted_map_u64_i64 (_ ∷ []) _ = refl
+is_sorted_map_u64_i64 (a ∷ b ∷ rest) hs =
+  let ho = u64_key_order a b in
+  let ih = is_sorted_map_u64_i64 (b ∷ rest) grind_qf in
+  grind_qf only (hs, ho, ih)
+
+map_roundtrip_i64 : (xs : List ℤ) →
+  ((i : ℕ) → (v : ℤ) → get_elem? xs i ≡ some v → (neg_ℤ (pos (2 ^ 63)) ≤ℤ v) × (v ≤ℤ pos (2 ^ 63 - 1))) →
+  map u64_key_to_i64 (map i64_to_u64_key xs) ≡ xs
+map_roundtrip_i64 [] _ = refl
+map_roundtrip_i64 (x ∷ xs) hr =
+  let h0 = hr 0 x refl in
+  let hrt = u64_i64_roundtrip x h0.0 h0.1 in
+  let ih = map_roundtrip_i64 xs (λ i v hg. hr (suc i) v hg) in
+  grind_qf only (hrt, ih)
+
+-- ===========================================================================
+-- Section 4: Discharge all 68 Rattle proof obligations
+-- ===========================================================================
+
+-- 1. is_sorted_u32
+pub is_sorted_u32-returns-then-data-data : is_sorted_u32-returns-then-data-data-goal
+is_sorted_u32-returns-then-data-data known =
+  sym (is_sorted_nat_false_of_inv known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.element-data.is known.element-data-2.is known.if-data-data.is)
+
+pub is_sorted_u32-loop-i-preserved : is_sorted_u32-loop-i-preserved-goal
+is_sorted_u32-loop-i-preserved known =
+  let hstep = is_sorted_nat_step known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.loop-i.invariant known.element-data.is known.element-data-2.is known.if-data-data.is in
+  grind_qf only (hstep, known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub is_sorted_u32-returns : is_sorted_u32-returns-goal
+is_sorted_u32-returns known =
+  let hall = take_all known.args.data.now in
+  grind_qf only (known.loop-i.invariant, known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value, known.if-n-le1.is, hall)
+
+-- 2. is_sorted_u64
+pub is_sorted_u64-returns-then-data-data : is_sorted_u64-returns-then-data-data-goal
+is_sorted_u64-returns-then-data-data known =
+  sym (is_sorted_nat_false_of_inv known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.element-data.is known.element-data-2.is known.if-data-data.is)
+
+pub is_sorted_u64-loop-i-preserved : is_sorted_u64-loop-i-preserved-goal
+is_sorted_u64-loop-i-preserved known =
+  let hstep = is_sorted_nat_step known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.loop-i.invariant known.element-data.is known.element-data-2.is known.if-data-data.is in
+  grind_qf only (hstep, known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub is_sorted_u64-returns : is_sorted_u64-returns-goal
+is_sorted_u64-returns known =
+  let hall = take_all known.args.data.now in
+  grind_qf only (known.loop-i.invariant, known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value, known.if-n-le1.is, hall)
+
+-- 3. is_sorted_i64
+pub is_sorted_i64-returns-then-data-data : is_sorted_i64-returns-then-data-data-goal
+is_sorted_i64-returns-then-data-data known =
+  sym (is_sorted_int_false_of_inv known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.element-data.is known.element-data-2.is known.if-data-data.is)
+
+pub is_sorted_i64-loop-i-preserved : is_sorted_i64-loop-i-preserved-goal
+is_sorted_i64-loop-i-preserved known =
+  let hstep = is_sorted_int_step known.args.data.now known.loop-i.i known.element-data.value known.element-data-2.value known.loop-i.invariant known.element-data.is known.element-data-2.is known.if-data-data.is in
+  grind_qf only (hstep, known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub is_sorted_i64-returns : is_sorted_i64-returns-goal
+is_sorted_i64-returns known =
+  let hall = take_all known.args.data.now in
+  grind_qf only (known.loop-i.invariant, known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value, known.if-n-le1.is, hall)
+
+-- 4. binary_search_u64
+nat_eq_suc : (n : ℕ) → 0 < n → n ≡ suc (n - 1)
+nat_eq_suc zero h = grind_qf
+nat_eq_suc (suc k) _ = grind_qf
+
+pub binary_search_u64-returns-then-v-target : binary_search_u64-returns-then-v-target-goal
+binary_search_u64-returns-then-v-target known =
+  let hg = get_or_of_get_elem known.args.data.now known.mid.result known.element-data.value known.element-data.is in
+  let hsuc = nat_eq_suc (known.loop-lo.hi - known.loop-lo.lo) grind_qf in
+  (grind_qf only (known.loop-lo.invariant, hsuc, hg, known.mid.is, known.if-v-target.is), grind_qf, grind_qf)
+
+pub binary_search_u64-loop-lo-preserved : binary_search_u64-loop-lo-preserved-goal
+binary_search_u64-loop-lo-preserved known =
+  let hg = get_or_of_get_elem known.args.data.now known.mid.result known.element-data.value known.element-data.is in
+  let hsuc = nat_eq_suc (known.loop-lo.hi - known.loop-lo.lo) grind_qf in
+  let hinv = known.loop-lo.invariant in
+  elim (known.if-v-target-else-v-target.branch) [
+    | inl w ↦
+      let hm = bsearch_go_mono ((known.loop-lo.hi - known.loop-lo.lo) - 1) (known.loop-lo.hi - (known.mid.result + 1)) (known.mid.result + 1) known.loop-lo.hi known.args.data.now known.args.target grind_qf grind_qf in
+      (grind_qf, grind_qf, grind_qf)
+    | inr w ↦
+      let hm = bsearch_go_mono ((known.loop-lo.hi - known.loop-lo.lo) - 1) (known.mid.result - known.loop-lo.lo) known.loop-lo.lo known.mid.result known.args.data.now known.args.target grind_qf grind_qf in
+      (grind_qf, grind_qf, grind_qf)
+  ]
+
+-- 5. prefix_sum_2048
+pub prefix_sum_2048-loop-i-preserved : prefix_sum_2048-loop-i-preserved-goal
+prefix_sum_2048-loop-i-preserved known =
+  let hi = known.loop-i.i in
+  let hc = known.element-counts.value in
+  let hsum = known.loop-i.sum in
+  let h_get = get_or_of_get_elem known.loop-i.counts hi hc known.element-counts.is in
+  let hi_nowrap : (hi + 1) % address_space known.target ≡ hi + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is) in
+  (length-set known.loop-i.counts hi hsum ∙ known.loop-i.invariant.0,
+   λ shift xs hlen hhist.
+     let prev = known.loop-i.invariant.1 shift xs hlen hhist in
+     let hc_eq : hc ≡ hist_count shift hi xs =
+       sym h_get ∙ prev.2 hi grind_qf known.loop-i-test.is in
+     let hsum_next_raw : hsum + hc ≡ bucket_start shift (suc hi) xs =
+       grind_qf only (prev.0, hc_eq) in
+     let hbound : hsum + hc ≤ length xs =
+       subst (λ t. t ≤ length xs) (sym hsum_next_raw) (bucket_start_le_len shift (suc hi) xs grind_qf) in
+     let hmod64 : (hsum + hc) % (2 ^ 64) ≡ hsum + hc =
+       mod_lt (hsum + hc) (2 ^ 64) (grind_qf only (hbound, hlen, known.requires)) in
+     let hwrap : known.wrapping_add-sum.result ≡ hsum + hc =
+       grind_qf only (known.wrapping_add-sum.ensures.value, known.wide_words, known.target-width, hmod64) in
+     let hsum_ok : known.wrapping_add-sum.result ≡ bucket_start shift ((hi + 1) % address_space known.target) xs =
+       grind_qf only (hi_nowrap, hwrap, hsum_next_raw) in
+     let hbefore : (b : ℕ) → b < (hi + 1) % address_space known.target → get_or (set known.loop-i.counts hi hsum) b 0 ≡ bucket_start shift b xs =
+       λ b hb.
+         let hb' : b < hi + 1 = grind_qf only (hi_nowrap, hb) in
+         cond_split (eqb b hi)
+           (λ heq.
+             let hs = get_or_set_same known.loop-i.counts hi hsum grind_qf in
+             grind_qf only (heq, hs, prev.0))
+           (λ hne.
+             let ho = get_or_set_other known.loop-i.counts hi b hsum grind_qf in
+             ho ∙ prev.1 b (grind_qf only (hb', hne))) in
+     let hafter : (b : ℕ) → (hi + 1) % address_space known.target ≤ b → b < 2048 → get_or (set known.loop-i.counts hi hsum) b 0 ≡ hist_count shift b xs =
+       λ b hge hlt.
+         let hge' : hi + 1 ≤ b = grind_qf only (hi_nowrap, hge) in
+         let ho = get_or_set_other known.loop-i.counts hi b hsum (grind_qf only (hge')) in
+         ho ∙ prev.2 b (grind_qf only (hge')) hlt in
+     let hsb : known.if-c-n.single_bucket ≡ true → SingleBucket shift xs =
+       λ ht.
+         elim (known.if-c-n.branch) [
+           | inl w ↦
+             single_bucket_of_count shift hi xs known.loop-i-test.is
+               (sym hc_eq ∙ w.if-c-n.is ∙ sym hlen)
+           | inr w ↦ prev.3 (sym w.single_bucket-is ∙ ht)
+         ] in
+     (hsum_ok, hbefore, hafter, hsb))
+
+pub prefix_sum_2048-returns-clause-unnamed-2 : prefix_sum_2048-returns-clause-unnamed-2-goal
+prefix_sum_2048-returns-clause-unnamed-2 known =
+  λ shift xs hlen hhist.
+    let res = known.loop-i.invariant.1 shift xs hlen hhist in
+    ((grind_qf only (known.end-counts, known.loop-i.invariant.0), λ b hb. grind_qf only (known.end-counts, known.loop-i-test.is, res.1 b (grind_qf only (hb, known.loop-i-test.is)))), res.3)
+
+-- 6. scatter_u32_pass & scatter_u64_pass
+scatter_pos_lt_len : (s i v idx : ℕ) → (src : List ℕ) →
+  get_elem? src i ≡ some v →
+  idx ≡ bucket_start s (digit11 s v) src + hist_count s (digit11 s v) (take i src) →
+  idx < length src
+scatter_pos_lt_len s i v idx src hg hpos =
+  let hlt = hist_count_take_lt s src i v hg in
+  let hle = bucket_start_le_len s (suc (digit11 s v)) src grind_qf in
+  grind_qf only (hpos, hlt, hle)
+
+scatter_digit_eq : (shift v : ℕ) → bit_and (v / (2 ^ shift)) 2047 ≡ digit11 shift v
+scatter_digit_eq shift v = bit_and-two-pow-sub-one 11 (v / (2 ^ shift))
+
+pub scatter_u32_pass-overflow_add-counts : scatter_u32_pass-overflow_add-counts-goal
+scatter_u32_pass-overflow_add-counts known =
+  let hd = scatter_digit_eq known.args.shift known.element-src.value in
+  let hget = get_or_of_get_elem known.loop-i.counts known.b.result known.element-counts.value known.element-counts.is in
+  let hpos = sym hget ∙ known.loop-i.invariant.1 known.b.result grind_qf in
+  let hlt = scatter_pos_lt_len known.args.shift known.loop-i.i known.element-src.value known.element-counts.value known.args.src.now known.element-src.is (grind_qf only (hpos, known.b.is, hd)) in
+  grind_qf only (hlt, known.ranges.src-length)
+
+pub scatter_u32_pass-in_bounds-dst : scatter_u32_pass-in_bounds-dst-goal
+scatter_u32_pass-in_bounds-dst known =
+  let hd = scatter_digit_eq known.args.shift known.element-src.value in
+  let hget = get_or_of_get_elem known.loop-i.counts known.b.result known.element-counts.value known.element-counts.is in
+  let hpos = sym hget ∙ known.loop-i.invariant.1 known.b.result grind_qf in
+  let hlt = scatter_pos_lt_len known.args.shift known.loop-i.i known.element-src.value known.element-counts.value known.args.src.now known.element-src.is (grind_qf only (hpos, known.b.is, hd)) in
+  grind_qf only (hlt, known.loop-i.dst-keeps_length, known.requires)
+
+pub scatter_u32_pass-loop-i-preserved : scatter_u32_pass-loop-i-preserved-goal
+scatter_u32_pass-loop-i-preserved known =
+  let s = known.args.shift in
+  let src = known.args.src.now in
+  let i = known.loop-i.i in
+  let v = known.element-src.value in
+  let bstar = known.b.result in
+  let p = known.element-counts.value in
+  let hd : bstar ≡ digit11 s v = grind_qf only (known.b.is, scatter_digit_eq s v) in
+  let hget = get_or_of_get_elem known.loop-i.counts bstar p known.element-counts.is in
+  let hpos : p ≡ bucket_start s bstar src + hist_count s bstar (take i src) =
+    sym hget ∙ known.loop-i.invariant.1 bstar grind_qf in
+  let hts = take_suc src i v known.element-src.is in
+  let hi_nowrap : (i + 1) % address_space known.target ≡ i + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.src-length) in
+  let hcnt_upd : (b : ℕ) → b < 2048 →
+      get_or (set known.loop-i.counts bstar (p + 1)) b 0 ≡
+        bucket_start s b src + hist_count s b (take ((i + 1) % address_space known.target) src) =
+    λ b hb.
+      let hsn = hist_count_snoc s b v (take i src) in
+      cond_split (eqb b bstar)
+        (λ heq.
+          let hs = get_or_set_same known.loop-i.counts bstar (p + 1) (grind_qf only (known.loop-i.invariant.0, known.b.is, hd)) in
+          grind_qf only (hi_nowrap, heq, hs, hpos, hts, hsn, hd))
+        (λ hne.
+          let ho = get_or_set_other known.loop-i.counts bstar b (p + 1) (grind_qf only (hne)) in
+          let hp = known.loop-i.invariant.1 b hb in
+          grind_qf only (hi_nowrap, hne, ho, hp, hts, hsn, hd)) in
+  let hdst_upd : (b k : ℕ) → b < 2048 → k < hist_count s b (take ((i + 1) % address_space known.target) src) →
+      get_elem? (set known.loop-i.dst p v) (bucket_start s b src + k) ≡
+        get_elem? (filter_bucket s b (take ((i + 1) % address_space known.target) src)) k =
+    λ b k hb hk.
+      let hk' : k < hist_count s b (take (i + 1) src) = grind_qf only (hi_nowrap, hk) in
+      let hfs = filter_bucket_snoc s b v (take i src) in
+      let hsn = hist_count_snoc s b v (take i src) in
+      cond_split (eqb b bstar)
+        (λ heq.
+          let hlt_prev = hist_count s bstar (take i src) in
+          cond_split (eqb k hlt_prev)
+            (λ hkeq.
+              let hplt = scatter_pos_lt_len s i v p src known.element-src.is (grind_qf only (hpos, hd)) in
+              let hset = get_elem?_set_same known.loop-i.dst p v (grind_qf only (hplt, known.loop-i.dst-keeps_length, known.requires)) in
+              let hr = get_elem?_append_right (filter_bucket s bstar (take i src)) (v ∷ []) 0 in
+              grind_qf only (hi_nowrap, heq, hkeq, hpos, hset, hts, hfs, hd, hr))
+            (λ hkne.
+              let hklt : k < hlt_prev = grind_qf only (heq, hk', hts, hsn, hd, hkne) in
+              let hset = get_elem?_set_other known.loop-i.dst p (bucket_start s b src + k) v (grind_qf only (heq, hpos, hklt)) in
+              let hprev = known.loop-i.invariant.2 b k hb (grind_qf only (heq, hklt)) in
+              let hl = get_elem?_append_left (filter_bucket s b (take i src)) (v ∷ []) k (grind_qf only (heq, hklt)) in
+              grind_qf only (hi_nowrap, heq, hset, hprev, hts, hfs, hd, hl)))
+        (λ hne.
+          let hklt_take : k < hist_count s b (take i src) = grind_qf only (hne, hk', hts, hsn, hd) in
+          let hklt_src : k < hist_count s b src =
+            let hsp = take_drop_split src i v known.element-src.is in
+            let ha = hist_count_append s b (take i src) (v ∷ drop (i + 1) src) in
+            grind_qf only (hklt_take, hsp, ha) in
+          let hstar_lt : hist_count s bstar (take i src) < hist_count s bstar src =
+            grind_qf only (hd, hist_count_take_lt s src i v known.element-src.is) in
+          let hdisj = bucket_ranges_disjoint s bstar b (hist_count s bstar (take i src)) k src (grind_qf only (hne)) hstar_lt hklt_src in
+          let hset = get_elem?_set_other known.loop-i.dst p (bucket_start s b src + k) v (grind_qf only (hpos, hdisj)) in
+          let hprev = known.loop-i.invariant.2 b k hb hklt_take in
+          grind_qf only (hi_nowrap, hne, hset, hprev, hts, hfs, hd)) in
+  (grind_qf only (known.loop-i.invariant.0, length-set known.loop-i.counts bstar (p + 1)), hcnt_upd, hdst_upd)
+
+pub scatter_u32_pass-returns : scatter_u32_pass-returns-goal
+scatter_u32_pass-returns known =
+  let s = known.args.shift in
+  let src = known.args.src.now in
+  let dst = known.loop-i.dst in
+  let hall = take_all src in
+  let hi_eq : known.loop-i.i ≡ length src = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hlen : length dst ≡ length (radix_pass_spec s src) =
+    grind_qf only (known.loop-i.dst-keeps_length, known.requires, radix_pass_len s src) in
+  let heq : dst ≡ radix_pass_spec s src =
+    list_ext dst (radix_pass_spec s src) hlen
+      (λ p hp.
+        let h2048 = bucket_start_2048 s src in
+        let hp_src : p < length src = grind_qf only (hp, known.loop-i.dst-keeps_length, known.requires) in
+        let fb = find_bucket s 2048 p src (subst (λ t. p < t) (sym h2048) hp_src) in
+        let b = fb.0 in
+        let k = p - bucket_start s b src in
+        let hinv = known.loop-i.invariant.2 b k fb.1 (grind_qf only (hi_eq, fb.2, fb.3, hall)) in
+        let hlk = radix_pass_lookup s b k src fb.1 (grind_qf only (fb.2, fb.3)) in
+        grind_qf only (hi_eq, fb.2, hinv, hlk, hall)) in
+  grind_qf only (known.end-dst, heq)
+
+pub scatter_u64_pass-overflow_add-counts : scatter_u64_pass-overflow_add-counts-goal
+scatter_u64_pass-overflow_add-counts known =
+  let hd = scatter_digit_eq known.args.shift known.element-src.value in
+  let hget = get_or_of_get_elem known.loop-i.counts known.b.result known.element-counts.value known.element-counts.is in
+  let hpos = sym hget ∙ known.loop-i.invariant.1 known.b.result grind_qf in
+  let hlt = scatter_pos_lt_len known.args.shift known.loop-i.i known.element-src.value known.element-counts.value known.args.src.now known.element-src.is (grind_qf only (hpos, known.b.is, hd)) in
+  grind_qf only (hlt, known.ranges.src-length)
+
+pub scatter_u64_pass-in_bounds-dst : scatter_u64_pass-in_bounds-dst-goal
+scatter_u64_pass-in_bounds-dst known =
+  let hd = scatter_digit_eq known.args.shift known.element-src.value in
+  let hget = get_or_of_get_elem known.loop-i.counts known.b.result known.element-counts.value known.element-counts.is in
+  let hpos = sym hget ∙ known.loop-i.invariant.1 known.b.result grind_qf in
+  let hlt = scatter_pos_lt_len known.args.shift known.loop-i.i known.element-src.value known.element-counts.value known.args.src.now known.element-src.is (grind_qf only (hpos, known.b.is, hd)) in
+  grind_qf only (hlt, known.loop-i.dst-keeps_length, known.requires)
+
+pub scatter_u64_pass-loop-i-preserved : scatter_u64_pass-loop-i-preserved-goal
+scatter_u64_pass-loop-i-preserved known =
+  let s = known.args.shift in
+  let src = known.args.src.now in
+  let i = known.loop-i.i in
+  let v = known.element-src.value in
+  let bstar = known.b.result in
+  let p = known.element-counts.value in
+  let hd : bstar ≡ digit11 s v = grind_qf only (known.b.is, scatter_digit_eq s v) in
+  let hget = get_or_of_get_elem known.loop-i.counts bstar p known.element-counts.is in
+  let hpos : p ≡ bucket_start s bstar src + hist_count s bstar (take i src) =
+    sym hget ∙ known.loop-i.invariant.1 bstar grind_qf in
+  let hts = take_suc src i v known.element-src.is in
+  let hi_nowrap : (i + 1) % address_space known.target ≡ i + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.src-length) in
+  let hcnt_upd : (b : ℕ) → b < 2048 →
+      get_or (set known.loop-i.counts bstar (p + 1)) b 0 ≡
+        bucket_start s b src + hist_count s b (take ((i + 1) % address_space known.target) src) =
+    λ b hb.
+      let hsn = hist_count_snoc s b v (take i src) in
+      cond_split (eqb b bstar)
+        (λ heq.
+          let hs = get_or_set_same known.loop-i.counts bstar (p + 1) (grind_qf only (known.loop-i.invariant.0, known.b.is, hd)) in
+          grind_qf only (hi_nowrap, heq, hs, hpos, hts, hsn, hd))
+        (λ hne.
+          let ho = get_or_set_other known.loop-i.counts bstar b (p + 1) (grind_qf only (hne)) in
+          let hp = known.loop-i.invariant.1 b hb in
+          grind_qf only (hi_nowrap, hne, ho, hp, hts, hsn, hd)) in
+  let hdst_upd : (b k : ℕ) → b < 2048 → k < hist_count s b (take ((i + 1) % address_space known.target) src) →
+      get_elem? (set known.loop-i.dst p v) (bucket_start s b src + k) ≡
+        get_elem? (filter_bucket s b (take ((i + 1) % address_space known.target) src)) k =
+    λ b k hb hk.
+      let hk' : k < hist_count s b (take (i + 1) src) = grind_qf only (hi_nowrap, hk) in
+      let hfs = filter_bucket_snoc s b v (take i src) in
+      let hsn = hist_count_snoc s b v (take i src) in
+      cond_split (eqb b bstar)
+        (λ heq.
+          let hlt_prev = hist_count s bstar (take i src) in
+          cond_split (eqb k hlt_prev)
+            (λ hkeq.
+              let hplt = scatter_pos_lt_len s i v p src known.element-src.is (grind_qf only (hpos, hd)) in
+              let hset = get_elem?_set_same known.loop-i.dst p v (grind_qf only (hplt, known.loop-i.dst-keeps_length, known.requires)) in
+              let hr = get_elem?_append_right (filter_bucket s bstar (take i src)) (v ∷ []) 0 in
+              grind_qf only (hi_nowrap, heq, hkeq, hpos, hset, hts, hfs, hd, hr))
+            (λ hkne.
+              let hklt : k < hlt_prev = grind_qf only (heq, hk', hts, hsn, hd, hkne) in
+              let hset = get_elem?_set_other known.loop-i.dst p (bucket_start s b src + k) v (grind_qf only (heq, hpos, hklt)) in
+              let hprev = known.loop-i.invariant.2 b k hb (grind_qf only (heq, hklt)) in
+              let hl = get_elem?_append_left (filter_bucket s b (take i src)) (v ∷ []) k (grind_qf only (heq, hklt)) in
+              grind_qf only (hi_nowrap, heq, hset, hprev, hts, hfs, hd, hl)))
+        (λ hne.
+          let hklt_take : k < hist_count s b (take i src) = grind_qf only (hne, hk', hts, hsn, hd) in
+          let hklt_src : k < hist_count s b src =
+            let hsp = take_drop_split src i v known.element-src.is in
+            let ha = hist_count_append s b (take i src) (v ∷ drop (i + 1) src) in
+            grind_qf only (hklt_take, hsp, ha) in
+          let hstar_lt : hist_count s bstar (take i src) < hist_count s bstar src =
+            grind_qf only (hd, hist_count_take_lt s src i v known.element-src.is) in
+          let hdisj = bucket_ranges_disjoint s bstar b (hist_count s bstar (take i src)) k src (grind_qf only (hne)) hstar_lt hklt_src in
+          let hset = get_elem?_set_other known.loop-i.dst p (bucket_start s b src + k) v (grind_qf only (hpos, hdisj)) in
+          let hprev = known.loop-i.invariant.2 b k hb hklt_take in
+          grind_qf only (hi_nowrap, hne, hset, hprev, hts, hfs, hd)) in
+  (grind_qf only (known.loop-i.invariant.0, length-set known.loop-i.counts bstar (p + 1)), hcnt_upd, hdst_upd)
+
+pub scatter_u64_pass-returns : scatter_u64_pass-returns-goal
+scatter_u64_pass-returns known =
+  let s = known.args.shift in
+  let src = known.args.src.now in
+  let dst = known.loop-i.dst in
+  let hall = take_all src in
+  let hi_eq : known.loop-i.i ≡ length src = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hlen : length dst ≡ length (radix_pass_spec s src) =
+    grind_qf only (known.loop-i.dst-keeps_length, known.requires, radix_pass_len s src) in
+  let heq : dst ≡ radix_pass_spec s src =
+    list_ext dst (radix_pass_spec s src) hlen
+      (λ p hp.
+        let h2048 = bucket_start_2048 s src in
+        let hp_src : p < length src = grind_qf only (hp, known.loop-i.dst-keeps_length, known.requires) in
+        let fb = find_bucket s 2048 p src (subst (λ t. p < t) (sym h2048) hp_src) in
+        let b = fb.0 in
+        let k = p - bucket_start s b src in
+        let hinv = known.loop-i.invariant.2 b k fb.1 (grind_qf only (hi_eq, fb.2, fb.3, hall)) in
+        let hlk = radix_pass_lookup s b k src fb.1 (grind_qf only (fb.2, fb.3)) in
+        grind_qf only (hi_eq, fb.2, hinv, hlk, hall)) in
+  grind_qf only (known.end-dst, heq)
+
+-- 7. apply_pass_u32 & apply_pass_u64
+pub apply_pass_u32-returns-clause-unnamed-3 : apply_pass_u32-returns-clause-unnamed-3-goal
+apply_pass_u32-returns-clause-unnamed-3 known =
+  elim (known.if-not-skip.branch) [
+    | inl w ↦
+      elim (w.if-in_tmp.branch) [
+        | inl w1 ↦ grind_qf only (w1.if-in_tmp.is, w1.scatter_u32_pass.ensures.value, w1.in_tmp-is, w1.data-is, w1.tmp-is, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+        | inr w1 ↦ grind_qf only (w1.if-in_tmp.is, w1.scatter_u32_pass-else-in_tmp.ensures.value, w1.in_tmp-is, w1.data-is, w1.tmp-is, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+      ]
+    | inr w ↦
+      let hsb = known.requires.unnamed-4 (grind_qf only (w.if-not-skip.is)) (cond known.args.in_tmp.old known.args.tmp.old known.args.data.old) (P.refl _) in
+      grind_qf only (hsb, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+  ]
+
+pub apply_pass_u64-returns-clause-unnamed-3 : apply_pass_u64-returns-clause-unnamed-3-goal
+apply_pass_u64-returns-clause-unnamed-3 known =
+  elim (known.if-not-skip.branch) [
+    | inl w ↦
+      elim (w.if-in_tmp.branch) [
+        | inl w1 ↦ grind_qf only (w1.if-in_tmp.is, w1.scatter_u64_pass.ensures.value, w1.in_tmp-is, w1.data-is, w1.tmp-is, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+        | inr w1 ↦ grind_qf only (w1.if-in_tmp.is, w1.scatter_u64_pass-else-in_tmp.ensures.value, w1.in_tmp-is, w1.data-is, w1.tmp-is, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+      ]
+    | inr w ↦
+      let hsb = known.requires.unnamed-4 (grind_qf only (w.if-not-skip.is)) (cond known.args.in_tmp.old known.args.tmp.old known.args.data.old) (P.refl _) in
+      grind_qf only (hsb, w.data-is, w.tmp-is, w.in_tmp-is, known.end-data, known.end-tmp, known.end-in_tmp)
+  ]
+
+-- Shared histogram helpers
+hist_init_zero : (s : ℕ) → (xs : List ℕ) → IsHist s (take 0 xs) (replicate 2048 0)
+hist_init_zero _ _ = (length-replicate 2048 0, λ b hb. get_or_replicate 2048 b 0 hb)
+
+hist_step : (s i v bstar old_c : ℕ) → (src h : List ℕ) →
+  IsHist s (take i src) h →
+  get_elem? src i ≡ some v →
+  bstar ≡ digit11 s v →
+  get_elem? h bstar ≡ some old_c →
+  IsHist s (take (i + 1) src) (set h bstar (old_c + 1))
+hist_step s i v bstar old_c src h hhist hsrc hb hget =
+  let hts = take_suc src i v hsrc in
+  let hgo = get_or_of_get_elem h bstar old_c hget in
+  let hold : old_c ≡ hist_count s bstar (take i src) = sym hgo ∙ hhist.1 bstar grind_qf in
+  (length-set h bstar (old_c + 1) ∙ hhist.0,
+   λ b hb2.
+     let hsn = hist_count_snoc s b v (take i src) in
+     cond_split (eqb b bstar)
+       (λ heq.
+         let hs = get_or_set_same h bstar (old_c + 1) (grind_qf only (hhist.0, hb)) in
+         grind_qf only (heq, hs, hold, hts, hsn, hb))
+       (λ hne.
+         let ho = get_or_set_other h bstar b (old_c + 1) (grind_qf only (hne)) in
+         let hp = hhist.1 b hb2 in
+         grind_qf only (hne, ho, hp, hts, hsn, hb)))
+
+hist_elem_le_len : (s i b old_c : ℕ) → (src h : List ℕ) →
+  IsHist s (take i src) h → b < 2048 → get_elem? h b ≡ some old_c →
+  old_c ≤ length (take i src)
+hist_elem_le_len s i b old_c src h hhist hb hget =
+  let hgo = get_or_of_get_elem h b old_c hget in
+  let heq : old_c ≡ hist_count s b (take i src) = sym hgo ∙ hhist.1 b hb in
+  let hle = hist_count_le_len s b (take i src) in
+  grind_qf only (heq, hle)
+
+-- 8. sort_u32
+pub sort_u32-returns-then-n-le1 : sort_u32-returns-then-n-le1-goal
+sort_u32-returns-then-n-le1 known =
+  let hle : length known.args.data.old ≤ 1 = grind_qf only (known.len-n.ensures.value, known.if-n-le1.is) in
+  let p0 = radix_pass_le1 0 known.args.data.old hle in
+  let p1 = radix_pass_le1 11 known.args.data.old hle in
+  let p2 = radix_pass_le1 22 known.args.data.old hle in
+  grind_qf only (known.end-data, p0, p1, p2)
+
+pub sort_u32-returns-then-n-le1-clause-unnamed-3 : sort_u32-returns-then-n-le1-clause-unnamed-3-goal
+sort_u32-returns-then-n-le1-clause-unnamed-3 known =
+  subst (λ t. Perm known.args.data.old t) (sym known.end-data) (P.refl known.args.data.old)
+
+pub sort_u32-loop-i-init : sort_u32-loop-i-init-goal
+sort_u32-loop-i-init known =
+  (hist_init_zero 0 known.args.data.old,
+   hist_init_zero 11 known.args.data.old,
+   hist_init_zero 22 known.args.data.old)
+
+pub sort_u32-overflow_add-h0 : sort_u32-overflow_add-h0-goal
+sort_u32-overflow_add-h0 known =
+  let hle = hist_elem_le_len 0 known.loop-i.i known.b0.result known.element-h0.value known.args.data.old known.loop-i.h0 known.loop-i.invariant.0 (grind_qf only (known.b0.is, bit_and-two-pow-sub-one 11 known.element-data.value)) known.element-h0.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u32-overflow_add-h1 : sort_u32-overflow_add-h1-goal
+sort_u32-overflow_add-h1 known =
+  let hle = hist_elem_le_len 11 known.loop-i.i known.b1.result known.element-h1.value known.args.data.old known.loop-i.h1 known.loop-i.invariant.1 (grind_qf only (known.b1.is, scatter_digit_eq 11 known.element-data.value)) known.element-h1.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u32-overflow_add-h2 : sort_u32-overflow_add-h2-goal
+sort_u32-overflow_add-h2 known =
+  let hle = hist_elem_le_len 22 known.loop-i.i known.b2.result known.element-h2.value known.args.data.old known.loop-i.h2 known.loop-i.invariant.2 (grind_qf only (known.b2.is, scatter_digit_eq 22 known.element-data.value)) known.element-h2.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u32-loop-i-preserved : sort_u32-loop-i-preserved-goal
+sort_u32-loop-i-preserved known =
+  let v = known.element-data.value in
+  let hi_nowrap : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hd0 : known.b0.result ≡ digit11 0 v = grind_qf only (known.b0.is, bit_and-two-pow-sub-one 11 v) in
+  let hd1 : known.b1.result ≡ digit11 11 v = grind_qf only (known.b1.is, scatter_digit_eq 11 v) in
+  let hd2 : known.b2.result ≡ digit11 22 v = grind_qf only (known.b2.is, scatter_digit_eq 22 v) in
+  let h0 = hist_step 0 known.loop-i.i v known.b0.result known.element-h0.value known.args.data.old known.loop-i.h0 known.loop-i.invariant.0 known.element-data.is hd0 known.element-h0.is in
+  let h1 = hist_step 11 known.loop-i.i v known.b1.result known.element-h1.value known.args.data.old known.loop-i.h1 known.loop-i.invariant.1 known.element-data.is hd1 known.element-h1.is in
+  let h2 = hist_step 22 known.loop-i.i v known.b2.result known.element-h2.value known.args.data.old known.loop-i.h2 known.loop-i.invariant.2 known.element-data.is hd2 known.element-h2.is in
+  (subst (λ k. IsHist 0 (take k known.args.data.old) (set known.loop-i.h0 known.b0.result (known.element-h0.value + 1))) (sym hi_nowrap) h0,
+   subst (λ k. IsHist 11 (take k known.args.data.old) (set known.loop-i.h1 known.b1.result (known.element-h1.value + 1))) (sym hi_nowrap) h1,
+   subst (λ k. IsHist 22 (take k known.args.data.old) (set known.loop-i.h2 known.b2.result (known.element-h2.value + 1))) (sym hi_nowrap) h2)
+
+pub sort_u32-apply_pass_u32-requires : sort_u32-apply_pass_u32-requires-goal
+sort_u32-apply_pass_u32-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h0 = known.prefix_sum_2048-skip0.ensures.unnamed-2 0 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 0 t known.loop-i.h0) hall known.loop-i.invariant.0) in
+  record {
+    unnamed-1 = grind_qf only (known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len, known.as_mut_slice.ensures.before);
+    unnamed-2 = omega;
+    unnamed-3 = h0.0;
+    unnamed-4 = h0.1;
+  }
+
+pub sort_u32-apply_pass_u32-2-requires : sort_u32-apply_pass_u32-2-requires-goal
+sort_u32-apply_pass_u32-2-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h1 = known.prefix_sum_2048-skip1.ensures.unnamed-2 11 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 11 t known.loop-i.h1) hall known.loop-i.invariant.1) in
+  let hcur : Perm known.args.data.old (cond known.borrow-apply_pass_u32.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u32-3.new) =
+    subst (λ t. Perm known.args.data.old t) (sym (grind_qf only (known.apply_pass_u32.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before))) (radix_pass_perm 0 known.args.data.old) in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u32.ensures.value, known.apply_pass_u32.ensures.unnamed-2, known.end-value, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 11 known.borrow-prefix_sum_2048-2.new hcur h1.0;
+    unnamed-4 = λ ht. perm_single_bucket 11 hcur (h1.1 ht);
+  }
+
+pub sort_u32-apply_pass_u32-3-requires : sort_u32-apply_pass_u32-3-requires-goal
+sort_u32-apply_pass_u32-3-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h2 = known.prefix_sum_2048-skip2.ensures.unnamed-2 22 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 22 t known.loop-i.h2) hall known.loop-i.invariant.2) in
+  let c1 = cond known.borrow-apply_pass_u32.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u32-3.new in
+  let c2 = cond known.borrow-apply_pass_u32-4.new known.as_mut_slice-3.result.old known.borrow-apply_pass_u32-6.new in
+  let hp0 = perm_of_radix_eq 0 known.args.data.old c1 (grind_qf only (known.apply_pass_u32.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before)) in
+  let hp1 = perm_of_radix_eq 11 c1 c2 (grind_qf only (known.apply_pass_u32-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before)) in
+  let hcur = P.trans hp0 hp1 in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u32.ensures.value, known.apply_pass_u32.ensures.unnamed-2, known.apply_pass_u32-2.ensures.value, known.apply_pass_u32-2.ensures.unnamed-2, known.end-value, known.end-value-2, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 22 known.borrow-prefix_sum_2048-3.new hcur h2.0;
+    unnamed-4 = λ ht. perm_single_bucket 22 hcur (h2.1 ht);
+  }
+
+pub sort_u32-in_bounds-ts : sort_u32-in_bounds-ts-goal
+sort_u32-in_bounds-ts known =
+  grind_qf only (known.loop-i-then-in_tmp-test.is, known.as_slice-ts.ensures.value, known.end-value, known.end-value-2, known.end-value-3, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.apply_pass_u32.ensures.unnamed-2, known.apply_pass_u32-2.ensures.unnamed-2, known.apply_pass_u32-3.ensures.unnamed-2, known.vec!from_zero-tmp.ensures.len)
+
+pub sort_u32-in_bounds-data-2 : sort_u32-in_bounds-data-2-goal
+sort_u32-in_bounds-data-2 known =
+  grind_qf only (known.loop-i-then-in_tmp-test.is, known.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u32.ensures.value, known.apply_pass_u32-2.ensures.value, known.apply_pass_u32-3.ensures.value, known.len-n.ensures.value)
+
+pub sort_u32-loop-i-then-in_tmp-preserved : sort_u32-loop-i-then-in_tmp-preserved-goal
+sort_u32-loop-i-then-in_tmp-preserved known =
+  let hi_nowrap : (known.loop-i-then-in_tmp.i + 1) % address_space known.target ≡ known.loop-i-then-in_tmp.i + 1 =
+    grind_qf only (known.ranges-loop-i-then-in_tmp.i, known.loop-i-then-in_tmp-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hbd : known.loop-i-then-in_tmp.i < length known.loop-i-then-in_tmp.data =
+    grind_qf only (known.loop-i-then-in_tmp-test.is, known.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u32.ensures.value, known.apply_pass_u32-2.ensures.value, known.apply_pass_u32-3.ensures.value, known.len-n.ensures.value) in
+  let h1 = take_set_suc known.loop-i-then-in_tmp.data known.loop-i-then-in_tmp.i known.element-ts.value hbd in
+  let h2 = take_suc known.as_slice-ts.result.now known.loop-i-then-in_tmp.i known.element-ts.value known.element-ts.is in
+  grind_qf only (hi_nowrap, h1, h2, known.loop-i-then-in_tmp.invariant)
+
+pub sort_u32-returns : sort_u32-returns-goal
+sort_u32-returns known =
+  let hspec : cond known.borrow-apply_pass_u32-7.new known.borrow-as_mut_slice-3.new known.borrow-apply_pass_u32-9.new ≡ sort_u32_spec known.args.data.old =
+    grind_qf only (known.apply_pass_u32.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.apply_pass_u32-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.apply_pass_u32-3.ensures.unnamed-3, known.end-value-3, known.as_mut_slice-3.ensures.after) in
+  elim (known.if-in_tmp.branch) [
+    | inl w ↦
+      let h1 = take_all w.loop-i-then-in_tmp.data in
+      let h2 = take_all w.as_slice-ts.result.now in
+      let hlen_d : length w.loop-i-then-in_tmp.data ≡ known.len-n.result =
+        grind_qf only (w.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u32.ensures.value, known.apply_pass_u32-2.ensures.value, known.apply_pass_u32-3.ensures.value, known.len-n.ensures.value) in
+      let hlen_t : length w.as_slice-ts.result.now ≡ known.len-n.result =
+        grind_qf only (w.as_slice-ts.ensures.value, known.end-value, known.end-value-2, known.end-value-3, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.apply_pass_u32.ensures.unnamed-2, known.apply_pass_u32-2.ensures.unnamed-2, known.apply_pass_u32-3.ensures.unnamed-2, known.vec!from_zero-tmp.ensures.len) in
+      grind_qf only (known.end-data, hspec, w.if-in_tmp.is, w.as_slice-ts.ensures.value, w.loop-i-then-in_tmp.invariant, w.loop-i-then-in_tmp.is-between, w.loop-i-then-in_tmp-test.is, hlen_d, hlen_t, h1, h2, w.data-is)
+    | inr w ↦
+      grind_qf only (known.end-data, hspec, w.if-in_tmp.is, w.data-is)
+  ]
+
+pub sort_u32-returns-clause-unnamed-2 : sort_u32-returns-clause-unnamed-2-goal
+sort_u32-returns-clause-unnamed-2 known =
+  let heq = sort_u32-returns known in
+  let hb : AllBelow (2 ^ 33) known.args.data.old =
+    all_below_of_for_all (2 ^ 33) known.args.data.old (λ i v hg. grind_qf only (known.ranges.data-items i v hg)) in
+  subst (λ t. is_sorted_nat t ≡ true) (sym heq) (sort_u32_spec_sorted known.args.data.old hb)
+
+pub sort_u32-returns-clause-unnamed-3 : sort_u32-returns-clause-unnamed-3-goal
+sort_u32-returns-clause-unnamed-3 known =
+  let heq = sort_u32-returns known in
+  subst (λ t. Perm known.args.data.old t) (sym heq) (sort_u32_spec_perm known.args.data.old)
+
+-- 9. sort_u64
+pub sort_u64-returns-then-n-le1 : sort_u64-returns-then-n-le1-goal
+sort_u64-returns-then-n-le1 known =
+  let hle : length known.args.data.old ≤ 1 = grind_qf only (known.len-n.ensures.value, known.if-n-le1.is) in
+  let p0 = radix_pass_le1 0 known.args.data.old hle in
+  let p1 = radix_pass_le1 11 known.args.data.old hle in
+  let p2 = radix_pass_le1 22 known.args.data.old hle in
+  let p3 = radix_pass_le1 33 known.args.data.old hle in
+  let p4 = radix_pass_le1 44 known.args.data.old hle in
+  let p5 = radix_pass_le1 55 known.args.data.old hle in
+  grind_qf only (known.end-data, p0, p1, p2, p3, p4, p5)
+
+pub sort_u64-returns-then-n-le1-clause-unnamed-3 : sort_u64-returns-then-n-le1-clause-unnamed-3-goal
+sort_u64-returns-then-n-le1-clause-unnamed-3 known =
+  subst (λ t. Perm known.args.data.old t) (sym known.end-data) (P.refl known.args.data.old)
+
+pub sort_u64-loop-i-init : sort_u64-loop-i-init-goal
+sort_u64-loop-i-init known =
+  (hist_init_zero 0 known.args.data.old,
+   hist_init_zero 11 known.args.data.old,
+   hist_init_zero 22 known.args.data.old,
+   hist_init_zero 33 known.args.data.old,
+   hist_init_zero 44 known.args.data.old,
+   hist_init_zero 55 known.args.data.old)
+
+pub sort_u64-overflow_add-h0 : sort_u64-overflow_add-h0-goal
+sort_u64-overflow_add-h0 known =
+  let hle = hist_elem_le_len 0 known.loop-i.i known.b0.result known.element-h0.value known.args.data.old known.loop-i.h0 known.loop-i.invariant.0 (grind_qf only (known.b0.is, bit_and-two-pow-sub-one 11 known.element-data.value)) known.element-h0.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-overflow_add-h1 : sort_u64-overflow_add-h1-goal
+sort_u64-overflow_add-h1 known =
+  let hle = hist_elem_le_len 11 known.loop-i.i known.b1.result known.element-h1.value known.args.data.old known.loop-i.h1 known.loop-i.invariant.1 (grind_qf only (known.b1.is, scatter_digit_eq 11 known.element-data.value)) known.element-h1.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-overflow_add-h2 : sort_u64-overflow_add-h2-goal
+sort_u64-overflow_add-h2 known =
+  let hle = hist_elem_le_len 22 known.loop-i.i known.b2.result known.element-h2.value known.args.data.old known.loop-i.h2 known.loop-i.invariant.2 (grind_qf only (known.b2.is, scatter_digit_eq 22 known.element-data.value)) known.element-h2.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-overflow_add-h3 : sort_u64-overflow_add-h3-goal
+sort_u64-overflow_add-h3 known =
+  let hle = hist_elem_le_len 33 known.loop-i.i known.b3.result known.element-h3.value known.args.data.old known.loop-i.h3 known.loop-i.invariant.3 (grind_qf only (known.b3.is, scatter_digit_eq 33 known.element-data.value)) known.element-h3.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-overflow_add-h4 : sort_u64-overflow_add-h4-goal
+sort_u64-overflow_add-h4 known =
+  let hle = hist_elem_le_len 44 known.loop-i.i known.b4.result known.element-h4.value known.args.data.old known.loop-i.h4 known.loop-i.invariant.4 (grind_qf only (known.b4.is, scatter_digit_eq 44 known.element-data.value)) known.element-h4.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-overflow_add-h5 : sort_u64-overflow_add-h5-goal
+sort_u64-overflow_add-h5 known =
+  let hle = hist_elem_le_len 55 known.loop-i.i known.b5.result known.element-h5.value known.args.data.old known.loop-i.h5 known.loop-i.invariant.5 (grind_qf only (known.b5.is, scatter_digit_eq 55 known.element-data.value)) known.element-h5.is in
+  let hlt = length-take_of_le known.loop-i.i known.args.data.old (grind_qf only (known.loop-i.is-between, known.len-n.ensures.value)) in
+  grind_qf only (hle, hlt, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length)
+
+pub sort_u64-loop-i-preserved : sort_u64-loop-i-preserved-goal
+sort_u64-loop-i-preserved known =
+  let v = known.element-data.value in
+  let hi_nowrap : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hd0 : known.b0.result ≡ digit11 0 v = grind_qf only (known.b0.is, bit_and-two-pow-sub-one 11 v) in
+  let hd1 : known.b1.result ≡ digit11 11 v = grind_qf only (known.b1.is, scatter_digit_eq 11 v) in
+  let hd2 : known.b2.result ≡ digit11 22 v = grind_qf only (known.b2.is, scatter_digit_eq 22 v) in
+  let hd3 : known.b3.result ≡ digit11 33 v = grind_qf only (known.b3.is, scatter_digit_eq 33 v) in
+  let hd4 : known.b4.result ≡ digit11 44 v = grind_qf only (known.b4.is, scatter_digit_eq 44 v) in
+  let hd5 : known.b5.result ≡ digit11 55 v = grind_qf only (known.b5.is, scatter_digit_eq 55 v) in
+  let h0 = hist_step 0 known.loop-i.i v known.b0.result known.element-h0.value known.args.data.old known.loop-i.h0 known.loop-i.invariant.0 known.element-data.is hd0 known.element-h0.is in
+  let h1 = hist_step 11 known.loop-i.i v known.b1.result known.element-h1.value known.args.data.old known.loop-i.h1 known.loop-i.invariant.1 known.element-data.is hd1 known.element-h1.is in
+  let h2 = hist_step 22 known.loop-i.i v known.b2.result known.element-h2.value known.args.data.old known.loop-i.h2 known.loop-i.invariant.2 known.element-data.is hd2 known.element-h2.is in
+  let h3 = hist_step 33 known.loop-i.i v known.b3.result known.element-h3.value known.args.data.old known.loop-i.h3 known.loop-i.invariant.3 known.element-data.is hd3 known.element-h3.is in
+  let h4 = hist_step 44 known.loop-i.i v known.b4.result known.element-h4.value known.args.data.old known.loop-i.h4 known.loop-i.invariant.4 known.element-data.is hd4 known.element-h4.is in
+  let h5 = hist_step 55 known.loop-i.i v known.b5.result known.element-h5.value known.args.data.old known.loop-i.h5 known.loop-i.invariant.5 known.element-data.is hd5 known.element-h5.is in
+  (subst (λ k. IsHist 0 (take k known.args.data.old) (set known.loop-i.h0 known.b0.result (known.element-h0.value + 1))) (sym hi_nowrap) h0,
+   subst (λ k. IsHist 11 (take k known.args.data.old) (set known.loop-i.h1 known.b1.result (known.element-h1.value + 1))) (sym hi_nowrap) h1,
+   subst (λ k. IsHist 22 (take k known.args.data.old) (set known.loop-i.h2 known.b2.result (known.element-h2.value + 1))) (sym hi_nowrap) h2,
+   subst (λ k. IsHist 33 (take k known.args.data.old) (set known.loop-i.h3 known.b3.result (known.element-h3.value + 1))) (sym hi_nowrap) h3,
+   subst (λ k. IsHist 44 (take k known.args.data.old) (set known.loop-i.h4 known.b4.result (known.element-h4.value + 1))) (sym hi_nowrap) h4,
+   subst (λ k. IsHist 55 (take k known.args.data.old) (set known.loop-i.h5 known.b5.result (known.element-h5.value + 1))) (sym hi_nowrap) h5)
+
+pub sort_u64-apply_pass_u64-requires : sort_u64-apply_pass_u64-requires-goal
+sort_u64-apply_pass_u64-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h0 = known.prefix_sum_2048-skip0.ensures.unnamed-2 0 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 0 t known.loop-i.h0) hall known.loop-i.invariant.0) in
+  record {
+    unnamed-1 = grind_qf only (known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len, known.as_mut_slice.ensures.before);
+    unnamed-2 = omega;
+    unnamed-3 = h0.0;
+    unnamed-4 = h0.1;
+  }
+
+pub sort_u64-apply_pass_u64-2-requires : sort_u64-apply_pass_u64-2-requires-goal
+sort_u64-apply_pass_u64-2-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h1 = known.prefix_sum_2048-skip1.ensures.unnamed-2 11 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 11 t known.loop-i.h1) hall known.loop-i.invariant.1) in
+  let hcur : Perm known.args.data.old (cond known.borrow-apply_pass_u64.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u64-3.new) =
+    subst (λ t. Perm known.args.data.old t) (sym (grind_qf only (known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before))) (radix_pass_perm 0 known.args.data.old) in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u64.ensures.value, known.apply_pass_u64.ensures.unnamed-2, known.end-value, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 11 known.borrow-prefix_sum_2048-2.new hcur h1.0;
+    unnamed-4 = λ ht. perm_single_bucket 11 hcur (h1.1 ht);
+  }
+
+pub sort_u64-apply_pass_u64-3-requires : sort_u64-apply_pass_u64-3-requires-goal
+sort_u64-apply_pass_u64-3-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h2 = known.prefix_sum_2048-skip2.ensures.unnamed-2 22 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 22 t known.loop-i.h2) hall known.loop-i.invariant.2) in
+  let c1 = cond known.borrow-apply_pass_u64.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u64-3.new in
+  let c2 = cond known.borrow-apply_pass_u64-4.new known.as_mut_slice-3.result.old known.borrow-apply_pass_u64-6.new in
+  let hp0 = perm_of_radix_eq 0 known.args.data.old c1 (grind_qf only (known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before)) in
+  let hp1 = perm_of_radix_eq 11 c1 c2 (grind_qf only (known.apply_pass_u64-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before)) in
+  let hcur = P.trans hp0 hp1 in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u64.ensures.value, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-2.ensures.unnamed-2, known.end-value, known.end-value-2, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 22 known.borrow-prefix_sum_2048-3.new hcur h2.0;
+    unnamed-4 = λ ht. perm_single_bucket 22 hcur (h2.1 ht);
+  }
+
+pub sort_u64-apply_pass_u64-4-requires : sort_u64-apply_pass_u64-4-requires-goal
+sort_u64-apply_pass_u64-4-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h3 = known.prefix_sum_2048-skip3.ensures.unnamed-2 33 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 33 t known.loop-i.h3) hall known.loop-i.invariant.3) in
+  let c1 = cond known.borrow-apply_pass_u64.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u64-3.new in
+  let c2 = cond known.borrow-apply_pass_u64-4.new known.as_mut_slice-3.result.old known.borrow-apply_pass_u64-6.new in
+  let c3 = cond known.borrow-apply_pass_u64-7.new known.as_mut_slice-4.result.old known.borrow-apply_pass_u64-9.new in
+  let hp0 = perm_of_radix_eq 0 known.args.data.old c1 (grind_qf only (known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before)) in
+  let hp1 = perm_of_radix_eq 11 c1 c2 (grind_qf only (known.apply_pass_u64-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before)) in
+  let hp2 = perm_of_radix_eq 22 c2 c3 (grind_qf only (known.apply_pass_u64-3.ensures.unnamed-3, known.end-value-3, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before)) in
+  let hcur = P.trans hp0 (P.trans hp1 hp2) in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u64.ensures.value, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-2.ensures.unnamed-2, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-3.ensures.unnamed-2, known.end-value, known.end-value-2, known.end-value-3, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 33 known.borrow-prefix_sum_2048-4.new hcur h3.0;
+    unnamed-4 = λ ht. perm_single_bucket 33 hcur (h3.1 ht);
+  }
+
+pub sort_u64-apply_pass_u64-5-requires : sort_u64-apply_pass_u64-5-requires-goal
+sort_u64-apply_pass_u64-5-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h4 = known.prefix_sum_2048-skip4.ensures.unnamed-2 44 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 44 t known.loop-i.h4) hall known.loop-i.invariant.4) in
+  let c1 = cond known.borrow-apply_pass_u64.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u64-3.new in
+  let c2 = cond known.borrow-apply_pass_u64-4.new known.as_mut_slice-3.result.old known.borrow-apply_pass_u64-6.new in
+  let c3 = cond known.borrow-apply_pass_u64-7.new known.as_mut_slice-4.result.old known.borrow-apply_pass_u64-9.new in
+  let c4 = cond known.borrow-apply_pass_u64-10.new known.as_mut_slice-5.result.old known.borrow-apply_pass_u64-12.new in
+  let hp0 = perm_of_radix_eq 0 known.args.data.old c1 (grind_qf only (known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before)) in
+  let hp1 = perm_of_radix_eq 11 c1 c2 (grind_qf only (known.apply_pass_u64-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before)) in
+  let hp2 = perm_of_radix_eq 22 c2 c3 (grind_qf only (known.apply_pass_u64-3.ensures.unnamed-3, known.end-value-3, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before)) in
+  let hp3 = perm_of_radix_eq 33 c3 c4 (grind_qf only (known.apply_pass_u64-4.ensures.unnamed-3, known.end-value-4, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before)) in
+  let hcur = P.trans hp0 (P.trans hp1 (P.trans hp2 hp3)) in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u64.ensures.value, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-2.ensures.unnamed-2, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-3.ensures.unnamed-2, known.apply_pass_u64-4.ensures.value, known.apply_pass_u64-4.ensures.unnamed-2, known.end-value, known.end-value-2, known.end-value-3, known.end-value-4, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 44 known.borrow-prefix_sum_2048-5.new hcur h4.0;
+    unnamed-4 = λ ht. perm_single_bucket 44 hcur (h4.1 ht);
+  }
+
+pub sort_u64-apply_pass_u64-6-requires : sort_u64-apply_pass_u64-6-requires-goal
+sort_u64-apply_pass_u64-6-requires known =
+  let hi_eq : known.loop-i.i ≡ length known.args.data.old = grind_qf only (known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value) in
+  let hall : take known.loop-i.i known.args.data.old ≡ known.args.data.old =
+    subst (λ k. take k known.args.data.old ≡ known.args.data.old) (sym hi_eq) (take_all known.args.data.old) in
+  let h5 = known.prefix_sum_2048-skip5.ensures.unnamed-2 55 known.args.data.old (sym known.len-n.ensures.value) (subst (λ t. IsHist 55 t known.loop-i.h5) hall known.loop-i.invariant.5) in
+  let c1 = cond known.borrow-apply_pass_u64.new known.as_mut_slice-2.result.old known.borrow-apply_pass_u64-3.new in
+  let c2 = cond known.borrow-apply_pass_u64-4.new known.as_mut_slice-3.result.old known.borrow-apply_pass_u64-6.new in
+  let c3 = cond known.borrow-apply_pass_u64-7.new known.as_mut_slice-4.result.old known.borrow-apply_pass_u64-9.new in
+  let c4 = cond known.borrow-apply_pass_u64-10.new known.as_mut_slice-5.result.old known.borrow-apply_pass_u64-12.new in
+  let c5 = cond known.borrow-apply_pass_u64-13.new known.as_mut_slice-6.result.old known.borrow-apply_pass_u64-15.new in
+  let hp0 = perm_of_radix_eq 0 known.args.data.old c1 (grind_qf only (known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before)) in
+  let hp1 = perm_of_radix_eq 11 c1 c2 (grind_qf only (known.apply_pass_u64-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before)) in
+  let hp2 = perm_of_radix_eq 22 c2 c3 (grind_qf only (known.apply_pass_u64-3.ensures.unnamed-3, known.end-value-3, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before)) in
+  let hp3 = perm_of_radix_eq 33 c3 c4 (grind_qf only (known.apply_pass_u64-4.ensures.unnamed-3, known.end-value-4, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before)) in
+  let hp4 = perm_of_radix_eq 44 c4 c5 (grind_qf only (known.apply_pass_u64-5.ensures.unnamed-3, known.end-value-5, known.as_mut_slice-5.ensures.after, known.as_mut_slice-6.ensures.before)) in
+  let hcur = P.trans hp0 (P.trans hp1 (P.trans hp2 (P.trans hp3 hp4))) in
+  record {
+    unnamed-1 = grind_qf only (known.apply_pass_u64.ensures.value, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-2.ensures.unnamed-2, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-3.ensures.unnamed-2, known.apply_pass_u64-4.ensures.value, known.apply_pass_u64-4.ensures.unnamed-2, known.apply_pass_u64-5.ensures.value, known.apply_pass_u64-5.ensures.unnamed-2, known.end-value, known.end-value-2, known.end-value-3, known.end-value-4, known.end-value-5, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before, known.as_mut_slice-5.ensures.after, known.as_mut_slice-6.ensures.before, known.len-n.ensures.value, known.vec!from_zero-tmp.ensures.len);
+    unnamed-2 = omega;
+    unnamed-3 = perm_is_bucket_starts 55 known.borrow-prefix_sum_2048-6.new hcur h5.0;
+    unnamed-4 = λ ht. perm_single_bucket 55 hcur (h5.1 ht);
+  }
+
+pub sort_u64-in_bounds-ts : sort_u64-in_bounds-ts-goal
+sort_u64-in_bounds-ts known =
+  grind_qf only (known.loop-i-then-in_tmp-test.is, known.as_slice-ts.ensures.value, known.end-value, known.end-value-2, known.end-value-3, known.end-value-4, known.end-value-5, known.end-value-6, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before, known.as_mut_slice-5.ensures.after, known.as_mut_slice-6.ensures.before, known.as_mut_slice-6.ensures.after, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.unnamed-2, known.apply_pass_u64-3.ensures.unnamed-2, known.apply_pass_u64-4.ensures.unnamed-2, known.apply_pass_u64-5.ensures.unnamed-2, known.apply_pass_u64-6.ensures.unnamed-2, known.vec!from_zero-tmp.ensures.len)
+
+pub sort_u64-in_bounds-data-2 : sort_u64-in_bounds-data-2-goal
+sort_u64-in_bounds-data-2 known =
+  grind_qf only (known.loop-i-then-in_tmp-test.is, known.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u64.ensures.value, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-4.ensures.value, known.apply_pass_u64-5.ensures.value, known.apply_pass_u64-6.ensures.value, known.len-n.ensures.value)
+
+pub sort_u64-loop-i-then-in_tmp-preserved : sort_u64-loop-i-then-in_tmp-preserved-goal
+sort_u64-loop-i-then-in_tmp-preserved known =
+  let hi_nowrap : (known.loop-i-then-in_tmp.i + 1) % address_space known.target ≡ known.loop-i-then-in_tmp.i + 1 =
+    grind_qf only (known.ranges-loop-i-then-in_tmp.i, known.loop-i-then-in_tmp-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hbd : known.loop-i-then-in_tmp.i < length known.loop-i-then-in_tmp.data =
+    grind_qf only (known.loop-i-then-in_tmp-test.is, known.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u64.ensures.value, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-4.ensures.value, known.apply_pass_u64-5.ensures.value, known.apply_pass_u64-6.ensures.value, known.len-n.ensures.value) in
+  let h1 = take_set_suc known.loop-i-then-in_tmp.data known.loop-i-then-in_tmp.i known.element-ts.value hbd in
+  let h2 = take_suc known.as_slice-ts.result.now known.loop-i-then-in_tmp.i known.element-ts.value known.element-ts.is in
+  grind_qf only (hi_nowrap, h1, h2, known.loop-i-then-in_tmp.invariant)
+
+pub sort_u64-returns : sort_u64-returns-goal
+sort_u64-returns known =
+  let hspec : cond known.borrow-apply_pass_u64-16.new known.borrow-as_mut_slice-6.new known.borrow-apply_pass_u64-18.new ≡ sort_u64_spec known.args.data.old =
+    grind_qf only (
+      known.apply_pass_u64.ensures.unnamed-3, known.end-value, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before,
+      known.apply_pass_u64-2.ensures.unnamed-3, known.end-value-2, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before,
+      known.apply_pass_u64-3.ensures.unnamed-3, known.end-value-3, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before,
+      known.apply_pass_u64-4.ensures.unnamed-3, known.end-value-4, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before,
+      known.apply_pass_u64-5.ensures.unnamed-3, known.end-value-5, known.as_mut_slice-5.ensures.after, known.as_mut_slice-6.ensures.before,
+      known.apply_pass_u64-6.ensures.unnamed-3, known.end-value-6, known.as_mut_slice-6.ensures.after) in
+  elim (known.if-in_tmp.branch) [
+    | inl w ↦
+      let h1 = take_all w.loop-i-then-in_tmp.data in
+      let h2 = take_all w.as_slice-ts.result.now in
+      let hlen_d : length w.loop-i-then-in_tmp.data ≡ known.len-n.result =
+        grind_qf only (w.loop-i-then-in_tmp.data-keeps_length, known.apply_pass_u64.ensures.value, known.apply_pass_u64-2.ensures.value, known.apply_pass_u64-3.ensures.value, known.apply_pass_u64-4.ensures.value, known.apply_pass_u64-5.ensures.value, known.apply_pass_u64-6.ensures.value, known.len-n.ensures.value) in
+      let hlen_t : length w.as_slice-ts.result.now ≡ known.len-n.result =
+        grind_qf only (w.as_slice-ts.ensures.value, known.end-value, known.end-value-2, known.end-value-3, known.end-value-4, known.end-value-5, known.end-value-6, known.as_mut_slice.ensures.before, known.as_mut_slice.ensures.after, known.as_mut_slice-2.ensures.before, known.as_mut_slice-2.ensures.after, known.as_mut_slice-3.ensures.before, known.as_mut_slice-3.ensures.after, known.as_mut_slice-4.ensures.before, known.as_mut_slice-4.ensures.after, known.as_mut_slice-5.ensures.before, known.as_mut_slice-5.ensures.after, known.as_mut_slice-6.ensures.before, known.as_mut_slice-6.ensures.after, known.apply_pass_u64.ensures.unnamed-2, known.apply_pass_u64-2.ensures.unnamed-2, known.apply_pass_u64-3.ensures.unnamed-2, known.apply_pass_u64-4.ensures.unnamed-2, known.apply_pass_u64-5.ensures.unnamed-2, known.apply_pass_u64-6.ensures.unnamed-2, known.vec!from_zero-tmp.ensures.len) in
+      grind_qf only (known.end-data, hspec, w.if-in_tmp.is, w.as_slice-ts.ensures.value, w.loop-i-then-in_tmp.invariant, w.loop-i-then-in_tmp.is-between, w.loop-i-then-in_tmp-test.is, hlen_d, hlen_t, h1, h2, w.data-is)
+    | inr w ↦
+      grind_qf only (known.end-data, hspec, w.if-in_tmp.is, w.data-is)
+  ]
+
+pub sort_u64-returns-clause-unnamed-2 : sort_u64-returns-clause-unnamed-2-goal
+sort_u64-returns-clause-unnamed-2 known =
+  let heq = sort_u64-returns known in
+  let hb : AllBelow (2 ^ 66) known.args.data.old =
+    all_below_of_for_all (2 ^ 66) known.args.data.old (λ i v hg. grind_qf only (known.ranges.data-items i v hg)) in
+  subst (λ t. is_sorted_nat t ≡ true) (sym heq) (sort_u64_spec_sorted known.args.data.old hb)
+
+pub sort_u64-returns-clause-unnamed-3 : sort_u64-returns-clause-unnamed-3-goal
+sort_u64-returns-clause-unnamed-3 known =
+  let heq = sort_u64-returns known in
+  subst (λ t. Perm known.args.data.old t) (sym heq) (sort_u64_spec_perm known.args.data.old)
+
+-- 10. sort_i64
+pub sort_i64-returns-then-n-le1 : sort_i64-returns-then-n-le1-goal
+sort_i64-returns-then-n-le1 known =
+  let hle : length known.args.data.old ≤ 1 = grind_qf only (known.len-n.ensures.value, known.if-n-le1.is) in
+  let ks = map i64_to_u64_key known.args.data.old in
+  let hlen_ks : length ks ≤ 1 = grind_qf only (hle, length-map known.args.data.old i64_to_u64_key) in
+  let p0 = radix_pass_le1 0 ks hlen_ks in
+  let p1 = radix_pass_le1 11 ks hlen_ks in
+  let p2 = radix_pass_le1 22 ks hlen_ks in
+  let p3 = radix_pass_le1 33 ks hlen_ks in
+  let p4 = radix_pass_le1 44 ks hlen_ks in
+  let p5 = radix_pass_le1 55 ks hlen_ks in
+  let hrt = map_roundtrip_i64 known.args.data.old (λ i v hg. known.ranges.data-items i v hg) in
+  grind_qf only (known.end-data, p0, p1, p2, p3, p4, p5, hrt)
+
+pub sort_i64-returns-then-n-le1-clause-unnamed-3 : sort_i64-returns-then-n-le1-clause-unnamed-3-goal
+sort_i64-returns-then-n-le1-clause-unnamed-3 known =
+  subst (λ t. Perm known.args.data.old t) (sym known.end-data) (P.refl known.args.data.old)
+
+pub sort_i64-loop-i-preserved : sort_i64-loop-i-preserved-goal
+sort_i64-loop-i-preserved known =
+  let hi_nowrap : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 =
+    grind_qf only (known.ranges-loop-i.i, known.loop-i-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hbd : known.loop-i.i < length known.loop-i.ks =
+    grind_qf only (known.loop-i-test.is, known.loop-i.ks-keeps_length, known.as_mut_slice-ks.ensures.before, known.vec!from_zero-keys.ensures.len) in
+  let h1 = take_set_suc known.loop-i.ks known.loop-i.i known.if-v-ge0.value hbd in
+  let h2 = take_suc known.args.data.old known.loop-i.i known.element-data.value known.element-data.is in
+  let hm = map_append i64_to_u64_key (take known.loop-i.i known.args.data.old) (known.element-data.value ∷ []) in
+  let hval : known.if-v-ge0.value ≡ i64_to_u64_key known.element-data.value =
+    elim (known.if-v-ge0.branch) [
+      | inl w ↦ grind_qf only (w.if-v-ge0.is, w.value-is)
+      | inr w ↦ grind_qf only (w.if-v-ge0.is, w.value-is, w.unsigned_abs.ensures.value)
+    ] in
+  grind_qf only (hi_nowrap, h1, h2, hm, hval, known.loop-i.invariant)
+
+pub sort_i64-loop-i-2-preserved : sort_i64-loop-i-2-preserved-goal
+sort_i64-loop-i-2-preserved known =
+  let hi_nowrap : (known.loop-i-2.i + 1) % address_space known.target ≡ known.loop-i-2.i + 1 =
+    grind_qf only (known.ranges-loop-i-2.i, known.loop-i-2-test.is, known.len-n.ensures.value, known.ranges.data-length) in
+  let hbd : known.loop-i-2.i < length known.loop-i-2.data =
+    grind_qf only (known.loop-i-2-test.is, known.loop-i-2.data-keeps_length, known.len-n.ensures.value) in
+  let h1 = take_set_suc known.loop-i-2.data known.loop-i-2.i known.if-k-sign_bias.value hbd in
+  let h2 = take_suc known.borrow-sort_u64.new known.loop-i-2.i known.element-ks.value known.element-ks.is in
+  let hm = map_append u64_key_to_i64 (take known.loop-i-2.i known.borrow-sort_u64.new) (known.element-ks.value ∷ []) in
+  let hval : known.if-k-sign_bias.value ≡ u64_key_to_i64 known.element-ks.value =
+    elim (known.if-k-sign_bias.branch) [
+      | inl w ↦ grind_qf only (w.if-k-sign_bias.is, w.value-is)
+      | inr w ↦
+        elim (w.if-k-eq0.branch) [
+          | inl w1 ↦ grind_qf only (w.if-k-sign_bias.is, w1.if-k-eq0.is, w1.value-is, w.value-is)
+          | inr w1 ↦ grind_qf only (w.if-k-sign_bias.is, w1.if-k-eq0.is, w1.value-is, w.value-is)
+        ]
+    ] in
+  grind_qf only (hi_nowrap, h1, h2, hm, hval, known.loop-i-2.invariant)
+
+pub sort_i64-returns : sort_i64-returns-goal
+sort_i64-returns known =
+  let hks1 = take_all known.loop-i.ks in
+  let hdata0 = take_all known.args.data.old in
+  let hlen_ks : length known.loop-i.ks ≡ known.len-n.result =
+    grind_qf only (known.loop-i.ks-keeps_length, known.as_mut_slice-ks.ensures.before, known.vec!from_zero-keys.ensures.len) in
+  let hks_init : known.loop-i.ks ≡ map i64_to_u64_key known.args.data.old =
+    grind_qf only (known.loop-i.invariant, known.loop-i.is-between, known.loop-i-test.is, known.len-n.ensures.value, hlen_ks, hks1, hdata0) in
+  let hks_sorted : known.borrow-sort_u64.new ≡ sort_u64_spec (map i64_to_u64_key known.args.data.old) =
+    grind_qf only (known.sort_u64.ensures.value, hks_init) in
+  let h2a = take_all known.loop-i-2.data in
+  let h2b = take_all known.borrow-sort_u64.new in
+  let hlen_sorted : length known.borrow-sort_u64.new ≡ known.len-n.result =
+    grind_qf only (Perm-length-eq known.sort_u64.ensures.unnamed-3, hlen_ks) in
+  grind_qf only (known.end-data, known.loop-i-2.invariant, known.loop-i-2.is-between, known.loop-i-2-test.is, known.loop-i-2.data-keeps_length, known.len-n.ensures.value, hlen_sorted, h2a, h2b, hks_sorted)
+
+pub sort_i64-returns-clause-unnamed-2 : sort_i64-returns-clause-unnamed-2-goal
+sort_i64-returns-clause-unnamed-2 known =
+  let hlen_ks : length known.loop-i.ks ≡ known.len-n.result =
+    grind_qf only (known.loop-i.ks-keeps_length, known.as_mut_slice-ks.ensures.before, known.vec!from_zero-keys.ensures.len) in
+  let hlen_sorted : length known.borrow-sort_u64.new ≡ known.len-n.result =
+    grind_qf only (Perm-length-eq known.sort_u64.ensures.unnamed-3, hlen_ks) in
+  let h2a = take_all known.loop-i-2.data in
+  let h2b = take_all known.borrow-sort_u64.new in
+  let hdata : known.args.data.new ≡ map u64_key_to_i64 known.borrow-sort_u64.new =
+    grind_qf only (known.end-data, known.loop-i-2.invariant, known.loop-i-2.is-between, known.loop-i-2-test.is, known.loop-i-2.data-keeps_length, known.len-n.ensures.value, hlen_sorted, h2a, h2b) in
+  subst (λ t. is_sorted_int t ≡ true) (sym hdata) (is_sorted_map_u64_i64 known.borrow-sort_u64.new known.sort_u64.ensures.unnamed-2)
+
+pub sort_i64-returns-clause-unnamed-3 : sort_i64-returns-clause-unnamed-3-goal
+sort_i64-returns-clause-unnamed-3 known =
+  let heq = sort_i64-returns known in
+  let hp_keys : Perm (map i64_to_u64_key known.args.data.old) (sort_u64_spec (map i64_to_u64_key known.args.data.old)) =
+    sort_u64_spec_perm (map i64_to_u64_key known.args.data.old) in
+  let hp_mapped : Perm (map u64_key_to_i64 (map i64_to_u64_key known.args.data.old)) (sort_i64_spec known.args.data.old) =
+    P.map u64_key_to_i64 hp_keys in
+  let hrt = map_roundtrip_i64 known.args.data.old (λ i v hg. known.ranges.data-items i v hg) in
+  let hp = subst (λ t. Perm t (sort_i64_spec known.args.data.old)) hrt hp_mapped in
+  subst (λ t. Perm known.args.data.old t) (sym heq) hp
