@@ -19,11 +19,11 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.maraca_core.specs use valid_pkg_len, step_rank_valid, must_purge_cache, base_proved_prop, strict_prop, full_functional_prop, used_functional_prop, is_weakening_spec };
-ghost { from Rattle.maraca_core.types use Subcommand, BuildStep, TrustLevel, ContractVerdict };
+ghost { from Rattle.maraca_core.specs use valid_pkg_len, step_rank_valid, must_purge_cache, base_proved_prop, strict_prop, full_functional_prop, used_functional_prop, is_weakening_spec, lock_entry_clean_prop, lock_blocks_spec };
+ghost { from Rattle.maraca_core.types use Subcommand, BuildStep, TrustLevel, ContractVerdict, LockVerdict };
 
 // ===========================================================================
-// 1. Subcommand Routing (All 23 maraca subcommands)
+// 1. Subcommand Routing (All 27 maraca subcommands)
 // ===========================================================================
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -53,6 +53,8 @@ pub enum Subcommand {
     Login,
     Whoami,
     Mcp,
+    Lock,
+    Doctor,
 }
 
 /// Parse a CLI subcommand name (including aliases like `shake` -> `Verify`).
@@ -89,6 +91,8 @@ pub fn parse_subcommand(cmd: &[u8]) -> Option<Subcommand>
     else if cmd == b"login" { Some(Subcommand::Login) }
     else if cmd == b"whoami" { Some(Subcommand::Whoami) }
     else if cmd == b"mcp" { Some(Subcommand::Mcp) }
+    else if cmd == b"lock" { Some(Subcommand::Lock) }
+    else if cmd == b"doctor" { Some(Subcommand::Doctor) }
     else { None }
 }
 
@@ -133,6 +137,7 @@ pub fn subcommand_enforces_policy(cmd: Subcommand) -> bool
             | Subcommand.Audit ↦ result ≡ true
             | Subcommand.Update ↦ result ≡ true
             | Subcommand.Install ↦ result ≡ true
+            | Subcommand.Lock ↦ result ≡ true
             | _ ↦ result ≡ false
         ]
     }
@@ -145,7 +150,8 @@ pub fn subcommand_enforces_policy(cmd: Subcommand) -> bool
         | Subcommand::Verify
         | Subcommand::Audit
         | Subcommand::Update
-        | Subcommand::Install => true,
+        | Subcommand::Install
+        | Subcommand::Lock => true,
         _ => false,
     }
 }
@@ -559,6 +565,89 @@ pub fn is_vacuous_ensures_bytes(clause: &[u8]) -> bool
 }
 
 // ===========================================================================
+// 6. Proof-Pinned Lockfile (`maraca.lock`) Integrity & Drift Verification
+// ===========================================================================
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum LockVerdict {
+    Match,
+    VersionDrift,
+    SourceDrift,
+    ChecksumDrift,
+    CompilerDrift,
+    ProofRegression,
+}
+
+/// Validates a canonical 64-character lowercase/uppercase hex SHA-256 digest
+/// used for tarball checksums and `compiler_sha256` pins in `maraca.lock`.
+#[total]
+pub fn is_valid_sha256_hex(hex: &[u8]) -> bool
+    ensures { result ≡ true → length hex.now ≡ 64 }
+    ensures { length hex.now ≡ 0 → result ≡ false }
+{
+    if hex.len() != 64 {
+        return false;
+    }
+    for i in 0usize..64usize {
+        let b = hex[i];
+        let ok = (b >= b'0' && b <= b'9')
+            || (b >= b'a' && b <= b'f')
+            || (b >= b'A' && b <= b'F');
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Evaluate a single pinned `[[package]]` entry in `maraca.lock` against the
+/// resolved dependency and active compiler proof identity.
+/// Proved: returns `LockVerdict::Match` ONLY when version, source, checksum,
+/// compiler_sha256 all match AND proved == true with 0 axioms and 0 proof holes.
+#[total]
+pub fn evaluate_lock_entry(
+    version_matches: bool,
+    source_matches: bool,
+    checksum_matches: bool,
+    compiler_matches: bool,
+    proved: bool,
+    axioms: usize,
+    proof_holes: usize,
+) -> LockVerdict
+    ensures {
+        result ≡ LockVerdict.Match
+            → lock_entry_clean_prop version_matches source_matches checksum_matches compiler_matches proved axioms proof_holes
+    }
+{
+    if !version_matches {
+        LockVerdict::VersionDrift
+    } else if !source_matches {
+        LockVerdict::SourceDrift
+    } else if !checksum_matches {
+        LockVerdict::ChecksumDrift
+    } else if !compiler_matches {
+        LockVerdict::CompilerDrift
+    } else if !proved || axioms != 0 || proof_holes != 0 {
+        LockVerdict::ProofRegression
+    } else {
+        LockVerdict::Match
+    }
+}
+
+/// Decide whether `--locked` or `--frozen` must halt execution with `E1002`.
+#[total]
+pub fn lock_drift_blocks_build(
+    frozen: bool,
+    locked: bool,
+    has_drift: bool,
+    missing_lockfile: bool,
+) -> bool
+    ensures { result ≡ lock_blocks_spec frozen locked has_drift missing_lockfile }
+{
+    (frozen || locked) && (has_drift || missing_lockfile)
+}
+
+// ===========================================================================
 // Executable Unit Tests
 // ===========================================================================
 
@@ -657,4 +746,43 @@ fn test_policy_and_contract_weakening() {
     assert_eq!(classify_contract_change(false, true, false, false, false), ContractVerdict::Weakened);
     assert!(is_vacuous_ensures_bytes(b"true"));
     assert!(!is_vacuous_ensures_bytes(b"result == x + 1"));
+}
+
+#[test]
+fn test_lockfile_verification() {
+    assert_eq!(parse_subcommand(b"lock"), Some(Subcommand::Lock));
+    assert_eq!(parse_subcommand(b"doctor"), Some(Subcommand::Doctor));
+    assert!(subcommand_enforces_policy(Subcommand::Lock));
+    assert!(!subcommand_needs_toolchain(Subcommand::Doctor));
+
+    let good_sha = b"f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0";
+    assert!(is_valid_sha256_hex(good_sha));
+    assert!(!is_valid_sha256_hex(b"short"));
+    assert!(!is_valid_sha256_hex(b"z33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"));
+
+    assert_eq!(
+        evaluate_lock_entry(true, true, true, true, true, 0, 0),
+        LockVerdict::Match
+    );
+    assert_eq!(
+        evaluate_lock_entry(false, true, true, true, true, 0, 0),
+        LockVerdict::VersionDrift
+    );
+    assert_eq!(
+        evaluate_lock_entry(true, true, false, true, true, 0, 0),
+        LockVerdict::ChecksumDrift
+    );
+    assert_eq!(
+        evaluate_lock_entry(true, true, true, false, true, 0, 0),
+        LockVerdict::CompilerDrift
+    );
+    assert_eq!(
+        evaluate_lock_entry(true, true, true, true, true, 1, 0),
+        LockVerdict::ProofRegression
+    );
+
+    assert!(lock_drift_blocks_build(true, false, true, false));
+    assert!(lock_drift_blocks_build(false, true, false, true));
+    assert!(!lock_drift_blocks_build(false, false, true, true));
+    assert!(!lock_drift_blocks_build(true, true, false, false));
 }

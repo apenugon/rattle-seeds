@@ -18,10 +18,11 @@ use std::process::ExitCode;
 use std::vec::Vec;
 
 use maraca_core::{
-    BuildStep, ContractVerdict, Subcommand, TrustLevel, assign_parallel_waves,
-    classify_contract_change, evaluate_dep_trust, is_monotone_step_plan, is_safe_rel_path,
-    is_vacuous_ensures_bytes, is_valid_pkg_name, needs_cache_purge, parse_subcommand,
-    plan_crate_steps, subcommand_enforces_policy, subcommand_needs_toolchain, topo_order_dag,
+    BuildStep, ContractVerdict, LockVerdict, Subcommand, TrustLevel, assign_parallel_waves,
+    classify_contract_change, evaluate_dep_trust, evaluate_lock_entry, is_monotone_step_plan,
+    is_safe_rel_path, is_vacuous_ensures_bytes, is_valid_pkg_name, is_valid_sha256_hex,
+    lock_drift_blocks_build, needs_cache_purge, parse_subcommand, plan_crate_steps,
+    subcommand_enforces_policy, subcommand_needs_toolchain, topo_order_dag,
 };
 
 ghost { from Rattle.maraca_planner.specs use is_ascii_digit_byte, valid_dag_nodes };
@@ -141,6 +142,8 @@ pub fn subcommand_label(cmd: Subcommand) -> &'static [u8]
         Subcommand::Login => b"login",
         Subcommand::Whoami => b"whoami",
         Subcommand::Mcp => b"mcp",
+        Subcommand::Lock => b"lock",
+        Subcommand::Doctor => b"doctor",
     }
 }
 
@@ -219,13 +222,13 @@ pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
 {
     let mut out: Vec<u8> = Vec::with_capacity(256);
     if args.len() < 2 {
-        push_bytes(&mut out, b"{\"ok\":false,\"error\":\"usage: maraca_planner <route|validate-pkg|validate-path|plan-steps|cache-purge|dag-waves|audit-dep|diff-verdict|vacuous|--version> ...\"}\n");
+        push_bytes(&mut out, b"{\"ok\":false,\"error\":\"usage: maraca_planner <route|validate-pkg|validate-path|validate-sha256|plan-steps|cache-purge|dag-waves|audit-dep|diff-verdict|vacuous|lock-entry|lock-gate|--version> ...\"}\n");
         return (false, out);
     }
     let op = args[1].as_slice();
 
     if op == b"--version" || op == b"version" {
-        push_bytes(&mut out, b"{\"ok\":true,\"name\":\"maraca_planner\",\"version\":\"0.1.0\",\"verified\":true}\n");
+        push_bytes(&mut out, b"{\"ok\":true,\"name\":\"maraca_planner\",\"version\":\"0.1.1\",\"verified\":true}\n");
         return (true, out);
     }
 
@@ -412,6 +415,49 @@ pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
         return (true, out);
     }
 
+    if op == b"validate-sha256" && args.len() >= 3 {
+        let valid = is_valid_sha256_hex(args[2].as_slice());
+        push_bytes(&mut out, b"{\"ok\":true,\"valid\":");
+        push_bool(&mut out, valid);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    if op == b"lock-entry" && args.len() >= 9 {
+        let ver_ok = match parse_bool_flag(args[2].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let src_ok = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let sum_ok = match parse_bool_flag(args[4].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let cmp_ok = match parse_bool_flag(args[5].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let proved = match parse_bool_flag(args[6].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let lim: usize = 1000000;
+        let ax = match parse_usize_bounded(args[7].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let ho = match parse_usize_bounded(args[8].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let verdict = evaluate_lock_entry(ver_ok, src_ok, sum_ok, cmp_ok, proved, ax, ho);
+        push_bytes(&mut out, b"{\"ok\":true,\"verdict\":\"");
+        match verdict {
+            LockVerdict::Match => push_bytes(&mut out, b"match"),
+            LockVerdict::VersionDrift => push_bytes(&mut out, b"version_drift"),
+            LockVerdict::SourceDrift => push_bytes(&mut out, b"source_drift"),
+            LockVerdict::ChecksumDrift => push_bytes(&mut out, b"checksum_drift"),
+            LockVerdict::CompilerDrift => push_bytes(&mut out, b"compiler_drift"),
+            LockVerdict::ProofRegression => push_bytes(&mut out, b"proof_regression"),
+        }
+        push_bytes(&mut out, b"\"}\n");
+        return (true, out);
+    }
+
+    if op == b"lock-gate" && args.len() >= 6 {
+        let frozen = match parse_bool_flag(args[2].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let locked = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let drift = match parse_bool_flag(args[4].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let missing = match parse_bool_flag(args[5].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let block = lock_drift_blocks_build(frozen, locked, drift, missing);
+        push_bytes(&mut out, b"{\"ok\":true,\"block\":");
+        push_bool(&mut out, block);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
     push_bytes(&mut out, b"{\"ok\":false,\"error\":\"unknown command or missing arguments\"}\n");
     (false, out)
 }
@@ -479,4 +525,22 @@ fn test_dispatch_dag_and_audit() {
     let (ok2, out2) = dispatch_command(audit.as_slice());
     assert!(ok2);
     assert_eq!(out2.as_slice(), b"{\"ok\":true,\"allowed\":true}\n");
+
+    let lock_e = vec![
+        b"maraca_planner".to_vec(),
+        b"lock-entry".to_vec(),
+        b"1".to_vec(), b"1".to_vec(), b"1".to_vec(), b"1".to_vec(), b"1".to_vec(), b"0".to_vec(), b"0".to_vec(),
+    ];
+    let (ok3, out3) = dispatch_command(lock_e.as_slice());
+    assert!(ok3);
+    assert_eq!(out3.as_slice(), b"{\"ok\":true,\"verdict\":\"match\"}\n");
+
+    let lock_g = vec![
+        b"maraca_planner".to_vec(),
+        b"lock-gate".to_vec(),
+        b"1".to_vec(), b"0".to_vec(), b"1".to_vec(), b"0".to_vec(),
+    ];
+    let (ok4, out4) = dispatch_command(lock_g.as_slice());
+    assert!(ok4);
+    assert_eq!(out4.as_slice(), b"{\"ok\":true,\"block\":true}\n");
 }

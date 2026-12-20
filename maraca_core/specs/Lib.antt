@@ -47,3 +47,16 @@ is_weakening_spec removed_ensures added_requires lost_total gained_unconfined ad
     (cond added_requires true
       (cond lost_total true
         (cond gained_unconfined true added_trust_risk)))
+
+-- Proof-pinned lockfile entry soundness: a lockfile entry matches iff version,
+-- source, tarball checksum, and compiler sha256 all match AND proved with 0 axioms, 0 holes.
+abbrev pub lock_entry_clean_prop : Bool → Bool → Bool → Bool → Bool → ℕ → ℕ → Type 0
+lock_entry_clean_prop ver_ok src_ok sum_ok cmp_ok proved ax_cnt hole_cnt =
+  (ver_ok ≡ true) × (src_ok ≡ true) × (sum_ok ≡ true) × (cmp_ok ≡ true)
+    × (proved ≡ true) × (ax_cnt ≡ 0) × (hole_cnt ≡ 0)
+
+-- Lockfile enforcement gate: `--frozen` or `--locked` blocks on any drift or missing lockfile.
+abbrev pub lock_blocks_spec : Bool → Bool → Bool → Bool → Bool
+lock_blocks_spec frozen locked has_drift missing_lockfile =
+  cond (cond frozen true locked) (cond has_drift true missing_lockfile) false
+
