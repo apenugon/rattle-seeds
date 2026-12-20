@@ -1,0 +1,168 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.merkle.crate.needs {𝓁} use
+  ct_eq_32-loop-i-preserved-goal,
+  ct_eq_32-returns-goal,
+  bytes_lt_32-returns-then-a-b-goal,
+  bytes_lt_32-loop-i-preserved-goal,
+  bytes_lt_32-returns-goal,
+  push_slice-loop-i-preserved-goal,
+  push_slice-returns-goal,
+  verify_proof_blake3-loop-i-preserved-goal,
+  verify_proof_blake3-returns-goal,
+  verify_proof_keccak256-loop-i-preserved-goal,
+  verify_proof_keccak256-returns-goal,
+  verify_sorted_proof_keccak256-loop-i-preserved-goal,
+  verify_sorted_proof_keccak256-returns-goal
+from Rattle.merkle.specs use
+  list_eqb, bytes_lt_spec,
+  fold_proof_blake3, fold_proof_keccak256, fold_sorted_keccak256
+from native.List use drop, get_elem?, length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---------------------------------------------------------------------------
+-- Generic polymorphic list lemmas (0 axioms, structural induction)
+-- ---------------------------------------------------------------------------
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A)
+  → get_elem? xs i ≡ some v
+  → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons [] zero _ h = absurd (grind (default_tactic, h))
+drop_cons [] (suc _) _ h = absurd (grind (default_tactic, h))
+drop_cons (_ ∷ _) zero _ h = grind (default_tactic, h)
+drop_cons (_ ∷ xs) (suc i) v h = grind (default_tactic, drop_cons xs i v h)
+
+drop_all_nil : {A : Type 0} → (xs : List A) → (n : ℕ)
+  → length xs ≤ n
+  → drop n xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega h)
+drop_all_nil (_ ∷ xs) (suc n) h = drop_all_nil xs n (omega h)
+
+list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+
+-- ---------------------------------------------------------------------------
+-- ct_eq_32
+-- ---------------------------------------------------------------------------
+
+pub ct_eq_32-loop-i-preserved : ct_eq_32-loop-i-preserved-goal
+unfolding list_eqb
+ct_eq_32-loop-i-preserved known =
+  let hda = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hdb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind (default_tactic, hda, hdb)
+
+pub ct_eq_32-returns : ct_eq_32-returns-goal
+unfolding list_eqb
+ct_eq_32-returns known =
+  let hda = drop_all_nil known.args.a.now known.loop-i.i (omega) in
+  let hdb = drop_all_nil known.args.b.now known.loop-i.i (omega) in
+  grind (default_tactic, hda, hdb)
+
+-- ---------------------------------------------------------------------------
+-- bytes_lt_32
+-- ---------------------------------------------------------------------------
+
+pub bytes_lt_32-returns-then-a-b : bytes_lt_32-returns-then-a-b-goal
+unfolding bytes_lt_spec
+bytes_lt_32-returns-then-a-b known =
+  let hda = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hdb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind (default_tactic, hda, hdb)
+
+pub bytes_lt_32-loop-i-preserved : bytes_lt_32-loop-i-preserved-goal
+unfolding bytes_lt_spec
+bytes_lt_32-loop-i-preserved known =
+  let hda = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hdb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind (default_tactic, hda, hdb)
+
+pub bytes_lt_32-returns : bytes_lt_32-returns-goal
+unfolding bytes_lt_spec
+bytes_lt_32-returns known =
+  let hda = drop_all_nil known.args.a.now known.loop-i.i (omega) in
+  let hdb = drop_all_nil known.args.b.now known.loop-i.i (omega) in
+  grind (default_tactic, hda, hdb)
+
+-- ---------------------------------------------------------------------------
+-- push_slice
+-- ---------------------------------------------------------------------------
+
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal
+push_slice-loop-i-preserved known =
+  let hd = drop_cons known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+  let ha = list_append_assoc known.loop-i.dst (known.element-src.value ∷ []) (drop (known.loop-i.i + 1) known.args.src.now) in
+  grind (default_tactic, hd, ha)
+
+pub push_slice-returns : push_slice-returns-goal
+push_slice-returns known =
+  let hd = drop_all_nil known.args.src.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.dst in
+  grind (default_tactic, hd, hn)
+
+-- ---------------------------------------------------------------------------
+-- verify_proof_blake3
+-- ---------------------------------------------------------------------------
+
+pub verify_proof_blake3-loop-i-preserved : verify_proof_blake3-loop-i-preserved-goal
+unfolding fold_proof_blake3
+verify_proof_blake3-loop-i-preserved known =
+  let hds = drop_cons known.args.siblings.now known.loop-i.i known.element-siblings.value known.element-siblings.is in
+  let hdr = drop_cons known.args.is_right.now known.loop-i.i known.element-is_right.value known.element-is_right.is in
+  grind (default_tactic, hds, hdr)
+
+pub verify_proof_blake3-returns : verify_proof_blake3-returns-goal
+unfolding fold_proof_blake3
+verify_proof_blake3-returns known =
+  let hds = drop_all_nil known.args.siblings.now known.loop-i.i (omega) in
+  let hdr = drop_all_nil known.args.is_right.now known.loop-i.i (omega) in
+  grind (default_tactic, hds, hdr)
+
+-- ---------------------------------------------------------------------------
+-- verify_proof_keccak256
+-- ---------------------------------------------------------------------------
+
+pub verify_proof_keccak256-loop-i-preserved : verify_proof_keccak256-loop-i-preserved-goal
+unfolding fold_proof_keccak256
+verify_proof_keccak256-loop-i-preserved known =
+  let hds = drop_cons known.args.siblings.now known.loop-i.i known.element-siblings.value known.element-siblings.is in
+  let hdr = drop_cons known.args.is_right.now known.loop-i.i known.element-is_right.value known.element-is_right.is in
+  grind (default_tactic, hds, hdr)
+
+pub verify_proof_keccak256-returns : verify_proof_keccak256-returns-goal
+unfolding fold_proof_keccak256
+verify_proof_keccak256-returns known =
+  let hds = drop_all_nil known.args.siblings.now known.loop-i.i (omega) in
+  let hdr = drop_all_nil known.args.is_right.now known.loop-i.i (omega) in
+  grind (default_tactic, hds, hdr)
+
+-- ---------------------------------------------------------------------------
+-- verify_sorted_proof_keccak256
+-- ---------------------------------------------------------------------------
+
+pub verify_sorted_proof_keccak256-loop-i-preserved : verify_sorted_proof_keccak256-loop-i-preserved-goal
+unfolding fold_sorted_keccak256
+verify_sorted_proof_keccak256-loop-i-preserved known =
+  let hds = drop_cons known.args.siblings.now known.loop-i.i known.element-siblings.value known.element-siblings.is in
+  grind (default_tactic, hds)
+
+pub verify_sorted_proof_keccak256-returns : verify_sorted_proof_keccak256-returns-goal
+unfolding fold_sorted_keccak256
+verify_sorted_proof_keccak256-returns known =
+  let hds = drop_all_nil known.args.siblings.now known.loop-i.i (omega) in
+  grind (default_tactic, hds)

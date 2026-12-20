@@ -1,0 +1,289 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `merkle` — **100% mathematically spec-verified** Merkle tree hashing and
+//! inclusion-proof verification, **Verified Together (3)** on top of the
+//! formally verified `blake3` and `keccak256` seeds from `maraca.dev`.
+//!
+//! - Domain-separated BLAKE3 Merkle trees (`0x00 || leaf`, `0x01 || left || right`)
+//! - Ethereum Keccak-256 ordered Merkle trees (`Keccak256(data)`, `Keccak256(left || right)`)
+//! - OpenZeppelin commutative sorted-pair Keccak-256 Merkle proofs
+//! - Constant-time 32-byte root comparison with zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use blake3::hash as blake3_hash;
+use keccak256::{keccak256, keccak256_two};
+use std::vec::Vec;
+
+ghost {
+    from Rattle.merkle.specs use
+        list_eqb, bytes_lt_spec,
+        hash_leaf_blake3_spec, hash_node_blake3_spec,
+        hash_leaf_keccak256_spec, hash_node_keccak256_spec,
+        hash_pair_sorted_keccak256_spec,
+        fold_proof_blake3, verify_proof_blake3_spec,
+        fold_proof_keccak256, verify_proof_keccak256_spec,
+        fold_sorted_keccak256, verify_sorted_proof_keccak256_spec
+};
+
+/// Constant-time 32-byte equality (always inspects all 32 bytes, no early exit),
+/// proved bit-for-bit identical to `list_eqb a.now b.now`.
+#[total]
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures { result ≡ list_eqb a.now b.now }
+{
+    let mut eq: bool = true;
+    let mut i: usize = 0;
+    while i < 32 {
+        if a[i] != b[i] {
+            eq = false;
+        }
+        i += 1;
+    }
+    eq
+}
+
+/// Byte-lexicographic strict `<` on two 32-byte digests, proved exact to `bytes_lt_spec`.
+#[total]
+fn bytes_lt_32(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures { result ≡ bytes_lt_spec a.now b.now }
+{
+    let mut i: usize = 0;
+    while i < 32 {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Append every byte of `src` to `dst`, proved `dst.new ≡ dst.old ++ src.now`.
+#[total]
+fn push_slice(dst: &mut Vec<u8>, src: &[u8])
+    ensures { dst.new ≡ dst.old ++ src.now }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Domain-separated BLAKE3 Merkle hashing (RFC 6962 style)
+// ---------------------------------------------------------------------------
+
+/// Domain-separated leaf hash: `BLAKE3(0x00 || data)`.
+///
+/// Proved bit-for-bit identical to `hash_leaf_blake3_spec data.now`.
+#[total]
+pub fn hash_leaf_blake3(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ hash_leaf_blake3_spec data.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(data.len().saturating_add(1));
+    buf.push(0x00);
+    push_slice(&mut buf, data);
+    blake3_hash(buf.as_slice())
+}
+
+/// Domain-separated internal node hash: `BLAKE3(0x01 || left || right)`.
+///
+/// Proved bit-for-bit identical to `hash_node_blake3_spec left.now right.now`.
+#[total]
+pub fn hash_node_blake3(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ hash_node_blake3_spec left.now right.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(65);
+    buf.push(0x01);
+    push_slice(&mut buf, left.as_slice());
+    push_slice(&mut buf, right.as_slice());
+    blake3_hash(buf.as_slice())
+}
+
+// ---------------------------------------------------------------------------
+// 2. Ethereum / OpenZeppelin Keccak-256 Merkle hashing
+// ---------------------------------------------------------------------------
+
+/// Ethereum leaf hash: `Keccak256(data)`.
+///
+/// Proved bit-for-bit identical to `hash_leaf_keccak256_spec data.now`.
+#[total]
+pub fn hash_leaf_keccak256(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ hash_leaf_keccak256_spec data.now }
+{
+    keccak256(data)
+}
+
+/// Ethereum internal node hash: `Keccak256(left || right)`.
+///
+/// Proved bit-for-bit identical to `hash_node_keccak256_spec left.now right.now`.
+#[total]
+pub fn hash_node_keccak256(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ hash_node_keccak256_spec left.now right.now }
+{
+    keccak256_two(left.as_slice(), right.as_slice())
+}
+
+/// OpenZeppelin commutative sorted-pair node hash:
+/// `Keccak256(min(a, b) || max(a, b))` under byte-lexicographic order.
+///
+/// Proved bit-for-bit identical to `hash_pair_sorted_keccak256_spec a.now b.now`.
+#[total]
+pub fn hash_pair_sorted_keccak256(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ hash_pair_sorted_keccak256_spec a.now b.now }
+{
+    if bytes_lt_32(a, b) {
+        keccak256_two(a.as_slice(), b.as_slice())
+    } else {
+        keccak256_two(b.as_slice(), a.as_slice())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Inclusion-proof verification
+// ---------------------------------------------------------------------------
+
+/// Domain-separated BLAKE3 Merkle inclusion-proof verifier (ordered pairs).
+///
+/// `is_right[i] == true` means the running hash is the right child
+/// (`hash_node_blake3(&siblings[i], &cur)`). Returns `false` if
+/// `siblings.len() != is_right.len()`.
+#[total]
+pub fn verify_proof_blake3(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    is_right: &[bool],
+    expected_root: &[u8; 32],
+) -> bool
+    ensures { result ≡ verify_proof_blake3_spec leaf.now siblings.now is_right.now expected_root.now }
+{
+    if siblings.len() != is_right.len() {
+        return false;
+    }
+    let mut cur: [u8; 32] = *leaf;
+    let mut i: usize = 0;
+    while i < siblings.len() {
+        let sib = &siblings[i];
+        cur = if is_right[i] {
+            hash_node_blake3(sib, &cur)
+        } else {
+            hash_node_blake3(&cur, sib)
+        };
+        i += 1;
+    }
+    ct_eq_32(&cur, expected_root)
+}
+
+/// Ethereum Keccak-256 Merkle inclusion-proof verifier (ordered pairs).
+///
+/// `is_right[i] == true` means the running hash is the right child
+/// (`hash_node_keccak256(&siblings[i], &cur)`). Returns `false` if
+/// `siblings.len() != is_right.len()`.
+#[total]
+pub fn verify_proof_keccak256(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    is_right: &[bool],
+    expected_root: &[u8; 32],
+) -> bool
+    ensures { result ≡ verify_proof_keccak256_spec leaf.now siblings.now is_right.now expected_root.now }
+{
+    if siblings.len() != is_right.len() {
+        return false;
+    }
+    let mut cur: [u8; 32] = *leaf;
+    let mut i: usize = 0;
+    while i < siblings.len() {
+        let sib = &siblings[i];
+        cur = if is_right[i] {
+            hash_node_keccak256(sib, &cur)
+        } else {
+            hash_node_keccak256(&cur, sib)
+        };
+        i += 1;
+    }
+    ct_eq_32(&cur, expected_root)
+}
+
+/// OpenZeppelin sorted-pair Keccak-256 Merkle inclusion-proof verifier.
+///
+/// Order-independent: each level sorts `(cur, siblings[i])` before hashing.
+#[total]
+pub fn verify_sorted_proof_keccak256(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    expected_root: &[u8; 32],
+) -> bool
+    ensures { result ≡ verify_sorted_proof_keccak256_spec leaf.now siblings.now expected_root.now }
+{
+    let mut cur: [u8; 32] = *leaf;
+    let mut i: usize = 0;
+    while i < siblings.len() {
+        cur = hash_pair_sorted_keccak256(&cur, &siblings[i]);
+        i += 1;
+    }
+    ct_eq_32(&cur, expected_root)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_blake3_domain_separation_and_proof() {
+    let l0 = hash_leaf_blake3(b"alice");
+    let l1 = hash_leaf_blake3(b"bob");
+    let l2 = hash_leaf_blake3(b"carol");
+    let l3 = hash_leaf_blake3(b"dave");
+
+    // Domain separation: leaf hash != plain BLAKE3(data)
+    assert_ne!(l0, blake3_hash(b"alice"));
+    // Leaf vs node separation even on 64-byte payload
+    let mut concat64 = Vec::new();
+    concat64.extend_from_slice(&l0);
+    concat64.extend_from_slice(&l1);
+    assert_ne!(hash_leaf_blake3(&concat64), hash_node_blake3(&l0, &l1));
+
+    let n01 = hash_node_blake3(&l0, &l1);
+    let n23 = hash_node_blake3(&l2, &l3);
+    let root = hash_node_blake3(&n01, &n23);
+
+    // Proof for l2: sibling l3 on right (cur is left => is_right=false), then sibling n01 on left (cur is right => is_right=true)
+    assert!(verify_proof_blake3(&l2, &[l3, n01], &[false, true], &root));
+    assert!(!verify_proof_blake3(&l2, &[l3, n01], &[true, true], &root));
+    assert!(!verify_proof_blake3(&l2, &[l3, n01], &[false], &root));
+    assert!(!verify_proof_blake3(&l1, &[l3, n01], &[false, true], &root));
+}
+
+#[test]
+fn test_keccak256_ordered_and_sorted_proofs() {
+    let l0 = hash_leaf_keccak256(b"tx0");
+    let l1 = hash_leaf_keccak256(b"tx1");
+    let l2 = hash_leaf_keccak256(b"tx2");
+    let l3 = hash_leaf_keccak256(b"tx3");
+
+    // Ordered Ethereum tree
+    let n01 = hash_node_keccak256(&l0, &l1);
+    let n23 = hash_node_keccak256(&l2, &l3);
+    let root = hash_node_keccak256(&n01, &n23);
+
+    assert!(verify_proof_keccak256(&l1, &[l0, n23], &[true, false], &root));
+    assert!(!verify_proof_keccak256(&l1, &[l0, n23], &[false, false], &root));
+    assert!(!verify_proof_keccak256(&l1, &[l0], &[true, false], &root));
+
+    // OpenZeppelin sorted-pair commutativity
+    assert_eq!(
+        hash_pair_sorted_keccak256(&l0, &l1),
+        hash_pair_sorted_keccak256(&l1, &l0)
+    );
+    let s01 = hash_pair_sorted_keccak256(&l0, &l1);
+    let s23 = hash_pair_sorted_keccak256(&l2, &l3);
+    let sroot = hash_pair_sorted_keccak256(&s01, &s23);
+
+    assert!(verify_sorted_proof_keccak256(&l0, &[l1, s23], &sroot));
+    assert!(verify_sorted_proof_keccak256(&l3, &[l2, s01], &sroot));
+    assert!(!verify_sorted_proof_keccak256(&l0, &[l2, s23], &sroot));
+}

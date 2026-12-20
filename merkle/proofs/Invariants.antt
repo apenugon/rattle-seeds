@@ -1,0 +1,70 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌≡◌, ◌+◌, ◌++◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌
+from Rattle.merkle.crate.given use
+  ct_eq_32-given,
+  bytes_lt_32-given,
+  push_slice-given,
+  verify_proof_blake3-given,
+  verify_proof_keccak256-given,
+  verify_sorted_proof_keccak256-given
+from Rattle.merkle.specs use
+  list_eqb, bytes_lt_spec,
+  fold_proof_blake3, fold_proof_keccak256, fold_sorted_keccak256
+from native.List use drop, length
+from std.Bool use false, cond
+
+abbrev pub ct_eq_32 : ct_eq_32-given {𝓁, _}
+ct_eq_32 = record {
+  loop-i = λ now.
+    cond now.eq (list_eqb (drop now.i now.args.a.now) (drop now.i now.args.b.now)) false
+      ≡ list_eqb now.args.a.now now.args.b.now;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub bytes_lt_32 : bytes_lt_32-given {𝓁, _}
+bytes_lt_32 = record {
+  loop-i = λ now.
+    bytes_lt_spec (drop now.i now.args.a.now) (drop now.i now.args.b.now)
+      ≡ bytes_lt_spec now.args.a.now now.args.b.now;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub push_slice : push_slice-given {𝓁, _}
+push_slice = record {
+  loop-i = λ now.
+    now.dst.old ++ drop now.i now.args.src.now
+      ≡ now.args.dst.old ++ now.args.src.now;
+  loop-i-measure = λ now. length now.args.src - now.i;
+}
+
+abbrev pub verify_proof_blake3 : verify_proof_blake3-given {𝓁, _}
+verify_proof_blake3 = record {
+  loop-i = λ now.
+    fold_proof_blake3 now.cur
+      (drop now.i now.args.siblings.now)
+      (drop now.i now.args.is_right.now)
+    ≡ fold_proof_blake3 now.args.leaf.now now.args.siblings.now now.args.is_right.now;
+  loop-i-measure = λ now. length now.args.siblings - now.i;
+}
+
+abbrev pub verify_proof_keccak256 : verify_proof_keccak256-given {𝓁, _}
+verify_proof_keccak256 = record {
+  loop-i = λ now.
+    fold_proof_keccak256 now.cur
+      (drop now.i now.args.siblings.now)
+      (drop now.i now.args.is_right.now)
+    ≡ fold_proof_keccak256 now.args.leaf.now now.args.siblings.now now.args.is_right.now;
+  loop-i-measure = λ now. length now.args.siblings - now.i;
+}
+
+abbrev pub verify_sorted_proof_keccak256 : verify_sorted_proof_keccak256-given {𝓁, _}
+verify_sorted_proof_keccak256 = record {
+  loop-i = λ now.
+    fold_sorted_keccak256 now.cur (drop now.i now.args.siblings.now)
+    ≡ fold_sorted_keccak256 now.args.leaf.now now.args.siblings.now;
+  loop-i-measure = λ now. length now.args.siblings - now.i;
+}

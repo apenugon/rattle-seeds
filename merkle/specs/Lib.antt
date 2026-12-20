@@ -1,0 +1,97 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `merkle` (RFC 6962 domain-separated
+-- BLAKE3 + Ethereum / OpenZeppelin Keccak-256 Merkle trees).
+--
+-- Composes the verified `blake3` and `keccak256` seeds end-to-end:
+--   * `blake3_hash_spec` from `Rattle.blake3.specs`
+--   * `keccak256_spec`   from `Rattle.keccak256.specs`
+
+from Prim.Native.Nat use ℕ
+from Rattle.blake3.specs use blake3_hash_spec
+from Rattle.keccak256.specs use keccak256_spec
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- Exact byte-list equality.
+unfoldable pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ as') (b ∷ bs) = cond (eqb a b) (list_eqb as' bs) false
+
+-- Exact lexicographic less-than on equal-length byte lists.
+unfoldable pub bytes_lt_spec : List ℕ → List ℕ → Bool
+bytes_lt_spec [] _ = false
+bytes_lt_spec (_ ∷ _) [] = false
+bytes_lt_spec (a ∷ as') (b ∷ bs) = cond (eqb a b) (bytes_lt_spec as' bs) (ltb a b)
+
+-- ---------------------------------------------------------------------------
+-- 1. Domain-separated BLAKE3 leaf & node hashing (RFC 6962 style)
+-- ---------------------------------------------------------------------------
+
+abbrev pub hash_leaf_blake3_spec : List ℕ → List ℕ
+hash_leaf_blake3_spec bs = blake3_hash_spec (0 ∷ bs)
+
+abbrev pub hash_node_blake3_spec : List ℕ → List ℕ → List ℕ
+hash_node_blake3_spec left right = blake3_hash_spec (1 ∷ (left ++ right))
+
+-- ---------------------------------------------------------------------------
+-- 2. Ethereum / OpenZeppelin Keccak-256 leaf & node hashing
+-- ---------------------------------------------------------------------------
+
+abbrev pub hash_leaf_keccak256_spec : List ℕ → List ℕ
+hash_leaf_keccak256_spec bs = keccak256_spec bs
+
+abbrev pub hash_node_keccak256_spec : List ℕ → List ℕ → List ℕ
+hash_node_keccak256_spec left right = keccak256_spec (left ++ right)
+
+abbrev pub hash_pair_sorted_keccak256_spec : List ℕ → List ℕ → List ℕ
+hash_pair_sorted_keccak256_spec a b =
+  cond (bytes_lt_spec a b)
+    (keccak256_spec (a ++ b))
+    (keccak256_spec (b ++ a))
+
+-- ---------------------------------------------------------------------------
+-- 3. Inclusion-proof folding & verification
+-- ---------------------------------------------------------------------------
+
+unfoldable pub fold_proof_blake3 : List ℕ → List (List ℕ) → List Bool → List ℕ
+fold_proof_blake3 cur [] [] = cur
+fold_proof_blake3 cur (sib ∷ srest) (r ∷ rrest) =
+  fold_proof_blake3
+    (cond r (hash_node_blake3_spec sib cur) (hash_node_blake3_spec cur sib))
+    srest rrest
+fold_proof_blake3 cur _ _ = cur
+
+abbrev pub verify_proof_blake3_spec : List ℕ → List (List ℕ) → List Bool → List ℕ → Bool
+verify_proof_blake3_spec leaf siblings is_right expected_root =
+  cond (eqb (length siblings) (length is_right))
+    (list_eqb (fold_proof_blake3 leaf siblings is_right) expected_root)
+    false
+
+unfoldable pub fold_proof_keccak256 : List ℕ → List (List ℕ) → List Bool → List ℕ
+fold_proof_keccak256 cur [] [] = cur
+fold_proof_keccak256 cur (sib ∷ srest) (r ∷ rrest) =
+  fold_proof_keccak256
+    (cond r (hash_node_keccak256_spec sib cur) (hash_node_keccak256_spec cur sib))
+    srest rrest
+fold_proof_keccak256 cur _ _ = cur
+
+abbrev pub verify_proof_keccak256_spec : List ℕ → List (List ℕ) → List Bool → List ℕ → Bool
+verify_proof_keccak256_spec leaf siblings is_right expected_root =
+  cond (eqb (length siblings) (length is_right))
+    (list_eqb (fold_proof_keccak256 leaf siblings is_right) expected_root)
+    false
+
+unfoldable pub fold_sorted_keccak256 : List ℕ → List (List ℕ) → List ℕ
+fold_sorted_keccak256 cur [] = cur
+fold_sorted_keccak256 cur (sib ∷ srest) =
+  fold_sorted_keccak256 (hash_pair_sorted_keccak256_spec cur sib) srest
+
+abbrev pub verify_sorted_proof_keccak256_spec : List ℕ → List (List ℕ) → List ℕ → Bool
+verify_sorted_proof_keccak256_spec leaf siblings expected_root =
+  list_eqb (fold_sorted_keccak256 leaf siblings) expected_root
