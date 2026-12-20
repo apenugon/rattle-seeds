@@ -1,0 +1,29 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌
+from Rattle.murmur3.crate.given {𝓁} use murmur3_32-given, murmur3_128-given
+from Rattle.murmur3.specs use m32_blocks_spec, m128_blocks_h1, m128_blocks_h2
+from std.Path use ◌≡◌
+
+abbrev pub murmur3_32 : murmur3_32-given
+murmur3_32 = record {
+  loop-left = λ now.
+      (now.off + now.left * 4 ≡ now.blocks * 4)
+      × (m32_blocks_spec now.args.data.now now.off now.left now.h1
+         ≡ m32_blocks_spec now.args.data.now 0 now.blocks now.args.seed);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub murmur3_128 : murmur3_128-given
+murmur3_128 = record {
+  loop-left = λ now.
+      (now.off + now.left * 16 ≡ now.blocks * 16)
+      × (m128_blocks_h1 now.args.data.now now.off now.left now.h1 now.h2
+         ≡ m128_blocks_h1 now.args.data.now 0 now.blocks now.args.seed now.args.seed)
+      × (m128_blocks_h2 now.args.data.now now.off now.left now.h1 now.h2
+         ≡ m128_blocks_h2 now.args.data.now 0 now.blocks now.args.seed now.args.seed);
+  loop-left-measure = λ now. now.left;
+}

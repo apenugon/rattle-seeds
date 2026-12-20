@@ -1,0 +1,76 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.murmur3.crate.needs {𝓁} use
+    murmur3_32-loop-left-preserved-goal, murmur3_32-returns-goal,
+    tail_k1-returns-goal, tail_k2-returns-goal, fin_pair-returns-goal,
+    murmur3_128-loop-left-preserved-goal, murmur3_128-returns-goal
+from Rattle.murmur3.specs use
+    load_le32_spec, load_le64_spec, m32_block_step, m32_blocks_spec,
+    m128_step_h1, m128_step_h2, m128_blocks_h1, m128_blocks_h2,
+    m128_tail_k1, m128_tail_k2, m128_fin_pair
+from std.List use List
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+m32_step : (xs : List ℕ) → (off rem h1 : ℕ) → 0 < rem
+  → m32_blocks_spec xs off rem h1
+    ≡ m32_blocks_spec xs (off + 4) (rem - 1) (m32_block_step h1 (load_le32_spec xs off))
+unfolding m32_blocks_spec
+m32_step _ _ zero _ h = absurd (omega h)
+m32_step _ _ (suc _) _ _ = grind default_tactic
+
+m128_step1 : (xs : List ℕ) → (off rem h1 h2 : ℕ) → 0 < rem
+  → m128_blocks_h1 xs off rem h1 h2
+    ≡ let h1' = m128_step_h1 h1 h2 (load_le64_spec xs off) in
+      let h2' = m128_step_h2 h1' h2 (load_le64_spec xs (off + 8)) in
+      m128_blocks_h1 xs (off + 16) (rem - 1) h1' h2'
+unfolding m128_blocks_h1
+m128_step1 _ _ zero _ _ h = absurd (omega h)
+m128_step1 _ _ (suc _) _ _ _ = grind default_tactic
+
+m128_step2 : (xs : List ℕ) → (off rem h1 h2 : ℕ) → 0 < rem
+  → m128_blocks_h2 xs off rem h1 h2
+    ≡ let h1' = m128_step_h1 h1 h2 (load_le64_spec xs off) in
+      let h2' = m128_step_h2 h1' h2 (load_le64_spec xs (off + 8)) in
+      m128_blocks_h2 xs (off + 16) (rem - 1) h1' h2'
+unfolding m128_blocks_h2
+m128_step2 _ _ zero _ _ h = absurd (omega h)
+m128_step2 _ _ (suc _) _ _ _ = grind default_tactic
+
+pub murmur3_32-loop-left-preserved : murmur3_32-loop-left-preserved-goal
+unfolding m32_blocks_spec
+murmur3_32-loop-left-preserved known =
+  let hs = m32_step known.args.data.now known.loop-left.off known.loop-left.left known.loop-left.h1 (omega) in
+  grind (default_tactic, hs)
+
+pub murmur3_32-returns : murmur3_32-returns-goal
+unfolding m32_blocks_spec
+murmur3_32-returns known = grind default_tactic
+
+pub murmur3_128-loop-left-preserved : murmur3_128-loop-left-preserved-goal
+unfolding m128_blocks_h1 m128_blocks_h2
+murmur3_128-loop-left-preserved known =
+  let h1 = m128_step1 known.args.data.now known.loop-left.off known.loop-left.left known.loop-left.h1 known.loop-left.h2 (omega) in
+  let h2 = m128_step2 known.args.data.now known.loop-left.off known.loop-left.left known.loop-left.h1 known.loop-left.h2 (omega) in
+  grind (default_tactic, h1, h2)
+
+pub tail_k1-returns : tail_k1-returns-goal
+unfolding m128_tail_k1
+tail_k1-returns known = grind default_tactic
+
+pub tail_k2-returns : tail_k2-returns-goal
+unfolding m128_tail_k2
+tail_k2-returns known = grind default_tactic
+
+pub fin_pair-returns : fin_pair-returns-goal
+unfolding m128_fin_pair
+fin_pair-returns known = grind default_tactic
+
+pub murmur3_128-returns : murmur3_128-returns-goal
+unfolding m128_blocks_h1 m128_blocks_h2
+murmur3_128-returns known = grind default_tactic

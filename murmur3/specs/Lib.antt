@@ -1,0 +1,175 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification of Austin Appleby's
+-- MurmurHash3_x86_32 and MurmurHash3_x64_128 (SMHasher reference).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
+
+abbrev pub mul32 : ℕ → ℕ → ℕ
+mul32 a b = (a * b) % 2 ^ 32
+
+abbrev pub rotl32 : ℕ → ℕ → ℕ
+rotl32 x r = rotate_left 32 x r
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+abbrev pub mul64 : ℕ → ℕ → ℕ
+mul64 a b = (a * b) % 2 ^ 64
+
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x r = rotate_left 64 x r
+
+-- MurmurHash3 32-bit finalizer
+abbrev pub fmix32_spec : ℕ → ℕ
+fmix32_spec h0 =
+  let h1 = bit_xor h0 (h0 / 2 ^ 16) in
+  let h2 = mul32 h1 0x85ebca6b in
+  let h3 = bit_xor h2 (h2 / 2 ^ 13) in
+  let h4 = mul32 h3 0xc2b2ae35 in
+  bit_xor h4 (h4 / 2 ^ 16)
+
+-- MurmurHash3 64-bit finalizer
+abbrev pub fmix64_spec : ℕ → ℕ
+fmix64_spec k0 =
+  let k1 = bit_xor k0 (k0 / 2 ^ 33) in
+  let k2 = mul64 k1 0xff51afd7ed558ccd in
+  let k3 = bit_xor k2 (k2 / 2 ^ 33) in
+  let k4 = mul64 k3 0xc4ceb9fe1a85ec53 in
+  bit_xor k4 (k4 / 2 ^ 33)
+
+abbrev pub load_le32_spec : List ℕ → ℕ → ℕ
+load_le32_spec xs off =
+  idx xs off + idx xs (off + 1) * 2 ^ 8 + idx xs (off + 2) * 2 ^ 16 + idx xs (off + 3) * 2 ^ 24
+
+abbrev pub load_le64_spec : List ℕ → ℕ → ℕ
+load_le64_spec xs off =
+  idx xs off +
+  idx xs (off + 1) * 2 ^ 8 +
+  idx xs (off + 2) * 2 ^ 16 +
+  idx xs (off + 3) * 2 ^ 24 +
+  idx xs (off + 4) * 2 ^ 32 +
+  idx xs (off + 5) * 2 ^ 40 +
+  idx xs (off + 6) * 2 ^ 48 +
+  idx xs (off + 7) * 2 ^ 56
+
+-- MurmurHash3_x86_32 block mix
+abbrev pub m32_mix_k : ℕ → ℕ
+m32_mix_k k = mul32 (rotl32 (mul32 k 0xcc9e2d51) 15) 0x1b873593
+
+abbrev pub m32_block_step : ℕ → ℕ → ℕ
+m32_block_step h1 k1 =
+  add32 (mul32 (rotl32 (bit_xor h1 (m32_mix_k k1)) 13) 5) 0xe6546b64
+
+unfoldable pub m32_blocks_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+m32_blocks_spec _ _ zero h1 = h1
+m32_blocks_spec xs off (suc rem) h1 =
+  m32_blocks_spec xs (off + 4) rem (m32_block_step h1 (load_le32_spec xs off))
+
+abbrev pub m32_tail_k : List ℕ → ℕ → ℕ → ℕ
+m32_tail_k xs off rem =
+  let b0 = cond (eqb rem 0) 0 (idx xs off) in
+  let b1 = cond (leb rem 1) 0 (idx xs (off + 1) * 2 ^ 8) in
+  let b2 = cond (leb rem 2) 0 (idx xs (off + 2) * 2 ^ 16) in
+  b0 + b1 + b2
+
+abbrev pub murmur3_32_spec : List ℕ → ℕ → ℕ
+murmur3_32_spec xs seed =
+  let n = length xs in
+  let blocks = n / 4 in
+  let rem = n % 4 in
+  let h1 = m32_blocks_spec xs 0 blocks seed in
+  let h2 = cond (eqb rem 0) h1 (bit_xor h1 (m32_mix_k (m32_tail_k xs (blocks * 4) rem))) in
+  fmix32_spec (bit_xor h2 (n % 2 ^ 32))
+
+-- MurmurHash3_x64_128 block mix
+abbrev pub M128_C1 : ℕ
+M128_C1 = 0x87c37b91114253d5
+
+abbrev pub M128_C2 : ℕ
+M128_C2 = 0x4cf5ad432745937f
+
+abbrev pub m128_mix_k1 : ℕ → ℕ
+m128_mix_k1 k1 = mul64 (rotl64 (mul64 k1 M128_C1) 31) M128_C2
+
+abbrev pub m128_mix_k2 : ℕ → ℕ
+m128_mix_k2 k2 = mul64 (rotl64 (mul64 k2 M128_C2) 33) M128_C1
+
+abbrev pub m128_step_h1 : ℕ → ℕ → ℕ → ℕ
+m128_step_h1 h1 h2 k1 =
+  add64 (mul64 (add64 (rotl64 (bit_xor h1 (m128_mix_k1 k1)) 27) h2) 5) 0x52dce729
+
+abbrev pub m128_step_h2 : ℕ → ℕ → ℕ → ℕ
+m128_step_h2 h1' h2 k2 =
+  add64 (mul64 (add64 (rotl64 (bit_xor h2 (m128_mix_k2 k2)) 31) h1') 5) 0x38495ab5
+
+unfoldable pub m128_blocks_h1 : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+m128_blocks_h1 _ _ zero h1 _ = h1
+m128_blocks_h1 xs off (suc rem) h1 h2 =
+  let h1' = m128_step_h1 h1 h2 (load_le64_spec xs off) in
+  let h2' = m128_step_h2 h1' h2 (load_le64_spec xs (off + 8)) in
+  m128_blocks_h1 xs (off + 16) rem h1' h2'
+
+unfoldable pub m128_blocks_h2 : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+m128_blocks_h2 _ _ zero _ h2 = h2
+m128_blocks_h2 xs off (suc rem) h1 h2 =
+  let h1' = m128_step_h1 h1 h2 (load_le64_spec xs off) in
+  let h2' = m128_step_h2 h1' h2 (load_le64_spec xs (off + 8)) in
+  m128_blocks_h2 xs (off + 16) rem h1' h2'
+
+unfoldable pub m128_tail_k1 : List ℕ → ℕ → ℕ → ℕ
+m128_tail_k1 xs off rem =
+  (cond (eqb rem 0) 0 (idx xs off)) +
+  (cond (leb rem 1) 0 (idx xs (off + 1) * 2 ^ 8)) +
+  (cond (leb rem 2) 0 (idx xs (off + 2) * 2 ^ 16)) +
+  (cond (leb rem 3) 0 (idx xs (off + 3) * 2 ^ 24)) +
+  (cond (leb rem 4) 0 (idx xs (off + 4) * 2 ^ 32)) +
+  (cond (leb rem 5) 0 (idx xs (off + 5) * 2 ^ 40)) +
+  (cond (leb rem 6) 0 (idx xs (off + 6) * 2 ^ 48)) +
+  (cond (leb rem 7) 0 (idx xs (off + 7) * 2 ^ 56))
+
+unfoldable pub m128_tail_k2 : List ℕ → ℕ → ℕ → ℕ
+m128_tail_k2 xs off rem =
+  (cond (leb rem 8) 0 (idx xs (off + 8))) +
+  (cond (leb rem 9) 0 (idx xs (off + 9) * 2 ^ 8)) +
+  (cond (leb rem 10) 0 (idx xs (off + 10) * 2 ^ 16)) +
+  (cond (leb rem 11) 0 (idx xs (off + 11) * 2 ^ 24)) +
+  (cond (leb rem 12) 0 (idx xs (off + 12) * 2 ^ 32)) +
+  (cond (leb rem 13) 0 (idx xs (off + 13) * 2 ^ 40)) +
+  (cond (leb rem 14) 0 (idx xs (off + 14) * 2 ^ 48))
+
+unfoldable pub m128_fin_pair : ℕ → ℕ → ℕ → List ℕ
+m128_fin_pair h1 h2 n =
+  let a1 = bit_xor h1 (n % 2 ^ 64) in
+  let a2 = bit_xor h2 (n % 2 ^ 64) in
+  let b1 = add64 a1 a2 in
+  let b2 = add64 a2 b1 in
+  let c1 = fmix64_spec b1 in
+  let c2 = fmix64_spec b2 in
+  let d1 = add64 c1 c2 in
+  let d2 = add64 c2 d1 in
+  d1 ∷ d2 ∷ []
+
+abbrev pub murmur3_128_spec : List ℕ → ℕ → List ℕ
+murmur3_128_spec xs seed =
+  let n = length xs in
+  let blocks = n / 16 in
+  let rem = n % 16 in
+  let h1_0 = m128_blocks_h1 xs 0 blocks seed seed in
+  let h2_0 = m128_blocks_h2 xs 0 blocks seed seed in
+  let h2_1 = cond (leb rem 8) h2_0 (bit_xor h2_0 (m128_mix_k2 (m128_tail_k2 xs (blocks * 16) rem))) in
+  let h1_1 = cond (eqb rem 0) h1_0 (bit_xor h1_0 (m128_mix_k1 (m128_tail_k1 xs (blocks * 16) rem))) in
+  m128_fin_pair h1_1 h2_1 n
