@@ -1,0 +1,68 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.gpt_part.crate.given use
+    copy_prefix-given,
+    parse_partitions-given,
+    partitions_non_overlapping-given
+from Rattle.gpt_part.specs use
+    idx, guid_spec, le64_spec,
+    parse_parts_tag_go, parse_parts_offs_go, parse_parts_tag_spec, parse_parts_offs_spec
+from Rattle.gpt_part.types use GptPartition
+from native.List use drop, get_elem?, length, take
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub copy_prefix : copy_prefix-given {𝓁, _}
+copy_prefix = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (now.out ≡ take now.i now.args.bs.now);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub parse_partitions : parse_partitions-given {𝓁, _}
+parse_partitions = record {
+  loop-i = λ now.
+    let cnt = now.args.hdr.now.num_partition_entries in
+    let esz = now.args.hdr.now.size_of_partition_entry in
+    let crc = now.args.hdr.now.partition_entry_array_crc32 in
+    let fu = now.args.hdr.now.first_usable_lba in
+    let lu = now.args.hdr.now.last_usable_lba in
+    let buf = now.args.entries_buf.now in
+    (now.i ≤ cnt)
+    × (length now.out ≤ now.i)
+    × (parse_parts_tag_go buf esz fu lu now.i (cnt - now.i) ≡ parse_parts_tag_spec cnt esz crc fu lu buf)
+    × (drop (length now.out) (parse_parts_offs_spec cnt esz crc fu lu buf) ≡ parse_parts_offs_go buf esz fu lu now.i (cnt - now.i))
+    × (length (parse_parts_offs_spec cnt esz crc fu lu buf) ≡ length now.out + length (parse_parts_offs_go buf esz fu lu now.i (cnt - now.i)))
+    × ((k : ℕ) → k < length now.out → (p : GptPartition) → get_elem? now.out k ≡ some p →
+        let off = idx (parse_parts_offs_spec cnt esz crc fu lu buf) k in
+        (p.type_guid ≡ guid_spec buf off)
+        × (p.unique_guid ≡ guid_spec buf (off + 16))
+        × (p.first_lba ≡ le64_spec buf (off + 32))
+        × (p.last_lba ≡ le64_spec buf (off + 40))
+        × (p.attributes ≡ le64_spec buf (off + 48)));
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub partitions_non_overlapping : partitions_non_overlapping-given {𝓁, _}
+partitions_non_overlapping = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × ((k : ℕ) → k < now.i → (p : GptPartition) → get_elem? now.parts.now k ≡ some p → p.first_lba ≤ p.last_lba)
+    × ((u v : ℕ) → u < now.i → u < v → v < now.n → (a b : GptPartition)
+        → get_elem? now.parts.now u ≡ some a → get_elem? now.parts.now v ≡ some b
+        → (a.last_lba < b.first_lba ⊎ b.last_lba < a.first_lba));
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.i < now.j)
+    × (now.j ≤ now.n)
+    × ((v : ℕ) → now.i < v → v < now.j → (b : GptPartition)
+        → get_elem? now.parts.now v ≡ some b
+        → (now.a.last_lba < b.first_lba ⊎ b.last_lba < now.a.first_lba));
+  loop-j-measure = λ now. now.n - now.j;
+}

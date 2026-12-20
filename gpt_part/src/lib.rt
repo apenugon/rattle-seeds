@@ -4,18 +4,19 @@
 //! Formally verified UEFI GPT (GUID Partition Table) header and partition array parser.
 //!
 //! Composes our formally verified Slicing-by-16 `crc32` seed for full UEFI header CRC-32 and
-//! partition-entry-array CRC-32 verification, plus LBA usability bounds and pairwise partition
-//! non-overlap validation (`0` axioms, `0` proof holes).
+//! partition-entry-array CRC-32 verification, exact field decoding, LBA usability bounds, and
+//! pairwise partition non-overlap validation (`100% full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use core::simd::{u8x4, u8x8};
 use crc32::crc32;
 use std::vec::Vec;
 
-ghost { from Rattle.gpt_part.specs use MinGptHeaderSize };
-ghost { from Rattle.gpt_part.types use GptHeader, GptPartition };
+ghost { from native.List use get_elem?, take };
+ghost { from std.Option use none, some };
+ghost { from Rattle.gpt_part.specs use MinGptHeaderSize, idx, le32_spec, le64_spec, guid_spec, is_zero_guid_spec, efi_sig_ok_spec, header_crc_image_spec, parse_header_tag_spec, parse_parts_tag_go, parse_parts_offs_go, parse_parts_tag_spec, parse_parts_offs_spec, non_overlap_inner_go, non_overlap_outer_go, non_overlap_spec };
+ghost { from Rattle.gpt_part.types use Error, BufferTooShort, InvalidSignature, InvalidHeaderSize, HeaderCrcMismatch, EntriesCrcMismatch, InvalidLbaRange, InvalidEntryLayout, GptHeader, GptPartition };
 
 /// Errors produced when parsing a UEFI GPT disk table.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -60,22 +61,28 @@ pub struct GptPartition {
 #[inline(always)]
 fn rd32(bs: &[u8], off: usize) -> u32
     requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ le32_spec bs.now off }
 {
-    u32::from_le_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u32)
+        + (bs[off + 1] as u32) * 256
+        + (bs[off + 2] as u32) * 65536
+        + (bs[off + 3] as u32) * 16777216
 }
 
 #[total]
 #[inline(always)]
 fn rd64(bs: &[u8], off: usize) -> u64
     requires { off + 8 ≤ length bs.now }
+    ensures { result ≡ le64_spec bs.now off }
 {
-    u64::from_le_bytes(u8x8::from_slice(bs.split_at(off).1).to_array())
+    (rd32(bs, off) as u64) + (rd32(bs, off + 4) as u64) * 4_294_967_296
 }
 
 #[total]
 #[inline(always)]
 fn read_guid(bs: &[u8], off: usize) -> [u8; 16]
     requires { off + 16 ≤ length bs.now }
+    ensures { result ≡ guid_spec bs.now off }
 {
     [
         bs[off], bs[off + 1], bs[off + 2], bs[off + 3],
@@ -87,10 +94,38 @@ fn read_guid(bs: &[u8], off: usize) -> [u8; 16]
 
 #[total]
 #[inline(always)]
-fn is_zero_guid(g: &[u8; 16]) -> bool {
-    let lo = u64::from_le_bytes(u8x8::from_slice(g.as_slice()).to_array());
-    let hi = u64::from_le_bytes(u8x8::from_slice(g.as_slice().split_at(8).1).to_array());
-    (lo | hi) == 0
+fn is_zero_guid(g: &[u8; 16]) -> bool
+    ensures { result ≡ is_zero_guid_spec g.now }
+{
+    g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0
+        && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 0
+        && g[8] == 0 && g[9] == 0 && g[10] == 0 && g[11] == 0
+        && g[12] == 0 && g[13] == 0 && g[14] == 0 && g[15] == 0
+}
+
+#[total]
+#[inline(always)]
+fn has_efi_sig(bs: &[u8]) -> bool
+    requires { 8 ≤ length bs.now }
+    ensures { result ≡ efi_sig_ok_spec bs.now }
+{
+    bs[0] == 69 && bs[1] == 70 && bs[2] == 73 && bs[3] == 32
+        && bs[4] == 80 && bs[5] == 65 && bs[6] == 82 && bs[7] == 84
+}
+
+#[total]
+#[inline]
+fn copy_prefix(bs: &[u8], n: usize) -> Vec<u8>
+    requires { n ≤ length bs.now }
+    ensures { result ≡ take n bs.now }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i: usize = 0;
+    while i < n {
+        out.push(bs[i]);
+        i = i + 1;
+    }
+    out
 }
 
 /// Parse and CRC-32-verify a UEFI GPT header (LBA 1, >= 92 bytes).
@@ -98,14 +133,40 @@ fn is_zero_guid(g: &[u8; 16]) -> bool {
 #[inline]
 pub fn parse_header(lba1: &[u8]) -> Result<GptHeader, Error>
     ensures {
-        (h : GptHeader) → result ≡ Ok h →
-        (MinGptHeaderSize ≤ h.header_size) × (h.first_usable_lba ≤ h.last_usable_lba)
+        (parse_header_tag_spec lba1.now ≡ 1 → result ≡ Err BufferTooShort)
+        × (parse_header_tag_spec lba1.now ≡ 2 → result ≡ Err InvalidSignature)
+        × (parse_header_tag_spec lba1.now ≡ 3 → result ≡ Err InvalidHeaderSize)
+        × (parse_header_tag_spec lba1.now ≡ 4 → result ≡ Err HeaderCrcMismatch)
+        × (parse_header_tag_spec lba1.now ≡ 6 → result ≡ Err InvalidLbaRange)
+        × (parse_header_tag_spec lba1.now ≡ 0 →
+            (result ≢ Err BufferTooShort)
+            × (result ≢ Err InvalidSignature)
+            × (result ≢ Err InvalidHeaderSize)
+            × (result ≢ Err HeaderCrcMismatch)
+            × (result ≢ Err EntriesCrcMismatch)
+            × (result ≢ Err InvalidLbaRange)
+            × (result ≢ Err InvalidEntryLayout)
+            × ((h : GptHeader) → result ≡ Ok h →
+                (MinGptHeaderSize ≤ h.header_size)
+                × (h.first_usable_lba ≤ h.last_usable_lba)
+                × (h.revision ≡ le32_spec lba1.now 8)
+                × (h.header_size ≡ le32_spec lba1.now 12)
+                × (h.header_crc32 ≡ le32_spec lba1.now 16)
+                × (h.my_lba ≡ le64_spec lba1.now 24)
+                × (h.alternate_lba ≡ le64_spec lba1.now 32)
+                × (h.first_usable_lba ≡ le64_spec lba1.now 40)
+                × (h.last_usable_lba ≡ le64_spec lba1.now 48)
+                × (h.disk_guid ≡ guid_spec lba1.now 56)
+                × (h.partition_entry_lba ≡ le64_spec lba1.now 72)
+                × (h.num_partition_entries ≡ le32_spec lba1.now 80)
+                × (h.size_of_partition_entry ≡ le32_spec lba1.now 84)
+                × (h.partition_entry_array_crc32 ≡ le32_spec lba1.now 88)))
     }
 {
     if lba1.len() < 92 {
         return Err(Error::BufferTooShort);
     }
-    if lba1.split_at(8).0 != b"EFI PART".as_slice() {
+    if !has_efi_sig(lba1) {
         return Err(Error::InvalidSignature);
     }
     let header_size = rd32(lba1, 12);
@@ -114,10 +175,12 @@ pub fn parse_header(lba1: &[u8]) -> Result<GptHeader, Error>
         return Err(Error::InvalidHeaderSize);
     }
     let expected_crc = rd32(lba1, 16);
-    let mut copy = [0u8; 512];
-    copy.as_mut_slice().split_at_mut(hsz).0.copy_from_slice(lba1.split_at(hsz).0);
-    copy[16] = 0; copy[17] = 0; copy[18] = 0; copy[19] = 0;
-    let actual_crc = crc32(copy.as_slice().split_at(hsz).0);
+    let mut copy = copy_prefix(lba1, hsz);
+    copy[16] = 0;
+    copy[17] = 0;
+    copy[18] = 0;
+    copy[19] = 0;
+    let actual_crc = crc32(copy.as_slice());
     if actual_crc != expected_crc {
         return Err(Error::HeaderCrcMismatch);
     }
@@ -147,61 +210,95 @@ pub fn parse_header(lba1: &[u8]) -> Result<GptHeader, Error>
 #[total]
 #[inline]
 pub fn parse_partitions(hdr: &GptHeader, entries_buf: &[u8]) -> Result<Vec<GptPartition>, Error>
-    ensures { (ps : List GptPartition) → result ≡ Ok ps → length ps ≤ hdr.now.num_partition_entries }
+    ensures {
+        (parse_parts_tag_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now ≡ 7 → result ≡ Err InvalidEntryLayout)
+        × (parse_parts_tag_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now ≡ 1 → result ≡ Err BufferTooShort)
+        × (parse_parts_tag_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now ≡ 5 → result ≡ Err EntriesCrcMismatch)
+        × (parse_parts_tag_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now ≡ 6 → result ≡ Err InvalidLbaRange)
+        × (parse_parts_tag_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now ≡ 0 →
+            (result ≢ Err BufferTooShort)
+            × (result ≢ Err InvalidSignature)
+            × (result ≢ Err InvalidHeaderSize)
+            × (result ≢ Err HeaderCrcMismatch)
+            × (result ≢ Err EntriesCrcMismatch)
+            × (result ≢ Err InvalidLbaRange)
+            × (result ≢ Err InvalidEntryLayout)
+            × ((ps : List GptPartition) → result ≡ Ok ps →
+                (length ps ≤ hdr.now.num_partition_entries)
+                × (length ps ≡ length (parse_parts_offs_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now))
+                × ((k : ℕ) → k < length ps → (p : GptPartition) → get_elem? ps k ≡ some p →
+                    let off = idx (parse_parts_offs_spec hdr.now.num_partition_entries hdr.now.size_of_partition_entry hdr.now.partition_entry_array_crc32 hdr.now.first_usable_lba hdr.now.last_usable_lba entries_buf.now) k in
+                    (p.type_guid ≡ guid_spec entries_buf.now off)
+                    × (p.unique_guid ≡ guid_spec entries_buf.now (off + 16))
+                    × (p.first_lba ≡ le64_spec entries_buf.now (off + 32))
+                    × (p.last_lba ≡ le64_spec entries_buf.now (off + 40))
+                    × (p.attributes ≡ le64_spec entries_buf.now (off + 48)))))
+    }
 {
     let count = hdr.num_partition_entries as usize;
     let entsz = hdr.size_of_partition_entry as usize;
     if entsz < 128 || count > 4096 {
         return Err(Error::InvalidEntryLayout);
     }
-    let total = match count.checked_mul(entsz) {
-        Some(v) if v <= entries_buf.len() => v,
-        _ => return Err(Error::BufferTooShort),
-    };
-    let actual_crc = crc32(entries_buf.split_at(total).0);
+    let total = count * entsz;
+    if total > entries_buf.len() {
+        return Err(Error::BufferTooShort);
+    }
+    let actual_crc = crc32(&entries_buf[..total]);
     if actual_crc != hdr.partition_entry_array_crc32 {
         return Err(Error::EntriesCrcMismatch);
     }
     let mut out: Vec<GptPartition> = Vec::new();
-    for i in 0..count {
+    let mut i: usize = 0;
+    while i < count {
         let off = i * entsz;
         let type_guid = read_guid(entries_buf, off);
-        if is_zero_guid(&type_guid) {
-            continue;
+        if !is_zero_guid(&type_guid) {
+            let unique_guid = read_guid(entries_buf, off + 16);
+            let first_lba = rd64(entries_buf, off + 32);
+            let last_lba = rd64(entries_buf, off + 40);
+            let attributes = rd64(entries_buf, off + 48);
+            if first_lba > last_lba || first_lba < hdr.first_usable_lba || last_lba > hdr.last_usable_lba {
+                return Err(Error::InvalidLbaRange);
+            }
+            out.push(GptPartition { type_guid, unique_guid, first_lba, last_lba, attributes });
         }
-        let unique_guid = read_guid(entries_buf, off + 16);
-        let first_lba = rd64(entries_buf, off + 32);
-        let last_lba = rd64(entries_buf, off + 40);
-        let attributes = rd64(entries_buf, off + 48);
-        if first_lba > last_lba || first_lba < hdr.first_usable_lba || last_lba > hdr.last_usable_lba {
-            return Err(Error::InvalidLbaRange);
-        }
-        out.push(GptPartition { type_guid, unique_guid, first_lba, last_lba, attributes });
-    }
-    if out.len() > count {
-        return Err(Error::InvalidEntryLayout);
+        i = i + 1;
     }
     Ok(out)
 }
 
-/// Returns true iff no two partitions in `parts` share any overlapping LBA sector.
+/// Returns true iff every partition has `first_lba <= last_lba` and no two partitions share
+/// any overlapping LBA sector.
 #[total]
 #[inline]
 pub fn partitions_non_overlapping(parts: &[GptPartition]) -> bool
-    ensures { result ≡ true ⊎ result ≡ false }
+    ensures {
+        (result ≡ true →
+            ((i : ℕ) → i < length parts.now → (p : GptPartition) → get_elem? parts.now i ≡ some p → p.first_lba ≤ p.last_lba)
+            × ((i j : ℕ) → i < j → j < length parts.now → (a b : GptPartition) → get_elem? parts.now i ≡ some a → get_elem? parts.now j ≡ some b → (a.last_lba < b.first_lba ⊎ b.last_lba < a.first_lba)))
+        × (result ≡ false →
+            ((i : ℕ) → i < length parts.now → (p : GptPartition) → get_elem? parts.now i ≡ some p → p.first_lba ≤ p.last_lba)
+            → ((i j : ℕ) → i < j → j < length parts.now → (a b : GptPartition) → get_elem? parts.now i ≡ some a → get_elem? parts.now j ≡ some b → (a.last_lba < b.first_lba ⊎ b.last_lba < a.first_lba))
+            → ⊥)
+    }
 {
     let n = parts.len();
-    for i in 0..n {
+    let mut i: usize = 0;
+    while i < n {
         let a = parts[i];
         if a.first_lba > a.last_lba {
             return false;
         }
-        for j in (i + 1)..n {
+        let mut j: usize = i + 1;
+        while j < n {
             let b = parts[j];
             if a.first_lba <= b.last_lba && b.first_lba <= a.last_lba {
                 return false;
             }
+            j = j + 1;
         }
+        i = i + 1;
     }
     true
 }

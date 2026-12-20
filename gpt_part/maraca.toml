@@ -1,15 +1,19 @@
 [seed]
 name = "gpt_part"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified UEFI GPT (GUID Partition Table) header & partition parser with verified CRC-32 integrity and LBA non-overlap checks."
+description = "Formally verified UEFI GPT (GUID Partition Table) header & partition parser with verified CRC-32 integrity and exact LBA non-overlap checks (100% full_spec)."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
 keywords = ["kernel", "gpt", "uefi", "disk", "partition", "storage", "driver"]
 
 [toolchain]
 rattle = "0.1.0"
+require_proved = true
+
+[policy]
+level = "full_spec"
 
 [dependencies]
 crc32 = "^0.3.1"

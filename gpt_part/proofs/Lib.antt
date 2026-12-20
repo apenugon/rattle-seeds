@@ -3,4 +3,148 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.gpt_part.crate.needs use
+    copy_prefix-loop-i-preserved-goal,
+    rd32-returns-goal,
+    rd64-returns-goal,
+    read_guid-returns-goal,
+    is_zero_guid-returns-goal,
+    has_efi_sig-returns-goal,
+    parse_header-returns-goal,
+    parse_partitions-loop-i-init-goal,
+    parse_partitions-loop-i-preserved-goal,
+    parse_partitions-returns-then-last_lba-last_usable_lba-goal,
+    parse_partitions-returns-goal
+from Rattle.gpt_part.specs use
+    idx, le32_spec, le64_spec, guid_spec, is_zero_guid_spec, efi_sig_ok_spec,
+    parse_parts_tag_go, parse_parts_offs_go
+from Rattle.gpt_part.types use GptPartition
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_snoc_part : (ps : List GptPartition) (p : GptPartition) → length (ps ++ (p ∷ [])) ≡ length ps + 1
+len_snoc_part [] _ = refl
+len_snoc_part (_ ∷ ps) p = grind only (len_snoc_part ps p)
+
+get_elem_snoc_lt_part : (ps : List GptPartition) (p : GptPartition) (k : ℕ)
+  → k < length ps
+  → get_elem? (ps ++ (p ∷ [])) k ≡ get_elem? ps k
+get_elem_snoc_lt_part [] _ _ h = absurd (grind only h)
+get_elem_snoc_lt_part (_ ∷ _) _ zero _ = refl
+get_elem_snoc_lt_part (_ ∷ ps) p (suc k) h = get_elem_snoc_lt_part ps p k (grind only h)
+
+get_elem_snoc_eq_part : (ps : List GptPartition) (p : GptPartition)
+  → get_elem? (ps ++ (p ∷ [])) (length ps) ≡ some p
+get_elem_snoc_eq_part [] _ = refl
+get_elem_snoc_eq_part (_ ∷ ps) p = get_elem_snoc_eq_part ps p
+
+drop_head_elem : (xs : List ℕ) (n v : ℕ) (rest : List ℕ)
+  → drop n xs ≡ v ∷ rest
+  → (get_elem? xs n ≡ some v) × (drop (n + 1) xs ≡ rest)
+drop_head_elem [] zero _ _ h = absurd (grind only h)
+drop_head_elem [] (suc _) _ _ h = absurd (grind only h)
+drop_head_elem (_ ∷ _) zero _ _ h = grind only h
+drop_head_elem (_ ∷ xs) (suc n) v rest h =
+  let ih = drop_head_elem xs n v rest h in
+  grind only ih
+
+parts_tag_zero : (buf : List ℕ) (esz fu lu i : ℕ)
+  → parse_parts_tag_go buf esz fu lu i 0 ≡ 0
+unfolding parse_parts_tag_go
+parts_tag_zero _ _ _ _ _ = refl
+
+parts_tag_step : (buf : List ℕ) (esz fu lu i rem : ℕ)
+  → 0 < rem
+  → parse_parts_tag_go buf esz fu lu i rem ≡
+      let off = i * esz in
+      let tg = guid_spec buf off in
+      cond (is_zero_guid_spec tg)
+        (parse_parts_tag_go buf esz fu lu (i + 1) (rem - 1))
+        (let fl = le64_spec buf (off + 32) in
+         let ll = le64_spec buf (off + 40) in
+         cond (ltb ll fl || ltb fl fu || ltb lu ll)
+           6
+           (parse_parts_tag_go buf esz fu lu (i + 1) (rem - 1)))
+unfolding parse_parts_tag_go
+parts_tag_step _ _ _ _ _ zero h = absurd (grind only h)
+parts_tag_step _ _ _ _ _ (suc _) _ = grind
+
+parts_offs_zero : (buf : List ℕ) (esz fu lu i : ℕ)
+  → parse_parts_offs_go buf esz fu lu i 0 ≡ []
+unfolding parse_parts_offs_go
+parts_offs_zero _ _ _ _ _ = refl
+
+parts_offs_step : (buf : List ℕ) (esz fu lu i rem : ℕ)
+  → 0 < rem
+  → parse_parts_offs_go buf esz fu lu i rem ≡
+      let off = i * esz in
+      let tg = guid_spec buf off in
+      cond (is_zero_guid_spec tg)
+        (parse_parts_offs_go buf esz fu lu (i + 1) (rem - 1))
+        (let fl = le64_spec buf (off + 32) in
+         let ll = le64_spec buf (off + 40) in
+         cond (ltb ll fl || ltb fl fu || ltb lu ll)
+           []
+           (off ∷ parse_parts_offs_go buf esz fu lu (i + 1) (rem - 1)))
+unfolding parse_parts_offs_go
+parts_offs_step _ _ _ _ _ zero h = absurd (grind only h)
+parts_offs_step _ _ _ _ _ (suc _) _ = grind
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+pub copy_prefix-loop-i-preserved : copy_prefix-loop-i-preserved-goal {𝓁}
+copy_prefix-loop-i-preserved known = grind (take_snoc)
+
+pub rd32-returns : rd32-returns-goal {𝓁}
+unfolding le32_spec
+rd32-returns known = grind
+
+pub rd64-returns : rd64-returns-goal {𝓁}
+unfolding le64_spec
+rd64-returns known = grind
+
+pub read_guid-returns : read_guid-returns-goal {𝓁}
+unfolding guid_spec
+read_guid-returns known = grind
+
+pub is_zero_guid-returns : is_zero_guid-returns-goal {𝓁}
+unfolding is_zero_guid_spec
+is_zero_guid-returns known = grind
+
+pub has_efi_sig-returns : has_efi_sig-returns-goal {𝓁}
+unfolding efi_sig_ok_spec
+has_efi_sig-returns known = grind
+
+pub parse_header-returns : parse_header-returns-goal {𝓁}
+parse_header-returns known = grind
+
+pub parse_partitions-loop-i-init : parse_partitions-loop-i-init-goal {𝓁}
+parse_partitions-loop-i-init known = grind
+
+pub parse_partitions-loop-i-preserved : parse_partitions-loop-i-preserved-goal {𝓁}
+parse_partitions-loop-i-preserved known =
+  grind (len_snoc_part, get_elem_snoc_lt_part, get_elem_snoc_eq_part, drop_head_elem, parts_tag_step, parts_offs_step)
+
+pub parse_partitions-returns-then-last_lba-last_usable_lba : parse_partitions-returns-then-last_lba-last_usable_lba-goal {𝓁}
+parse_partitions-returns-then-last_lba-last_usable_lba known = grind (parts_tag_step)
+
+pub parse_partitions-returns : parse_partitions-returns-goal {𝓁}
+parse_partitions-returns known = grind (parts_tag_zero, parts_offs_zero)

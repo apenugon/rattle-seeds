@@ -1,8 +1,150 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+-- Complete mathematical UEFI GPT (GUID Partition Table) specification:
+--   - Exact little-endian u32/u64 & 16-byte GUID decoding
+--   - Exact "EFI PART" signature check and zeroed-CRC32 header image
+--   - Exact UEFI header & partition-array CRC-32 verification composing `Rattle.crc32.specs.crc32_spec`
+--   - Exact active-partition extraction & usable-LBA bounds validation
+--   - Exact pairwise LBA non-overlap predicate (`non_overlap_spans_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.crc32.specs use crc32_spec
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
 from std.Path use ◌≡◌
 
 abbrev pub MinGptHeaderSize : ℕ
 MinGptHeaderSize = 92
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+unfoldable pub le32_spec : List ℕ → ℕ → ℕ
+le32_spec bs off =
+  idx bs off
+    + idx bs (off + 1) * 256
+    + idx bs (off + 2) * 65536
+    + idx bs (off + 3) * 16777216
+
+unfoldable pub le64_spec : List ℕ → ℕ → ℕ
+le64_spec bs off =
+  le32_spec bs off + le32_spec bs (off + 4) * 4294967296
+
+unfoldable pub guid_spec : List ℕ → ℕ → List ℕ
+guid_spec bs off =
+  idx bs off ∷ idx bs (off + 1) ∷ idx bs (off + 2) ∷ idx bs (off + 3)
+  ∷ idx bs (off + 4) ∷ idx bs (off + 5) ∷ idx bs (off + 6) ∷ idx bs (off + 7)
+  ∷ idx bs (off + 8) ∷ idx bs (off + 9) ∷ idx bs (off + 10) ∷ idx bs (off + 11)
+  ∷ idx bs (off + 12) ∷ idx bs (off + 13) ∷ idx bs (off + 14) ∷ idx bs (off + 15) ∷ []
+
+unfoldable pub is_zero_guid_spec : List ℕ → Bool
+is_zero_guid_spec g =
+  eqb (idx g 0) 0 && eqb (idx g 1) 0 && eqb (idx g 2) 0 && eqb (idx g 3) 0
+    && eqb (idx g 4) 0 && eqb (idx g 5) 0 && eqb (idx g 6) 0 && eqb (idx g 7) 0
+    && eqb (idx g 8) 0 && eqb (idx g 9) 0 && eqb (idx g 10) 0 && eqb (idx g 11) 0
+    && eqb (idx g 12) 0 && eqb (idx g 13) 0 && eqb (idx g 14) 0 && eqb (idx g 15) 0
+
+-- Exact "EFI PART" 8-byte signature check
+unfoldable pub efi_sig_ok_spec : List ℕ → Bool
+efi_sig_ok_spec bs =
+  eqb (idx bs 0) 69 && eqb (idx bs 1) 70 && eqb (idx bs 2) 73 && eqb (idx bs 3) 32
+    && eqb (idx bs 4) 80 && eqb (idx bs 5) 65 && eqb (idx bs 6) 82 && eqb (idx bs 7) 84
+
+-- Header bytes `[0..hsz]` with CRC-32 field `[16..20]` zeroed per UEFI spec
+abbrev pub header_crc_image_spec : List ℕ → ℕ → List ℕ
+header_crc_image_spec bs hsz =
+  set (set (set (set (take hsz bs) 16 0) 17 0) 18 0) 19 0
+
+-- Header parse status tag:
+--   0 = Ok, 1 = BufferTooShort, 2 = InvalidSignature, 3 = InvalidHeaderSize,
+--   4 = HeaderCrcMismatch, 6 = InvalidLbaRange
+abbrev pub parse_header_tag_spec : List ℕ → ℕ
+parse_header_tag_spec lba1 =
+  cond (ltb (length lba1) 92) 1
+    (cond (efi_sig_ok_spec lba1)
+      (let hsz = le32_spec lba1 12 in
+       cond (ltb hsz 92 || ltb (length lba1) hsz || ltb 512 hsz) 3
+         (let expected_crc = le32_spec lba1 16 in
+          let actual_crc = crc32_spec (header_crc_image_spec lba1 hsz) in
+          cond (eqb actual_crc expected_crc)
+            (let first_lba = le64_spec lba1 40 in
+             let last_lba = le64_spec lba1 48 in
+             cond (ltb last_lba first_lba) 6 0)
+            4))
+      2)
+
+-- Active partition loop status tag (0 = Ok, 6 = InvalidLbaRange)
+unfoldable pub parse_parts_tag_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+parse_parts_tag_go _ _ _ _ _ zero = 0
+parse_parts_tag_go buf entsz first_u last_u i (suc rem) =
+  let off = i * entsz in
+  let tg = guid_spec buf off in
+  cond (is_zero_guid_spec tg)
+    (parse_parts_tag_go buf entsz first_u last_u (i + 1) rem)
+    (let fl = le64_spec buf (off + 32) in
+     let ll = le64_spec buf (off + 40) in
+     cond (ltb ll fl || ltb fl first_u || ltb last_u ll)
+       6
+       (parse_parts_tag_go buf entsz first_u last_u (i + 1) rem))
+
+-- Active partition source-offset list (each active entry's byte offset in `entries_buf`)
+unfoldable pub parse_parts_offs_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+parse_parts_offs_go _ _ _ _ _ zero = []
+parse_parts_offs_go buf entsz first_u last_u i (suc rem) =
+  let off = i * entsz in
+  let tg = guid_spec buf off in
+  cond (is_zero_guid_spec tg)
+    (parse_parts_offs_go buf entsz first_u last_u (i + 1) rem)
+    (let fl = le64_spec buf (off + 32) in
+     let ll = le64_spec buf (off + 40) in
+     cond (ltb ll fl || ltb fl first_u || ltb last_u ll)
+       []
+       (off ∷ parse_parts_offs_go buf entsz first_u last_u (i + 1) rem))
+
+-- Partition array parse status tag:
+--   0 = Ok, 1 = BufferTooShort, 5 = EntriesCrcMismatch, 6 = InvalidLbaRange, 7 = InvalidEntryLayout
+abbrev pub parse_parts_tag_spec : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ
+parse_parts_tag_spec count entsz array_crc first_u last_u buf =
+  cond (ltb entsz 128 || ltb 4096 count) 7
+    (let total = count * entsz in
+     cond (ltb (length buf) total) 1
+       (cond (eqb (crc32_spec (take total buf)) array_crc)
+         (parse_parts_tag_go buf entsz first_u last_u 0 count)
+         5))
+
+abbrev pub parse_parts_offs_spec : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ
+parse_parts_offs_spec count entsz array_crc first_u last_u buf =
+  cond (ltb entsz 128 || ltb 4096 count) []
+    (let total = count * entsz in
+     cond (ltb (length buf) total) []
+       (cond (eqb (crc32_spec (take total buf)) array_crc)
+         (parse_parts_offs_go buf entsz first_u last_u 0 count)
+         []))
+
+-- Pairwise LBA non-overlap check on a sequence of (first_lba, last_lba) pairs
+unfoldable pub non_overlap_inner_go : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Bool
+non_overlap_inner_go _ _ _ _ _ zero = true
+non_overlap_inner_go af al firsts lasts j (suc rem) =
+  let bf = idx firsts j in
+  let bl = idx lasts j in
+  cond (leb af bl && leb bf al)
+    false
+    (non_overlap_inner_go af al firsts lasts (j + 1) rem)
+
+unfoldable pub non_overlap_outer_go : List ℕ → List ℕ → ℕ → ℕ → Bool
+non_overlap_outer_go _ _ _ zero = true
+non_overlap_outer_go firsts lasts i (suc rem) =
+  let af = idx firsts i in
+  let al = idx lasts i in
+  cond (ltb al af)
+    false
+    (cond (non_overlap_inner_go af al firsts lasts (i + 1) rem)
+      (non_overlap_outer_go firsts lasts (i + 1) rem)
+      false)
+
+abbrev pub non_overlap_spec : List ℕ → List ℕ → ℕ → Bool
+non_overlap_spec firsts lasts n = non_overlap_outer_go firsts lasts 0 n
