@@ -1,12 +1,13 @@
 # tar
 
-Formally verified POSIX USTAR tar archive builder and path-traversal-safe decoder with an AVX2 zero-block detector for the end-of-archive sentinel.
+POSIX USTAR `.tar` archive builder and path-traversal-safe decoder in Rattle. Every public function is `#[total]` — guaranteed to terminate and never panic. `maraca audit` passes at the `used_functional` policy with **0/4 `full_spec`**: all four public functions carry honest bounds/shape contracts (block alignment, path-length bounds); functional round-trip correctness is covered by test vectors rather than spec equivalence.
 
 | | |
 |---|---|
-| Verification | **0/4 `full_spec`** — bounds-only contracts (block alignment, path-length bounds); functional correctness covered by test vectors, not spec equivalence |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]` |
+| Policy | `used_functional` (`maraca audit`: **PASSED ✓**) |
+| Spec compliance | **0/4 `full_spec`** — Partial (Bounds & Shape Contracts); 4 `bounds_only`, 0 vacuous, 0 unannotated |
+| Dependencies | none |
+| Runtime | zero `unsafe`; every function `#[total]`; SIMD `u8x32` zero-block detector for the EOF sentinel |
 
 ## Install
 
@@ -19,16 +20,16 @@ maraca add tar
 tar = "0.2.1"
 ```
 
-## Proven API (`specs/Lib.antt`)
+## API (`specs/Lib.antt` contracts)
 
-Invariants pinned exactly: `ValidPathLen` (1..=100 bytes, no leading/trailing `/`, no `//`, no `\`, no NUL, no `.` or `..` segments), `BlockAligned` (n % 512 == 0), archive minimum size 1024 bytes (two zero EOF blocks).
+The spec pins two invariants exactly: `ValidPathLen len = 0 < len <= 100` and `BlockAligned n = n % 512 == 0`. Contract strength is what `maraca audit` observes per function:
 
-| Function | Proven property |
+| Function | Contract (observed strength) |
 |---|---|
-| `is_safe_rel_path(path) -> bool` | `true → ValidPathLen (length path)`; anti path-traversal contract |
-| `pad_to_block(len) -> usize` | `BlockAligned result` (rounded up to next 512-byte boundary) |
-| `encode(entries) -> Result<Vec<u8>, Error>` | `Ok(out) → BlockAligned (length out) ∧ 1024 ≤ length out`; rejects unsafe paths with `UnsafePath` / `PathTooLong` |
-| `decode(archive) -> Result<Vec<TarEntry>, Error>` | `Ok(entries) → BlockAligned (length archive) ∧ length entries ≤ length archive / 512`; hostile input cannot inflate output; verifies 8-space checksum convention, USTAR magic `"ustar\0"`, rejects symlinks/hardlinks/devices, joins prefix field for long paths |
+| `is_safe_rel_path(path) -> bool` | `bounds_only`: `true → ValidPathLen (length path)`. Implementation also rejects leading/trailing `/`, `//`, `\`, NUL, and `.`/`..` segments |
+| `pad_to_block(len) -> usize` | `bounds_only`: `requires len < 2^60`; `ensures BlockAligned result` |
+| `encode(entries) -> Result<Vec<u8>, Error>` | `bounds_only` (conditional): `Ok(out) → BlockAligned (length out) ∧ 1024 <= length out` (two EOF zero-blocks). Rejects `PathTooLong` / `UnsafePath` |
+| `decode(archive) -> Result<Vec<TarEntry>, Error>` | `bounds_only` (conditional): `Ok(entries) → BlockAligned (length archive) ∧ length entries <= length archive / 512` — hostile input cannot inflate output. Verifies USTAR checksum, rejects symlinks/hardlinks/devices |
 
 ## Error taxonomy
 
@@ -37,37 +38,31 @@ Invariants pinned exactly: `ValidPathLen` (1..=100 bytes, no leading/trailing `/
 ## Usage
 
 ```rust
-use tar::{TarEntry, Error, decode, encode, is_safe_rel_path, pad_to_block};
+use tar::{decode, encode, is_safe_rel_path, pad_to_block, Error, TarEntry};
 
-// Safe-path rules
 assert!(is_safe_rel_path("src/lib.rt"));
-assert!(!is_safe_rel_path("/etc/passwd"));
-assert!(!is_safe_rel_path("../etc/passwd"));
-assert!(!is_safe_rel_path("foo//bar"));
-
-assert_eq!(pad_to_block(0), 0);
+assert!(!is_safe_rel_path("/etc/passwd"));   // leading /
+assert!(!is_safe_rel_path("../etc/passwd")); // traversal
 assert_eq!(pad_to_block(513), 1024);
 
-// Multi-file roundtrip
 let entries = vec![
-    TarEntry { path: "Seed.toml".into(), mode: 0o644, data: b"[seed]\n".to_vec() },
-    TarEntry { path: "empty.txt".into(), mode: 0o644, data: Vec::new() },
+    TarEntry { path: "Seed.toml".to_string(), mode: 0o644, data: b"[seed]\n".to_vec() },
 ];
-let archive = encode(entries.as_slice()).unwrap();
+let archive = encode(&entries).unwrap();
 assert_eq!(archive.len() % 512, 0);
-let decoded = decode(archive.as_slice()).unwrap();
-assert_eq!(decoded, entries);
+assert_eq!(decode(&archive).unwrap(), entries);
 
-// Corruption & unsafe-path rejection
-let mut bad = encode(&entries[..1]).unwrap();
+let mut bad = archive.clone();
 bad[0] = b'X';
-assert_eq!(decode(bad.as_slice()), Err(Error::BadChecksum));
-assert_eq!(encode(&[TarEntry { path: "../etc/passwd".into(), mode: 0o644, data: vec![] }]), Err(Error::UnsafePath));
+assert_eq!(decode(&bad), Err(Error::BadChecksum));
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate
-maraca audit                       # 0/4 full_spec, 0 axioms, 0 proof holes
+maraca audit    # PASSED, used_functional policy; 0/4 full_spec (4 bounds_only)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

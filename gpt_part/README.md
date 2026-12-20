@@ -1,13 +1,13 @@
 # gpt_part
 
-Formally verified UEFI GPT (GUID Partition Table) header and partition-array parser. Composes the formally verified Slicing-by-16 `crc32` seed for full UEFI header CRC-32 and partition-entry-array CRC-32 verification, exact field decoding, usable-LBA bounds checks, and pairwise partition non-overlap validation.
+**100% mathematically spec-verified** (`3/3 full_spec`) UEFI GPT (GUID Partition Table) header and partition-array parser with verified CRC-32 integrity, byte-exact field decoding, LBA usability bounds, and pairwise partition non-overlap validation.
 
-| | |
-|---|---|
-| Verification | **100% `full_spec`** — every result (including every `Err` case) proved equal to the exact UEFI spec in `specs/Lib.antt`, with CRC-32 checked against `Rattle.crc32.specs.crc32_spec` |
-| Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
-| Runtime | zero `unsafe` |
+## Highlights
+
+- **Verified CRC-32:** composes the formally verified Slicing-by-16 `crc32` seed (v0.3.1, 12/12 pub fns proved; audit confirms the call site as functionally verified). `parse_header` rebuilds the header image with the CRC field zeroed (`header_crc_image_spec`) and compares against the stored CRC; `parse_partitions` verifies the partition-entry-array CRC.
+- **Tag-exact specs:** both parsers are proved as two-sided `elim`s on `parse_header_tag_spec` / `parse_parts_tag_spec` — each `Error` variant is produced **iff** the spec tag says so.
+- **Byte-exact decoding:** GUIDs via `guid_spec`, LBA fields via `le64_spec`, scalars via `le32_spec` — every `Ok` field equality is an `ensures` clause.
+- **Non-overlap proof:** `partitions_non_overlapping` is proved both directions: `true` implies every pair of spans is disjoint (and every span is non-inverted); `false` refutes that conjunction.
 
 ## Install
 
@@ -17,40 +17,41 @@ maraca add gpt_part
 
 ```toml
 [dependencies]
-gpt_part = "0.1.0"
+gpt_part = "0.2.0"
 ```
 
 ## Proven API (`specs/Lib.antt`)
 
 | Function | Proven property |
 |---|---|
-| `parse_header(lba1: &[u8]) -> Result<GptHeader, Error>` | exact little-endian `le32`/`le64` and 16-byte GUID decoding; CRC-32 verified over the UEFI header image with the header CRC field zeroed (`header_crc_image_spec`). `Err` exactly when: `BufferTooShort` (`len < 92`), `InvalidSignature` (not `"EFI PART"`), `InvalidHeaderSize`, `HeaderCrcMismatch`, or `InvalidLbaRange` |
-| `parse_partitions(hdr, entries_buf) -> Result<Vec<GptPartition>, Error>` | extracts only active entries with exact type/unique GUID + LBA decoding; array CRC-32 verified against `partition_entry_array_crc32`; `Err` exactly when `BufferTooShort`, `InvalidEntryLayout`, `EntriesCrcMismatch`, or `InvalidLbaRange` (entry LBAs outside `[first_usable_lba, last_usable_lba]`) |
-| `partitions_non_overlapping(parts) -> bool` | `true` **iff** every partition is well-formed (`first_lba ≤ last_lba`) and all pairs are strictly disjoint (`a.last < b.first` or vice versa) — exact `non_overlap_spans_spec` predicate, proved both directions |
+| `parse_header(lba1) -> Result<GptHeader, Error>` | tag-exact: `BufferTooShort` (<92B), `InvalidSignature` (`EFI PART`), `InvalidHeaderSize`, `HeaderCrcMismatch`, `InvalidLbaRange` (`first_usable > last_usable`); all 12 fields byte-exact incl. `disk_guid` |
+| `parse_partitions(hdr, entries_buf) -> Result<Vec<GptPartition>, Error>` | CRC-verified (`EntriesCrcMismatch`), layout/bounds-checked (`InvalidEntryLayout`, `BufferTooShort`, `InvalidLbaRange`); returns exactly the active (non-zero-GUID) partitions inside the usable-LBA range, `length <= num_partition_entries`, fields byte-exact |
+| `partitions_non_overlapping(parts) -> bool` | proved equivalence with the pairwise-disjoint predicate over LBA spans |
 
-Decoded `GptHeader`: revision, header_size, header_crc32, my_lba, alternate_lba, first/last_usable_lba, disk_guid, partition_entry_lba, num_partition_entries, size_of_partition_entry, partition_entry_array_crc32. Decoded `GptPartition`: type_guid, unique_guid, first_lba, last_lba, attributes.
+## Error taxonomy
+
+`BufferTooShort`, `InvalidSignature`, `InvalidHeaderSize`, `HeaderCrcMismatch`, `EntriesCrcMismatch`, `InvalidLbaRange`, `InvalidEntryLayout`.
 
 ## Usage
 
 ```rust
 use gpt_part::{parse_header, parse_partitions, partitions_non_overlapping};
-use crc32::crc32;
 
-// Build a valid 92-byte GPT header (LBA 1) with "EFI PART" signature ...
-let mut lba1 = [0u8; 512];
-lba1[0..8].copy_from_slice(b"EFI PART");
-// ... header_size = 92, LBAs, entry array pointer, counts ...
-let hcrc = crc32(&lba1[0..92]);
-lba1[16..20].copy_from_slice(&hcrc.to_le_bytes());
+let hdr = parse_header(lba1).unwrap();              // "EFI PART" + header CRC-32 verified
+let parts = parse_partitions(&hdr, entries).unwrap(); // array CRC-32 verified
+assert!(partitions_non_overlapping(&parts));          // proved disjoint LBA spans
 
-let hdr = parse_header(&lba1).unwrap();          // CRC-32 verified
-let parts = parse_partitions(&hdr, &entries).unwrap(); // array CRC + LBA bounds checked
-assert!(partitions_non_overlapping(&parts));     // pairwise disjoint LBAs proved
+for p in &parts {
+    assert!(p.first_lba <= p.last_lba);
+}
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit    # 3/3 full_spec, dep crc32 v0.3.1 PASSED (12/12 proved, call ✓ verified)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
