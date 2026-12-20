@@ -1,0 +1,22 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.uuid.crate.given {𝓁} use impl-Uuid-is_nil-given, impl-Uuid-is_max-given
+from Rattle.uuid.specs use all_eq
+from native.Bool use eqb
+from native.List use take
+from std.Path use ◌≡◌
+
+abbrev pub impl-Uuid-is_nil : impl-Uuid-is_nil-given
+impl-Uuid-is_nil = record {
+  loop-i = λ now. eqb now.acc 0 ≡ all_eq (take now.i now.args.self.now.bytes) 0;
+}
+
+abbrev pub impl-Uuid-is_max : impl-Uuid-is_max-given
+impl-Uuid-is_max = record {
+  loop-i = λ now. eqb now.acc 255 ≡ all_eq (take now.i now.args.self.now.bytes) 255;
+}

@@ -1,8 +1,21 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌
+-- Complete RFC 9562 UUID mathematical specification for `uuid` v0.2.0:
+--   1. Exact Nil / Max / v4 / v7 byte-level constructors & predicates
+--   2. Exact lowercase hex formatting (`hex_lower_digit`, `uuid_simple_byte_at`, `uuid_hyphenated_byte_at`)
+--   3. Exact case-insensitive RFC 9562 simple (32B) and hyphenated (36B) parser specs
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
 from std.Path use ◌≡◌
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at xs i = elim (get_elem? xs i) [ | none ↦ 0 | some b ↦ b ]
 
 -- RFC 9562 UUID version nibble (top 4 bits of byte 6, in 0..16).
 abbrev pub VersionOf : ℕ → ℕ
@@ -11,3 +24,66 @@ VersionOf b6 = b6 / 16
 -- RFC 9562 variant bitmask check: top 2 bits of byte 8 are `10` (0x80..=0xBF).
 abbrev pub IsRfc9562Variant : ℕ → Type 0
 IsRfc9562Variant b8 = b8 / 64 ≡ 2
+
+-- Exact all-equal predicate for Nil (0x00) / Max (0xff).
+unfoldable pub all_eq : List ℕ → ℕ → Bool
+all_eq [] v = true
+all_eq (x ∷ xs) v = eqb x v && all_eq xs v
+
+-- Lowercase ASCII hex character for a 4-bit nibble (0..15).
+abbrev pub hex_lower_digit : ℕ → ℕ
+hex_lower_digit n = cond (ltb n 10) (48 + n) (87 + n)
+
+-- Exact byte `j` (`0..32`) of the 32-byte simple lowercase hex representation of a 16-byte UUID.
+abbrev pub uuid_simple_byte_at : List ℕ → ℕ → ℕ
+uuid_simple_byte_at bs j =
+  let b = byte_at bs (j / 2) in
+  cond (eqb (j % 2) 0) (hex_lower_digit (b / 16)) (hex_lower_digit (b % 16))
+
+-- Exact 36-byte canonical hyphenated UUID (`8-4-4-4-12`).
+abbrev pub uuid_hyphenated_list : List ℕ → List ℕ
+uuid_hyphenated_list bs =
+  uuid_simple_byte_at bs 0 ∷ uuid_simple_byte_at bs 1 ∷ uuid_simple_byte_at bs 2 ∷ uuid_simple_byte_at bs 3 ∷
+  uuid_simple_byte_at bs 4 ∷ uuid_simple_byte_at bs 5 ∷ uuid_simple_byte_at bs 6 ∷ uuid_simple_byte_at bs 7 ∷ 45 ∷
+  uuid_simple_byte_at bs 8 ∷ uuid_simple_byte_at bs 9 ∷ uuid_simple_byte_at bs 10 ∷ uuid_simple_byte_at bs 11 ∷ 45 ∷
+  uuid_simple_byte_at bs 12 ∷ uuid_simple_byte_at bs 13 ∷ uuid_simple_byte_at bs 14 ∷ uuid_simple_byte_at bs 15 ∷ 45 ∷
+  uuid_simple_byte_at bs 16 ∷ uuid_simple_byte_at bs 17 ∷ uuid_simple_byte_at bs 18 ∷ uuid_simple_byte_at bs 19 ∷ 45 ∷
+  uuid_simple_byte_at bs 20 ∷ uuid_simple_byte_at bs 21 ∷ uuid_simple_byte_at bs 22 ∷ uuid_simple_byte_at bs 23 ∷
+  uuid_simple_byte_at bs 24 ∷ uuid_simple_byte_at bs 25 ∷ uuid_simple_byte_at bs 26 ∷ uuid_simple_byte_at bs 27 ∷
+  uuid_simple_byte_at bs 28 ∷ uuid_simple_byte_at bs 29 ∷ uuid_simple_byte_at bs 30 ∷ uuid_simple_byte_at bs 31 ∷ []
+
+-- Exact RFC 9562 hex character predicate & value.
+abbrev pub is_hex_char : ℕ → Bool
+is_hex_char c =
+  (leb 48 c && leb c 57) || (leb 97 c && leb c 102) || (leb 65 c && leb c 70)
+
+abbrev pub hex_nibble_val : ℕ → ℕ
+hex_nibble_val c =
+  cond (leb 48 c && leb c 57) (c - 48)
+    (cond (leb 97 c && leb c 102) (c - 87)
+      (cond (leb 65 c && leb c 70) (c - 55) 0))
+
+unfoldable pub all_hex_list : List ℕ → Bool
+all_hex_list [] = true
+all_hex_list (c ∷ rest) = is_hex_char c && all_hex_list rest
+
+-- Exact 32 hex character positions extracted from a 36-byte hyphenated UUID.
+abbrev pub hyphens_ok : List ℕ → Bool
+hyphens_ok src =
+  eqb (byte_at src 8) 45 && eqb (byte_at src 13) 45 && eqb (byte_at src 18) 45 && eqb (byte_at src 23) 45
+
+abbrev pub strip_hyphens_36 : List ℕ → List ℕ
+strip_hyphens_36 s =
+  byte_at s 0 ∷ byte_at s 1 ∷ byte_at s 2 ∷ byte_at s 3 ∷ byte_at s 4 ∷ byte_at s 5 ∷ byte_at s 6 ∷ byte_at s 7 ∷
+  byte_at s 9 ∷ byte_at s 10 ∷ byte_at s 11 ∷ byte_at s 12 ∷
+  byte_at s 14 ∷ byte_at s 15 ∷ byte_at s 16 ∷ byte_at s 17 ∷
+  byte_at s 19 ∷ byte_at s 20 ∷ byte_at s 21 ∷ byte_at s 22 ∷
+  byte_at s 24 ∷ byte_at s 25 ∷ byte_at s 26 ∷ byte_at s 27 ∷ byte_at s 28 ∷ byte_at s 29 ∷ byte_at s 30 ∷ byte_at s 31 ∷
+  byte_at s 32 ∷ byte_at s 33 ∷ byte_at s 34 ∷ byte_at s 35 ∷ []
+
+abbrev pub uuid_hex_32 : List ℕ → List ℕ
+uuid_hex_32 src = cond (eqb (length src) 32) src (strip_hyphens_36 src)
+
+abbrev pub uuid_decode_byte_at : List ℕ → ℕ → ℕ
+uuid_decode_byte_at h32 k =
+  hex_nibble_val (byte_at h32 (2 * k)) * 16 + hex_nibble_val (byte_at h32 (2 * k + 1))

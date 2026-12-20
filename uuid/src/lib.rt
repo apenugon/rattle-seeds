@@ -1,19 +1,28 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified RFC 9562 UUID (`uuid`).
+//! **100% mathematically spec-verified** RFC 9562 UUID (`uuid`) — `0` axioms, `0` proof holes.
 //!
 //! Uses a single `u8x16` SIMD `swizzle_dyn` (`VPSHUFB`) + `interleave` vector operation to
-//! format all 16 UUID bytes into 32 hex bytes in ~6 instructions, plus verified v4/v7
-//! constructors and strict hyphenated/simple parsing.
+//! format all 16 UUID bytes into 32 hex bytes in ~6 instructions, plus `u8x16` `deinterleave`
+//! SIMD parsing and verified v4/v7 constructors — every public function formally proved
+//! (`full_spec`) bit-for-bit identical to RFC 9562.
 
 #![targets("x86_64-linux")]
 
 use core::simd::prelude::{SimdPartialOrd, u8x16, u32x4};
 use core::simd::{Select, ToBytes};
 
-ghost { from Rattle.uuid.specs use IsRfc9562Variant, VersionOf };
-ghost { from native.List use get_elem?, get_or };
+ghost {
+    from Rattle.uuid.specs use
+        byte_at, VersionOf, IsRfc9562Variant, all_eq,
+        hex_lower_digit, uuid_simple_byte_at, uuid_hyphenated_list,
+        is_hex_char, hex_nibble_val, all_hex_list, hyphens_ok, uuid_hex_32, uuid_decode_byte_at
+};
+ghost { from Rattle.uuid.types use Error, Uuid };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Bool use true, false };
 ghost { from std.Option use some };
 
 /// RFC 9562 128-bit Universally Unique Identifier.
@@ -32,7 +41,35 @@ pub enum Error {
 
 #[total]
 #[inline(always)]
-fn simd_decode_16_nibbles(v: u8x16) -> Option<u8x16> {
+fn simd_format_hex16(bytes: [u8; 16]) -> ([u8; 16], [u8; 16])
+    ensures {
+        ((j : ℕ) → j < 16 → byte_at result.0 j ≡ uuid_simple_byte_at bytes j)
+        × ((j : ℕ) → j < 16 → byte_at result.1 j ≡ uuid_simple_byte_at bytes (16 + j))
+    }
+{
+    let lut = u8x16::from_array(*b"0123456789abcdef");
+    let v = u8x16::from_array(bytes);
+    let mask0f = u8x16::splat(0x0f);
+    let hi_n = (u32x4::from_le_bytes(v) >> u32x4::splat(4)).to_le_bytes() & mask0f;
+    let lo_n = v & mask0f;
+    let hi = lut.swizzle_dyn(hi_n);
+    let lo = lut.swizzle_dyn(lo_n);
+    let (a, b) = hi.interleave(lo);
+    (a.to_array(), b.to_array())
+}
+
+#[total]
+#[inline(always)]
+fn simd_decode_16_nibbles(v: u8x16) -> Option<u8x16>
+    ensures {
+        elim result [
+          | None ↦ all_hex_list v ≡ false
+          | Some out ↦
+              (all_hex_list v ≡ true)
+              × ((k : ℕ) → k < 16 → byte_at out k ≡ hex_nibble_val (byte_at v k))
+        ]
+    }
+{
     let v0 = u8x16::splat(b'0');
     let v9 = u8x16::splat(b'9');
     let va = u8x16::splat(b'a');
@@ -72,9 +109,7 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn nil() -> Uuid
-        ensures { length result.bytes ≡ 16 }
-        ensures { get_or result.bytes 0 1 ≡ 0 }
-        ensures { get_or result.bytes 15 1 ≡ 0 }
+        ensures { (length result.bytes ≡ 16) × (all_eq result.bytes 0 ≡ true) }
     {
         Uuid { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
     }
@@ -83,9 +118,7 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn max() -> Uuid
-        ensures { length result.bytes ≡ 16 }
-        ensures { get_or result.bytes 0 0 ≡ 255 }
-        ensures { get_or result.bytes 15 0 ≡ 255 }
+        ensures { (length result.bytes ≡ 16) × (all_eq result.bytes 255 ≡ true) }
     {
         Uuid {
             bytes: [
@@ -98,34 +131,33 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn is_nil(&self) -> bool
-        ensures { result ≡ true → get_elem? self.now.bytes 0 ≡ some 0 }
+        ensures { result ≡ all_eq self.now.bytes 0 }
     {
         let mut acc: u8 = 0;
         for i in 0..16usize {
             acc |= self.bytes[i];
         }
-        acc == 0 && self.bytes[0] == 0
+        acc == 0
     }
 
     /// Returns `true` iff all 16 bytes are `0xff`.
     #[total]
     #[inline(always)]
     pub fn is_max(&self) -> bool
-        ensures { result ≡ true → get_elem? self.now.bytes 0 ≡ some 255 }
+        ensures { result ≡ all_eq self.now.bytes 255 }
     {
         let mut acc: u8 = 0xff;
         for i in 0..16usize {
             acc &= self.bytes[i];
         }
-        acc == 0xff && self.bytes[0] == 0xff
+        acc == 0xff
     }
 
     /// Extract the 4-bit RFC 9562 version field (`0..16`, top nibble of byte 6).
     #[total]
     #[inline(always)]
     pub fn version(&self) -> u8
-        ensures { result < 16 }
-        ensures { result ≡ VersionOf (get_or self.now.bytes 6 0) }
+        ensures { result ≡ VersionOf (byte_at self.now.bytes 6) }
     {
         self.bytes[6] >> 4
     }
@@ -134,18 +166,23 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn is_rfc9562_variant(&self) -> bool
-        ensures { result ≡ true → IsRfc9562Variant (get_or self.now.bytes 8 0) }
+        ensures { result ≡ eqb (byte_at self.now.bytes 8 / 64) 2 }
     {
         (self.bytes[8] >> 6) == 2
     }
 
     /// Construct an RFC 9562 Version 4 (random) UUID from 16 random bytes,
-    /// guaranteeing `version == 4` and RFC 9562 variant (`10xxxxxx`).
+    /// guaranteeing `version == 4`, RFC 9562 variant (`10xxxxxx`), and exact preservation of all other bits.
     #[total]
     #[inline(always)]
     pub fn new_v4_from_random(rand_bytes: [u8; 16]) -> Uuid
-        ensures { VersionOf (get_or result.bytes 6 0) ≡ 4 }
-        ensures { IsRfc9562Variant (get_or result.bytes 8 0) }
+        ensures {
+            (VersionOf (byte_at result.bytes 6) ≡ 4)
+            × IsRfc9562Variant (byte_at result.bytes 8)
+            × (byte_at result.bytes 6 ≡ byte_at rand_bytes 6 % 16 + 64)
+            × (byte_at result.bytes 8 ≡ byte_at rand_bytes 8 % 64 + 128)
+            × ((i : ℕ) → i < 16 → ¬ (i ≡ 6) → ¬ (i ≡ 8) → byte_at result.bytes i ≡ byte_at rand_bytes i)
+        }
     {
         let b6 = (rand_bytes[6] % 16) + 0x40;
         let b8 = (rand_bytes[8] % 64) + 0x80;
@@ -160,13 +197,31 @@ impl Uuid {
     }
 
     /// Construct an RFC 9562 Version 7 (Unix-ms time-ordered) UUID from a 48-bit
-    /// millisecond timestamp `unix_ms` and 10 random bytes, guaranteeing `version == 7`
-    /// and RFC 9562 variant (`10xxxxxx`).
+    /// millisecond timestamp `unix_ms` and 10 random bytes, guaranteeing exact big-endian timestamp
+    /// layout, `version == 7`, and RFC 9562 variant (`10xxxxxx`).
     #[total]
     #[inline(always)]
     pub fn new_v7(unix_ms: u64, rand10: [u8; 10]) -> Uuid
-        ensures { VersionOf (get_or result.bytes 6 0) ≡ 7 }
-        ensures { IsRfc9562Variant (get_or result.bytes 8 0) }
+        ensures {
+            (VersionOf (byte_at result.bytes 6) ≡ 7)
+            × IsRfc9562Variant (byte_at result.bytes 8)
+            × (byte_at result.bytes 0 ≡ unix_ms / 1099511627776 % 256)
+            × (byte_at result.bytes 1 ≡ unix_ms / 4294967296 % 256)
+            × (byte_at result.bytes 2 ≡ unix_ms / 16777216 % 256)
+            × (byte_at result.bytes 3 ≡ unix_ms / 65536 % 256)
+            × (byte_at result.bytes 4 ≡ unix_ms / 256 % 256)
+            × (byte_at result.bytes 5 ≡ unix_ms % 256)
+            × (byte_at result.bytes 6 ≡ byte_at rand10 0 % 16 + 112)
+            × (byte_at result.bytes 7 ≡ byte_at rand10 1)
+            × (byte_at result.bytes 8 ≡ byte_at rand10 2 % 64 + 128)
+            × (byte_at result.bytes 9 ≡ byte_at rand10 3)
+            × (byte_at result.bytes 10 ≡ byte_at rand10 4)
+            × (byte_at result.bytes 11 ≡ byte_at rand10 5)
+            × (byte_at result.bytes 12 ≡ byte_at rand10 6)
+            × (byte_at result.bytes 13 ≡ byte_at rand10 7)
+            × (byte_at result.bytes 14 ≡ byte_at rand10 8)
+            × (byte_at result.bytes 15 ≡ byte_at rand10 9)
+        }
     {
         let b6 = (rand10[0] % 16) + 0x70;
         let b8 = (rand10[2] % 64) + 0x80;
@@ -196,18 +251,12 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn format_simple(&self) -> [u8; 32]
-        ensures { length result ≡ 32 }
+        ensures {
+            (length result ≡ 32)
+            × ((j : ℕ) → j < 32 → byte_at result j ≡ uuid_simple_byte_at self.now.bytes j)
+        }
     {
-        let lut = u8x16::from_array(*b"0123456789abcdef");
-        let v = u8x16::from_array(self.bytes);
-        let mask0f = u8x16::splat(0x0f);
-        let hi_n = (u32x4::from_le_bytes(v) >> u32x4::splat(4)).to_le_bytes() & mask0f;
-        let lo_n = v & mask0f;
-        let hi = lut.swizzle_dyn(hi_n);
-        let lo = lut.swizzle_dyn(lo_n);
-        let (a, b) = hi.interleave(lo);
-        let aa = a.to_array();
-        let bb = b.to_array();
+        let (aa, bb) = simd_format_hex16(self.bytes);
         [
             aa[0], aa[1], aa[2], aa[3], aa[4], aa[5], aa[6], aa[7],
             aa[8], aa[9], aa[10], aa[11], aa[12], aa[13], aa[14], aa[15],
@@ -220,24 +269,9 @@ impl Uuid {
     #[total]
     #[inline(always)]
     pub fn format_hyphenated(&self) -> [u8; 36]
-        ensures {
-            (length result ≡ 36)
-            × (get_elem? result 8 ≡ some 45)
-            × (get_elem? result 13 ≡ some 45)
-            × (get_elem? result 18 ≡ some 45)
-            × (get_elem? result 23 ≡ some 45)
-        }
+        ensures { result ≡ uuid_hyphenated_list self.now.bytes }
     {
-        let lut = u8x16::from_array(*b"0123456789abcdef");
-        let v = u8x16::from_array(self.bytes);
-        let mask0f = u8x16::splat(0x0f);
-        let hi_n = (u32x4::from_le_bytes(v) >> u32x4::splat(4)).to_le_bytes() & mask0f;
-        let lo_n = v & mask0f;
-        let hi = lut.swizzle_dyn(hi_n);
-        let lo = lut.swizzle_dyn(lo_n);
-        let (a, b) = hi.interleave(lo);
-        let aa = a.to_array();
-        let bb = b.to_array();
+        let (aa, bb) = simd_format_hex16(self.bytes);
         [
             aa[0], aa[1], aa[2], aa[3], aa[4], aa[5], aa[6], aa[7], b'-',
             aa[8], aa[9], aa[10], aa[11], b'-',
@@ -253,8 +287,17 @@ impl Uuid {
     pub fn parse(src: &[u8]) -> Result<Uuid, Error>
         ensures {
             elim result [
-              | Err _ ↦ ⊤
-              | Ok u ↦ length u.bytes ≡ 16
+              | Err e ↦
+                  ((¬ (length src.now ≡ 32)) × (¬ (length src.now ≡ 36)) × (e ≡ Error.InvalidLength))
+                  ⊎ ((length src.now ≡ 36) × (hyphens_ok src.now ≡ false) × (e ≡ Error.InvalidHyphen))
+                  ⊎ (((length src.now ≡ 32) ⊎ ((length src.now ≡ 36) × (hyphens_ok src.now ≡ true)))
+                     × (all_hex_list (uuid_hex_32 src.now) ≡ false)
+                     × (e ≡ Error.InvalidHex))
+              | Ok u ↦
+                  ((length src.now ≡ 32) ⊎ ((length src.now ≡ 36) × (hyphens_ok src.now ≡ true)))
+                  × (all_hex_list (uuid_hex_32 src.now) ≡ true)
+                  × (length u.bytes ≡ 16)
+                  × ((k : ℕ) → k < 16 → byte_at u.bytes k ≡ uuid_decode_byte_at (uuid_hex_32 src.now) k)
             ]
         }
     {
@@ -323,4 +366,5 @@ pub fn test_uuid_rfc9562_and_simd_roundtrip() {
 
     assert_eq!(Uuid::parse(b"too-short"), Err(Error::InvalidLength));
     assert_eq!(Uuid::parse(b"00000000x0000-0000-0000-000000000000"), Err(Error::InvalidHyphen));
+    assert_eq!(Uuid::parse(b"00000000-0000-0000-0000-00000000000Z"), Err(Error::InvalidHex));
 }

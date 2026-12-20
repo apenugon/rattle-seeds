@@ -1,1 +1,725 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌⊎◌
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Simd use all as simd_all, bools, get_or, replicate, select_lanes
+from Rattle.uuid.crate.contracts use simd_decode_16_nibbles-ensures-as-written
+from Rattle.uuid.crate.needs use
+  simd_format_hex16-returns-goal,
+  simd_decode_16_nibbles-returns-then-not-all-goal,
+  simd_decode_16_nibbles-returns-goal,
+  impl-Uuid-nil-returns-goal,
+  impl-Uuid-max-returns-goal,
+  impl-Uuid-is_nil-loop-i-init-goal,
+  impl-Uuid-is_nil-loop-i-preserved-goal,
+  impl-Uuid-is_max-loop-i-init-goal,
+  impl-Uuid-is_max-loop-i-preserved-goal,
+  impl-Uuid-new_v7-returns-goal,
+  impl-Uuid-format_simple-returns-goal,
+  impl-Uuid-parse-returns-else-simd_decode_16_nibbles-goal,
+  impl-Uuid-parse-returns-else-simd_decode_16_nibbles-2-goal,
+  impl-Uuid-parse-returns-goal
+from Rattle.uuid.specs use
+  byte_at, all_eq, hex_lower_digit, uuid_simple_byte_at,
+  is_hex_char, hex_nibble_val, all_hex_list, hyphens_ok, strip_hyphens_36, uuid_hex_32, uuid_decode_byte_at
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+  bit_and-div-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_or-zero, bit_or_comm,
+  eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, test_bit_def, test_bit-bit_and,
+  test_bit-bit_or, test_bit-div-two-pow, test_bit_of_lt-two-pow, test_bit-two-pow, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, length-zip_with, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Control-Flow & Bitwise Helpers ───────────────────────────────────────────
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt {P} a b f g = split_lt_go {P = P} a b (ltb a b) refl f g
+
+and_4_mask : (x : ℕ) → bit_and x 15 ≡ x % 16
+and_4_mask x = let h = bit_and-two-pow-sub-one 4 x in grind_qf
+
+and_8_mask : (x : ℕ) → bit_and x 255 ≡ x % 256
+and_8_mask x = let h = bit_and-two-pow-sub-one 8 x in grind_qf
+
+or_hi4_lo4 : (hi lo : ℕ) → (hi < 16) → (lo < 16)
+  → bit_or ((hi * 16) % 256) lo ≡ hi * 16 + lo
+or_hi4_lo4 hi lo hhi hlo =
+  let h = mul-two-pow-bit_or 4 hi lo (grind_qf) in
+  grind_qf
+
+byte_or_eq0 : (a b : ℕ) → (a < 256) → (b < 256) → eqb (bit_or a b) 0 ≡ (eqb a 0 && eqb b 0)
+byte_or_eq0 a b ha hb =
+  let hz1 = bit_or-zero a in
+  let hc = bit_or_comm 0 b in
+  let hz2 = bit_or-zero b in
+  split_lt a 1 (λ ha0. grind_qf) (λ hap.
+    split_lt (bit_or a b) 1
+      (λ hor0.
+        let h = eq_of_test_bit-eq a 0 (λ i.
+          let ho = test_bit-bit_or a b i in
+          let tz = zero-test_bit i in
+          grind_qf) in
+        grind_qf)
+      (λ horp. grind_qf))
+
+test_bit_255_lt8 : (i : ℕ) → (i < 8) → test_bit 255 i ≡ true
+test_bit_255_lt8 i hi =
+  split_lt i 1 (λ h0. let d = test_bit_def 255 0 in grind_qf)
+  (λ g1. split_lt i 2 (λ h1. let d = test_bit_def 255 1 in grind_qf)
+  (λ g2. split_lt i 3 (λ h2. let d = test_bit_def 255 2 in grind_qf)
+  (λ g3. split_lt i 4 (λ h3. let d = test_bit_def 255 3 in grind_qf)
+  (λ g4. split_lt i 5 (λ h4. let d = test_bit_def 255 4 in grind_qf)
+  (λ g5. split_lt i 6 (λ h5. let d = test_bit_def 255 5 in grind_qf)
+  (λ g6. split_lt i 7 (λ h6. let d = test_bit_def 255 6 in grind_qf)
+  (λ g7. let d = test_bit_def 255 7 in grind_qf)))))))
+
+byte_and_eq255 : (a b : ℕ) → (a < 256) → (b < 256) → eqb (bit_and a b) 255 ≡ (eqb a 255 && eqb b 255)
+byte_and_eq255 a b ha hb =
+  let hdiv = bit_and-div-two-pow 8 a b in
+  let hz = bit_and-zero 0 in
+  let hab_lt : bit_and a b < 256 = grind_qf in
+  split_lt a 255
+    (λ ha_lt.
+      let hle : bit_and a b < 255 =
+        split_lt (bit_and a b) 255 (λ h. h) (λ hge.
+          let ha255 : a ≡ 255 = eq_of_test_bit-eq a 255 (λ i.
+            let h1 = test_bit-bit_and a b i in
+            split_lt i 8
+              (λ hi8. let ht2 = test_bit_255_lt8 i hi8 in grind_qf)
+              (λ hge8.
+                let z1 = test_bit_of_lt-two-pow 8 a i ha hge8 in
+                let z2 = test_bit_of_lt-two-pow 8 255 i (grind_qf) hge8 in
+                grind_qf))
+          in
+          grind_qf)
+      in
+      grind_qf)
+    (λ ha_ge.
+      let hc = eq_of_test_bit-eq (bit_and 255 b) b (λ i.
+        let h1 = test_bit-bit_and 255 b i in
+        split_lt i 8
+          (λ hi8. let ht2 = test_bit_255_lt8 i hi8 in grind_qf)
+          (λ hge8.
+            let z1 = test_bit_of_lt-two-pow 8 b i hb hge8 in
+            let z2 = test_bit_of_lt-two-pow 8 255 i (grind_qf) hge8 in
+            grind_qf))
+      in
+      grind_qf)
+
+-- `bit_or c 32` for bytes `< 256`: sets bit 5 (`32`).
+byte_or32_val : (c : ℕ) → (c < 256)
+  → bit_or c 32 ≡ cond (eqb (c / 32 % 2) 0) (c + 32) c
+byte_or32_val c hc =
+  let h0 : (c / 32 % 2 ≡ 0) → bit_or c 32 ≡ c + 32 = λ hz.
+    eq_of_test_bit-eq (bit_or c 32) (c + 32) (λ i.
+      let ho = test_bit-bit_or c 32 i in
+      let h32 = test_bit-two-pow 5 i in
+      let h5 = test_bit_def c 5 in
+      let hd1 = test_bit_def c i in
+      let hd2 = test_bit_def (c + 32) i in
+      split_lt i 5
+        (λ hlt5.
+          let hm : (c + 32) / 2 ^ i % 2 ≡ c / 2 ^ i % 2 =
+            split_lt i 1 (λ h0i. grind_qf)
+            (λ g1. split_lt i 2 (λ h1i. grind_qf)
+            (λ g2. split_lt i 3 (λ h2i. grind_qf)
+            (λ g3. split_lt i 4 (λ h3i. grind_qf) (λ g4. grind_qf))))
+          in grind_qf)
+        (λ hge5. split_lt i 6
+          (λ h5i. grind_qf)
+          (λ hge6.
+            let hd6 = test_bit-div-two-pow 6 c (i - 6) in
+            let hd6p = test_bit-div-two-pow 6 (c + 32) (i - 6) in
+            grind_qf)))
+  in
+  let h1 : (c / 32 % 2 ≡ 1) → bit_or c 32 ≡ c = λ ho1.
+    eq_of_test_bit-eq (bit_or c 32) c (λ i.
+      let ho = test_bit-bit_or c 32 i in
+      let h32 = test_bit-two-pow 5 i in
+      let h5 = test_bit_def c 5 in
+      grind_qf)
+  in
+  split_lt (c / 32 % 2) 1 (λ h. let r = h0 (grind_qf) in grind_qf) (λ h. let r = h1 (grind_qf) in grind_qf)
+
+hex_simd_lane_props : (c : ℕ) → (c < 256)
+  → (((leb 48 c && leb c 57) || (leb 97 (bit_or c 32) && leb (bit_or c 32) 102)) ≡ is_hex_char c)
+    × (is_hex_char c ≡ true →
+        cond (leb 48 c && leb c 57) ((c + 256 - 48) % 256) (((bit_or c 32 + 256 - 97) % 256 + 10) % 256)
+        ≡ hex_nibble_val c)
+hex_simd_lane_props c hc =
+  let hor = byte_or32_val c hc in
+  (grind_qf, λ hok. grind_qf)
+
+-- ── List & SIMD Helpers ──────────────────────────────────────────────────────
+
+take_zero : (xs : List ℕ) → take 0 xs ≡ []
+take_zero [] = grind_qf
+take_zero (x ∷ xs) = grind_qf
+
+take_succ_at : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → take (n + 1) xs ≡ take n xs ++ (b ∷ [])
+take_succ_at [] n b h = grind_qf
+take_succ_at (x ∷ xs) zero b h = grind_qf
+take_succ_at (x ∷ xs) (suc n) b h =
+  let ih = take_succ_at xs n b (grind_qf) in
+  grind_qf
+
+all_eq_append : (xs ys : List ℕ) → (v : ℕ) → all_eq (xs ++ ys) v ≡ (all_eq xs v && all_eq ys v)
+unfolding all_eq
+all_eq_append [] ys v = grind_qf
+all_eq_append (x ∷ xs) ys v =
+  let ih = all_eq_append xs ys v in
+  grind_qf
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i h = grind_qf
+elem_of_lt (x ∷ xs) zero h = grind_qf
+elem_of_lt (x ∷ xs) (suc i) h = elem_of_lt xs i (grind_qf)
+
+get_or_from_elem : (xs : List ℕ) → (i x : ℕ) → (get_elem? xs i ≡ some x) → get_or xs i 0 ≡ x
+get_or_from_elem [] i x h = grind_qf
+get_or_from_elem (y ∷ xs) zero x h = grind_qf
+get_or_from_elem (y ∷ xs) (suc i) x h = get_or_from_elem xs i x (grind_qf)
+
+get_elem_append_left : (xs ys : List ℕ) → (k : ℕ) → (k < length xs)
+  → get_elem? (xs ++ ys) k ≡ get_elem? xs k
+get_elem_append_left [] ys k hk = grind_qf
+get_elem_append_left (x ∷ xs) ys zero hk = grind_qf
+get_elem_append_left (x ∷ xs) ys (suc k) hk = get_elem_append_left xs ys k (grind_qf)
+
+get_elem_append_right : (xs ys : List ℕ) → (k : ℕ) → (length xs ≤ k)
+  → get_elem? (xs ++ ys) k ≡ get_elem? ys (k - length xs)
+get_elem_append_right [] ys k hk = grind_qf
+get_elem_append_right (x ∷ xs) ys zero hk = grind_qf
+get_elem_append_right (x ∷ xs) ys (suc k) hk =
+  let ih = get_elem_append_right xs ys k (grind_qf) in grind_qf
+
+get_elem_drop : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → get_elem? (drop n xs) k ≡ get_elem? xs (n + k)
+get_elem_drop zero xs k = grind_qf
+get_elem_drop (suc n) [] k = grind_qf
+get_elem_drop (suc n) (x ∷ xs) k = let ih = get_elem_drop n xs k in grind_qf
+
+get_elem_take : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → (k < n) → get_elem? (take n xs) k ≡ get_elem? xs k
+get_elem_take zero xs k hk = grind_qf
+get_elem_take (suc n) [] k hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) zero hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) (suc k) hk = get_elem_take n xs k (grind_qf)
+
+len_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) = let ih = len_drop n xs in grind_qf
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (k : ℕ) → (a : A) → (b : B)
+  → (get_elem? xs k ≡ some a) → (get_elem? ys k ≡ some b)
+  → get_elem? (zip_with f xs ys) k ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc k) a b hx hy =
+  get_elem_zip_with_eq f xs ys k a b (grind_qf) (grind_qf)
+
+get_elem_map : {A B : Type 0} → (f : A → B) → (xs : List A) → (k : ℕ) → (a : A)
+  → (get_elem? xs k ≡ some a) → get_elem? (map f xs) k ≡ some (f a)
+get_elem_map f [] k a h = grind_qf
+get_elem_map f (x ∷ xs) zero a h = grind_qf
+get_elem_map f (x ∷ xs) (suc k) a h = get_elem_map f xs k a (grind_qf)
+
+get_elem_select_lanes : (ms : List Bool) → (xs ys : List ℕ) → (k : ℕ) → (m : Bool) → (x y : ℕ)
+  → (get_elem? ms k ≡ some m) → (get_elem? xs k ≡ some x) → (get_elem? ys k ≡ some y)
+  → get_elem? (select_lanes ms xs ys) k ≡ some (cond m x y)
+unfolding select_lanes
+get_elem_select_lanes [] xs ys k m x y hm hx hy = grind_qf
+get_elem_select_lanes (b ∷ ms) [] ys k m x y hm hx hy = grind_qf
+get_elem_select_lanes (b ∷ ms) (a ∷ xs) [] k m x y hm hx hy = grind_qf
+get_elem_select_lanes (b ∷ ms) (a ∷ xs) (c ∷ ys) zero m x y hm hx hy = grind_qf
+get_elem_select_lanes (b ∷ ms) (a ∷ xs) (c ∷ ys) (suc k) m x y hm hx hy =
+  get_elem_select_lanes ms xs ys k m x y (grind_qf) (grind_qf) (grind_qf)
+
+get_elem_replicate : (n x k : ℕ) → (k < n) → get_elem? (replicate n x) k ≡ some x
+get_elem_replicate n x k hk = let h = at_replicate n k x hk in grind_qf
+
+take4_eq : (xs : List ℕ) → (off a0 a1 a2 a3 : ℕ)
+  → (take 4 (drop off xs) ≡ a0 ∷ a1 ∷ a2 ∷ a3 ∷ [])
+  → (get_elem? xs off ≡ some a0)
+    × (get_elem? xs (off + 1) ≡ some a1)
+    × (get_elem? xs (off + 2) ≡ some a2)
+    × (get_elem? xs (off + 3) ≡ some a3)
+take4_eq xs off a0 a1 a2 a3 h =
+  let g0 = get_elem_take 4 (drop off xs) 0 (grind_qf) in let d0 = get_elem_drop off xs 0 in
+  let g1 = get_elem_take 4 (drop off xs) 1 (grind_qf) in let d1 = get_elem_drop off xs 1 in
+  let g2 = get_elem_take 4 (drop off xs) 2 (grind_qf) in let d2 = get_elem_drop off xs 2 in
+  let g3 = get_elem_take 4 (drop off xs) 3 (grind_qf) in let d3 = get_elem_drop off xs 3 in
+  (grind_qf, grind_qf, grind_qf, grind_qf)
+
+le4_to_nat : (u b0 b1 b2 b3 : ℕ) → (u < 4294967296)
+  → (b0 < 256) → (b1 < 256) → (b2 < 256) → (b3 < 256)
+  → (u % 256 ≡ b0) → (u / 256 % 256 ≡ b1) → (u / 65536 % 256 ≡ b2) → (u / 16777216 % 256 ≡ b3)
+  → u ≡ b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+le4_to_nat u b0 b1 b2 b3 hu h0 h1 h2 h3 e0 e1 e2 e3 = grind_qf
+
+lut_hex_lower : (n : ℕ) → (n < 16)
+  → get_or (48 ∷ 49 ∷ 50 ∷ 51 ∷ 52 ∷ 53 ∷ 54 ∷ 55 ∷ 56 ∷ 57 ∷ 97 ∷ 98 ∷ 99 ∷ 100 ∷ 101 ∷ 102 ∷ []) n 0
+    ≡ hex_lower_digit n
+lut_hex_lower n hn =
+  split_lt n 1 (λ h. grind_qf) (λ h. split_lt n 2 (λ h. grind_qf)
+  (λ h. split_lt n 3 (λ h. grind_qf) (λ h. split_lt n 4 (λ h. grind_qf)
+  (λ h. split_lt n 5 (λ h. grind_qf) (λ h. split_lt n 6 (λ h. grind_qf)
+  (λ h. split_lt n 7 (λ h. grind_qf) (λ h. split_lt n 8 (λ h. grind_qf)
+  (λ h. split_lt n 9 (λ h. grind_qf) (λ h. split_lt n 10 (λ h. grind_qf)
+  (λ h. split_lt n 11 (λ h. grind_qf) (λ h. split_lt n 12 (λ h. grind_qf)
+  (λ h. split_lt n 13 (λ h. grind_qf) (λ h. split_lt n 14 (λ h. grind_qf)
+  (λ h. split_lt n 15 (λ h. grind_qf) (λ h. grind_qf)))))))))))))))
+
+simd_all_eq_all_hex : (xs : List ℕ) → (ms : List Bool) → (length xs ≡ length ms)
+  → ((k : ℕ) → k < length xs → get_elem? ms k ≡ some (is_hex_char (byte_at xs k)))
+  → simd_all ms ≡ all_hex_list xs
+unfolding all_hex_list
+simd_all_eq_all_hex [] [] hlen hm = grind_qf
+simd_all_eq_all_hex [] (m ∷ ms) hlen hm = grind_qf
+simd_all_eq_all_hex (x ∷ xs) [] hlen hm = grind_qf
+simd_all_eq_all_hex (x ∷ xs) (m ∷ ms) hlen hm =
+  let h0 = hm 0 (grind_qf) in
+  let ih = simd_all_eq_all_hex xs ms (grind_qf) (λ k hk. hm (suc k) (grind_qf)) in
+  grind_qf
+
+all_hex_ext_at : (xs : List ℕ) → (k : ℕ) → (k < length xs) → (all_hex_list xs ≡ true)
+  → is_hex_char (byte_at xs k) ≡ true
+unfolding all_hex_list
+all_hex_ext_at [] k hk h = grind_qf
+all_hex_ext_at (x ∷ xs) zero hk h = grind_qf
+all_hex_ext_at (x ∷ xs) (suc k) hk h = all_hex_ext_at xs k (grind_qf) (grind_qf)
+
+all_hex_of_all_at : (xs : List ℕ) → ((k : ℕ) → k < length xs → is_hex_char (byte_at xs k) ≡ true)
+  → all_hex_list xs ≡ true
+unfolding all_hex_list
+all_hex_of_all_at [] h = grind_qf
+all_hex_of_all_at (x ∷ xs) h =
+  let h0 = h 0 (grind_qf) in
+  let ih = all_hex_of_all_at xs (λ k hk. h (suc k) (grind_qf)) in
+  grind_qf
+
+all_hex_false_of_bad : (xs : List ℕ) → (k : ℕ) → (k < length xs) → (is_hex_char (byte_at xs k) ≡ false)
+  → all_hex_list xs ≡ false
+unfolding all_hex_list
+all_hex_false_of_bad [] k hk hb = grind_qf
+all_hex_false_of_bad (x ∷ xs) zero hk hb = grind_qf
+all_hex_false_of_bad (x ∷ xs) (suc k) hk hb =
+  let ih = all_hex_false_of_bad xs k (grind_qf) hb in
+  grind_qf
+
+split_bool_go : {P : Type 0} → (b c : Bool) → (b ≡ c) → ((b ≡ true) → P) → ((b ≡ false) → P) → P
+split_bool_go b true h ft ff = ft h
+split_bool_go b false h ft ff = ff h
+
+split_bool : {P : Type 0} → (b : Bool) → ((b ≡ true) → P) → ((b ≡ false) → P) → P
+split_bool b = split_bool_go b b refl
+
+all_hex_exists_bad : (xs : List ℕ) → (all_hex_list xs ≡ false)
+  → (k : ℕ) × (k < length xs) × (is_hex_char (byte_at xs k) ≡ false)
+unfolding all_hex_list
+all_hex_exists_bad [] h = grind_qf
+all_hex_exists_bad (x ∷ xs) h =
+  split_bool (is_hex_char x)
+    (λ ht. let r = all_hex_exists_bad xs (grind_qf) in (suc r.0, grind_qf, r.2))
+    (λ hf. (0, grind_qf, grind_qf))
+
+-- ── `simd_format_hex16` Proof (`VPSHUFB` `swizzle_dyn` + `interleave`) ───────
+
+pub simd_format_hex16-returns : simd_format_hex16-returns-goal {𝓁}
+simd_format_hex16-returns known =
+  let bs = known.args.bytes in
+  let hhi : (k : ℕ) → k < 16 → get_elem? known.swizzle_dyn-hi.result k ≡ some (hex_lower_digit (byte_at bs k / 16)) = λ k hk.
+    let q = k / 4 in
+    let hflb = known.from_le_bytes.ensures.value q (grind_qf) in
+    let u = get_or known.from_le_bytes.result q 0 in
+    let eu = elem_of_lt known.from_le_bytes.result q (grind_qf) in
+    let hu_rng = known.from_le_bytes.range-lanes q (grind_qf) in
+    let ht4 = take4_eq known.from_array-v.result (4 * q) (u % 256) (u / 256 % 256) (u / 65536 % 256) (u / 16777216 % 256) (grind_qf) in
+    let er4 = get_elem_replicate 4 4 q (grind_qf) in
+    let eshr = get_elem_zip_with_eq (λ a b. a / 2 ^ (b % 32)) known.from_le_bytes.result known.splat.result q u 4 eu (grind_qf) in
+    let hgor = get_or_from_elem known.shr.result q (u / 16) (grind_qf) in
+    let htlb = known.to_le_bytes.ensures.value q (grind_qf) in
+    let ht4b = take4_eq known.to_le_bytes.result (4 * q) (u / 16 % 256) (u / 4096 % 256) (u / 1048576 % 256) (u / 268435456 % 256) (grind_qf) in
+    let r15 = get_elem_replicate 16 15 k hk in
+    let b = byte_at bs k in
+    let sbyte = get_or known.to_le_bytes.result k 0 in
+    let esb = elem_of_lt known.to_le_bytes.result k (grind_qf) in
+    let eand = get_elem_zip_with_eq bit_and known.to_le_bytes.result known.splat-mask0f.result k sbyte 15 esb (grind_qf) in
+    let hmask = and_4_mask sbyte in
+    let emap = get_elem_map (λ idx. get_or known.from_array-lut.result idx 0) known.bitand-hi_n.result k (b / 16) (grind_qf) in
+    let hlut = lut_hex_lower (b / 16) (grind_qf) in
+    grind_qf
+  in
+  let hlo : (k : ℕ) → k < 16 → get_elem? known.swizzle_dyn-lo.result k ≡ some (hex_lower_digit (byte_at bs k % 16)) = λ k hk.
+    let b = byte_at bs k in
+    let eb = elem_of_lt known.from_array-v.result k (grind_qf) in
+    let r15 = get_elem_replicate 16 15 k hk in
+    let eand = get_elem_zip_with_eq bit_and known.from_array-v.result known.splat-mask0f.result k (get_or known.from_array-v.result k 0) 15 eb (grind_qf) in
+    let hmask = and_4_mask (get_or known.from_array-v.result k 0) in
+    let emap = get_elem_map (λ idx. get_or known.from_array-lut.result idx 0) known.bitand-lo_n.result k (b % 16) (grind_qf) in
+    let hlut = lut_hex_lower (b % 16) (grind_qf) in
+    grind_qf
+  in
+  let h0 : (j : ℕ) → j < 16 → byte_at known.to_array.result j ≡ uuid_simple_byte_at bs j = λ j hj.
+    let hp = known.interleave-a.ensures.low j hj in
+    split_lt (j % 2) 1
+      (λ hev.
+        let ha = get_elem_append_left known.swizzle_dyn-hi.result known.swizzle_dyn-lo.result (j / 2) (grind_qf) in
+        let hh = hhi (j / 2) (grind_qf) in
+        grind_qf)
+      (λ hod.
+        let ha = get_elem_append_right known.swizzle_dyn-hi.result known.swizzle_dyn-lo.result (16 + j / 2) (grind_qf) in
+        let hl = hlo (j / 2) (grind_qf) in
+        grind_qf)
+  in
+  let h1 : (j : ℕ) → j < 16 → byte_at known.to_array-2.result j ≡ uuid_simple_byte_at bs (16 + j) = λ j hj.
+    let hp = known.interleave-a.ensures.high j hj in
+    split_lt (j % 2) 1
+      (λ hev.
+        let ha = get_elem_append_left known.swizzle_dyn-hi.result known.swizzle_dyn-lo.result (8 + j / 2) (grind_qf) in
+        let hh = hhi (8 + j / 2) (grind_qf) in
+        grind_qf)
+      (λ hod.
+        let ha = get_elem_append_right known.swizzle_dyn-hi.result known.swizzle_dyn-lo.result (16 + (8 + j / 2)) (grind_qf) in
+        let hl = hlo (8 + j / 2) (grind_qf) in
+        grind_qf)
+  in
+  (h0, h1)
+
+-- ── `simd_decode_16_nibbles` Proofs ──────────────────────────────────────────
+
+pub simd_decode_16_nibbles-returns-then-not-all : simd_decode_16_nibbles-returns-then-not-all-goal {𝓁}
+simd_decode_16_nibbles-returns-then-not-all known =
+  let hmask : (k : ℕ) → k < 16 → get_elem? (bools known.bitor.result) k ≡ some (is_hex_char (byte_at known.args.v k)) = λ k hk.
+    let ck = get_or known.args.v k 0 in
+    let eck = elem_of_lt known.args.v k (grind_qf) in
+    let hck = known.ranges.v-lanes k hk in
+    let r0 = get_elem_replicate 16 48 k hk in let r9 = get_elem_replicate 16 57 k hk in
+    let ra = get_elem_replicate 16 97 k hk in let rf = get_elem_replicate 16 102 k hk in
+    let r20 = get_elem_replicate 16 32 k hk in
+    let eg1 = get_elem_zip_with_eq leb known.splat-v0.result known.args.v k 48 ck (grind_qf) eck in
+    let el1 = get_elem_zip_with_eq leb known.args.v known.splat-v9.result k ck 57 eck (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 48 ck) (leb ck 57) (grind_qf) (grind_qf) in
+    let elo = get_elem_zip_with_eq bit_or known.args.v known.splat-v20.result k ck 32 eck (grind_qf) in
+    let eg2 = get_elem_zip_with_eq leb known.splat-va.result known.bitor-lowered.result k 97 (bit_or ck 32) (grind_qf) (grind_qf) in
+    let el2 = get_elem_zip_with_eq leb known.bitor-lowered.result known.splat-vf.result k (bit_or ck 32) 102 (grind_qf) (grind_qf) in
+    let ea = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) k (leb 97 (bit_or ck 32)) (leb (bit_or ck 32) 102) (grind_qf) (grind_qf) in
+    let eok = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitand-is_digit.result) (bools known.bitand-is_alpha.result) k (leb 48 ck && leb ck 57) (leb 97 (bit_or ck 32) && leb (bit_or ck 32) 102) (grind_qf) (grind_qf) in
+    let hp = (hex_simd_lane_props ck hck).0 in
+    grind_qf
+  in
+  let lg1 = length-zip_with leb known.splat-v0.result known.args.v in
+  let ll1 = length-zip_with leb known.args.v known.splat-v9.result in
+  let ld = length-zip_with (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) in
+  let llo = length-zip_with bit_or known.args.v known.splat-v20.result in
+  let lg2 = length-zip_with leb known.splat-va.result known.bitor-lowered.result in
+  let ll2 = length-zip_with leb known.bitor-lowered.result known.splat-vf.result in
+  let la = length-zip_with (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) in
+  let lok = length-zip_with (λ a b. a || b) (bools known.bitand-is_digit.result) (bools known.bitand-is_alpha.result) in
+  let hall = simd_all_eq_all_hex known.args.v (bools known.bitor.result) (grind_qf) (λ k hk. hmask k (grind_qf)) in
+  grind_qf
+
+pub simd_decode_16_nibbles-returns : simd_decode_16_nibbles-returns-goal {𝓁}
+simd_decode_16_nibbles-returns known =
+  let hmask : (k : ℕ) → k < 16 → get_elem? (bools known.bitor.result) k ≡ some (is_hex_char (byte_at known.args.v k)) = λ k hk.
+    let ck = get_or known.args.v k 0 in
+    let eck = elem_of_lt known.args.v k (grind_qf) in
+    let hck = known.ranges.v-lanes k hk in
+    let r0 = get_elem_replicate 16 48 k hk in let r9 = get_elem_replicate 16 57 k hk in
+    let ra = get_elem_replicate 16 97 k hk in let rf = get_elem_replicate 16 102 k hk in
+    let r20 = get_elem_replicate 16 32 k hk in
+    let eg1 = get_elem_zip_with_eq leb known.splat-v0.result known.args.v k 48 ck (grind_qf) eck in
+    let el1 = get_elem_zip_with_eq leb known.args.v known.splat-v9.result k ck 57 eck (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 48 ck) (leb ck 57) (grind_qf) (grind_qf) in
+    let elo = get_elem_zip_with_eq bit_or known.args.v known.splat-v20.result k ck 32 eck (grind_qf) in
+    let eg2 = get_elem_zip_with_eq leb known.splat-va.result known.bitor-lowered.result k 97 (bit_or ck 32) (grind_qf) (grind_qf) in
+    let el2 = get_elem_zip_with_eq leb known.bitor-lowered.result known.splat-vf.result k (bit_or ck 32) 102 (grind_qf) (grind_qf) in
+    let ea = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) k (leb 97 (bit_or ck 32)) (leb (bit_or ck 32) 102) (grind_qf) (grind_qf) in
+    let eok = get_elem_zip_with_eq (λ a b. a || b) (bools known.bitand-is_digit.result) (bools known.bitand-is_alpha.result) k (leb 48 ck && leb ck 57) (leb 97 (bit_or ck 32) && leb (bit_or ck 32) 102) (grind_qf) (grind_qf) in
+    let hp = (hex_simd_lane_props ck hck).0 in
+    grind_qf
+  in
+  let lg1 = length-zip_with leb known.splat-v0.result known.args.v in
+  let ll1 = length-zip_with leb known.args.v known.splat-v9.result in
+  let ld = length-zip_with (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) in
+  let llo = length-zip_with bit_or known.args.v known.splat-v20.result in
+  let lg2 = length-zip_with leb known.splat-va.result known.bitor-lowered.result in
+  let ll2 = length-zip_with leb known.bitor-lowered.result known.splat-vf.result in
+  let la = length-zip_with (λ a b. a && b) (bools known.simd_ge-2.result) (bools known.simd_le-2.result) in
+  let lok = length-zip_with (λ a b. a || b) (bools known.bitand-is_digit.result) (bools known.bitand-is_alpha.result) in
+  let hall = simd_all_eq_all_hex known.args.v (bools known.bitor.result) (grind_qf) (λ k hk. hmask k (grind_qf)) in
+  let hvalid : all_hex_list known.args.v ≡ true = grind_qf in
+  let hout : (k : ℕ) → k < 16 → byte_at known.select.result k ≡ hex_nibble_val (byte_at known.args.v k) = λ k hk.
+    let ck = get_or known.args.v k 0 in
+    let eck = elem_of_lt known.args.v k (grind_qf) in
+    let hck = known.ranges.v-lanes k hk in
+    let hok = all_hex_ext_at known.args.v k (grind_qf) hvalid in
+    let r0 = get_elem_replicate 16 48 k hk in let r9 = get_elem_replicate 16 57 k hk in
+    let ra = get_elem_replicate 16 97 k hk in let r20 = get_elem_replicate 16 32 k hk in
+    let r10 = get_elem_replicate 16 10 k hk in
+    let eg1 = get_elem_zip_with_eq leb known.splat-v0.result known.args.v k 48 ck (grind_qf) eck in
+    let el1 = get_elem_zip_with_eq leb known.args.v known.splat-v9.result k ck 57 eck (grind_qf) in
+    let ed = get_elem_zip_with_eq (λ a b. a && b) (bools known.simd_ge.result) (bools known.simd_le.result) k (leb 48 ck) (leb ck 57) (grind_qf) (grind_qf) in
+    let elo = get_elem_zip_with_eq bit_or known.args.v known.splat-v20.result k ck 32 eck (grind_qf) in
+    let esub1 = get_elem_zip_with_eq (λ a b. (a + 256 - b) % 256) known.args.v known.splat-v0.result k ck 48 eck (grind_qf) in
+    let esub2 = get_elem_zip_with_eq (λ a b. (a + 256 - b) % 256) known.bitor-lowered.result known.splat-va.result k (bit_or ck 32) 97 (grind_qf) (grind_qf) in
+    let eadd = get_elem_zip_with_eq (λ a b. (a + b) % 256) known.sub-2.result known.splat-v10.result k ((bit_or ck 32 + 256 - 97) % 256) 10 (grind_qf) (grind_qf) in
+    let esel = get_elem_select_lanes (bools known.bitand-is_digit.result) known.sub.result known.add.result k (leb 48 ck && leb ck 57) ((ck + 256 - 48) % 256) (((bit_or ck 32 + 256 - 97) % 256 + 10) % 256) (grind_qf) (grind_qf) (grind_qf) in
+    let hp = (hex_simd_lane_props ck hck).1 (grind_qf) in
+    grind_qf
+  in
+  (hvalid, hout)
+
+-- ── `nil`, `max`, `is_nil`, `is_max`, `new_v7`, `format_simple` Proofs ───────
+
+pub impl-Uuid-nil-returns : impl-Uuid-nil-returns-goal {𝓁}
+unfolding all_eq
+impl-Uuid-nil-returns known = grind_qf
+
+pub impl-Uuid-max-returns : impl-Uuid-max-returns-goal {𝓁}
+unfolding all_eq
+impl-Uuid-max-returns known = grind_qf
+
+pub impl-Uuid-is_nil-loop-i-init : impl-Uuid-is_nil-loop-i-init-goal {𝓁}
+unfolding all_eq
+impl-Uuid-is_nil-loop-i-init known =
+  let t0 = take_zero known.args.self.now.bytes in
+  grind_qf
+
+pub impl-Uuid-is_nil-loop-i-preserved : impl-Uuid-is_nil-loop-i-preserved-goal {𝓁}
+unfolding all_eq
+impl-Uuid-is_nil-loop-i-preserved known =
+  let b = known.element-self-bytes.value in
+  let ht = take_succ_at known.args.self.now.bytes known.loop-i.i b (grind_qf) in
+  let ha = all_eq_append (take known.loop-i.i known.args.self.now.bytes) (b ∷ []) 0 in
+  let ho = byte_or_eq0 known.loop-i.acc b (grind_qf) (grind_qf) in
+  grind_qf
+
+pub impl-Uuid-is_max-loop-i-init : impl-Uuid-is_max-loop-i-init-goal {𝓁}
+unfolding all_eq
+impl-Uuid-is_max-loop-i-init known =
+  let t0 = take_zero known.args.self.now.bytes in
+  grind_qf
+
+pub impl-Uuid-is_max-loop-i-preserved : impl-Uuid-is_max-loop-i-preserved-goal {𝓁}
+unfolding all_eq
+impl-Uuid-is_max-loop-i-preserved known =
+  let b = known.element-self-bytes.value in
+  let ht = take_succ_at known.args.self.now.bytes known.loop-i.i b (grind_qf) in
+  let ha = all_eq_append (take known.loop-i.i known.args.self.now.bytes) (b ∷ []) 255 in
+  let ho = byte_and_eq255 known.loop-i.acc b (grind_qf) (grind_qf) in
+  grind_qf
+
+pub impl-Uuid-new_v7-returns : impl-Uuid-new_v7-returns-goal {𝓁}
+impl-Uuid-new_v7-returns known =
+  let u = known.args.unix_ms in
+  let m0 = and_8_mask (u / 1099511627776) in
+  let m1 = and_8_mask (u / 4294967296) in
+  let m2 = and_8_mask (u / 16777216) in
+  let m3 = and_8_mask (u / 65536) in
+  let m4 = and_8_mask (u / 256) in
+  let m5 = and_8_mask u in
+  grind_qf
+
+pub impl-Uuid-format_simple-returns : impl-Uuid-format_simple-returns-goal {𝓁}
+impl-Uuid-format_simple-returns known =
+  let h0 = known.simd_format_hex16-aa.ensures.value.0 in
+  let h1 = known.simd_format_hex16-aa.ensures.value.1 in
+  let e0 = h0 0 (grind_qf) in let e1 = h0 1 (grind_qf) in let e2 = h0 2 (grind_qf) in let e3 = h0 3 (grind_qf) in
+  let e4 = h0 4 (grind_qf) in let e5 = h0 5 (grind_qf) in let e6 = h0 6 (grind_qf) in let e7 = h0 7 (grind_qf) in
+  let e8 = h0 8 (grind_qf) in let e9 = h0 9 (grind_qf) in let e10 = h0 10 (grind_qf) in let e11 = h0 11 (grind_qf) in
+  let e12 = h0 12 (grind_qf) in let e13 = h0 13 (grind_qf) in let e14 = h0 14 (grind_qf) in let e15 = h0 15 (grind_qf) in
+  let f0 = h1 0 (grind_qf) in let f1 = h1 1 (grind_qf) in let f2 = h1 2 (grind_qf) in let f3 = h1 3 (grind_qf) in
+  let f4 = h1 4 (grind_qf) in let f5 = h1 5 (grind_qf) in let f6 = h1 6 (grind_qf) in let f7 = h1 7 (grind_qf) in
+  let f8 = h1 8 (grind_qf) in let f9 = h1 9 (grind_qf) in let f10 = h1 10 (grind_qf) in let f11 = h1 11 (grind_qf) in
+  let f12 = h1 12 (grind_qf) in let f13 = h1 13 (grind_qf) in let f14 = h1 14 (grind_qf) in let f15 = h1 15 (grind_qf) in
+  ( grind_qf
+  , λ j hj.
+      split_lt j 1 (λ h. grind_qf) (λ h. split_lt j 2 (λ h. grind_qf)
+      (λ h. split_lt j 3 (λ h. grind_qf) (λ h. split_lt j 4 (λ h. grind_qf)
+      (λ h. split_lt j 5 (λ h. grind_qf) (λ h. split_lt j 6 (λ h. grind_qf)
+      (λ h. split_lt j 7 (λ h. grind_qf) (λ h. split_lt j 8 (λ h. grind_qf)
+      (λ h. split_lt j 9 (λ h. grind_qf) (λ h. split_lt j 10 (λ h. grind_qf)
+      (λ h. split_lt j 11 (λ h. grind_qf) (λ h. split_lt j 12 (λ h. grind_qf)
+      (λ h. split_lt j 13 (λ h. grind_qf) (λ h. split_lt j 14 (λ h. grind_qf)
+      (λ h. split_lt j 15 (λ h. grind_qf) (λ h. split_lt j 16 (λ h. grind_qf)
+      (λ h. split_lt j 17 (λ h. grind_qf) (λ h. split_lt j 18 (λ h. grind_qf)
+      (λ h. split_lt j 19 (λ h. grind_qf) (λ h. split_lt j 20 (λ h. grind_qf)
+      (λ h. split_lt j 21 (λ h. grind_qf) (λ h. split_lt j 22 (λ h. grind_qf)
+      (λ h. split_lt j 23 (λ h. grind_qf) (λ h. split_lt j 24 (λ h. grind_qf)
+      (λ h. split_lt j 25 (λ h. grind_qf) (λ h. split_lt j 26 (λ h. grind_qf)
+      (λ h. split_lt j 27 (λ h. grind_qf) (λ h. split_lt j 28 (λ h. grind_qf)
+      (λ h. split_lt j 29 (λ h. grind_qf) (λ h. split_lt j 30 (λ h. grind_qf)
+      (λ h. split_lt j 31 (λ h. grind_qf) (λ h. grind_qf)))))))))))))))))))))))))))))))
+  )
+
+-- ── `parse` Proofs (SIMD `deinterleave` + `u32x4` shift) ─────────────────────
+
+v01_eq_hex32 : (src v0 v1 : List ℕ)
+  → (length v0 ≡ 16) → (length v1 ≡ 16)
+  → (((length src ≡ 32) × (v0 ≡ take 16 src) × (v1 ≡ take 16 (drop 16 src)))
+     ⊎ ((length src ≡ 36) × (hyphens_ok src ≡ true) × (v0 ++ v1 ≡ strip_hyphens_36 src)))
+  → ((length src ≡ 32) ⊎ ((length src ≡ 36) × (hyphens_ok src ≡ true)))
+    × (length (uuid_hex_32 src) ≡ 32)
+    × ((i : ℕ) → i < 32 → get_elem? (v0 ++ v1) i ≡ get_elem? (uuid_hex_32 src) i)
+v01_eq_hex32 src v0 v1 lv0 lv1 hbr =
+  elim hbr [
+    | inl h32 ↦
+        ( inl h32.0
+        , grind_qf
+        , λ i hi. split_lt i 16
+            (λ hlt.
+              let a = get_elem_append_left v0 v1 i (grind_qf) in
+              let t = get_elem_take 16 src i hlt in
+              grind_qf)
+            (λ hge.
+              let a = get_elem_append_right v0 v1 i (grind_qf) in
+              let t = get_elem_take 16 (drop 16 src) (i - 16) (grind_qf) in
+              let d = get_elem_drop 16 src (i - 16) in
+              grind_qf)
+        )
+    | inr h36 ↦
+        ( inr (h36.0, h36.1)
+        , grind_qf
+        , λ i hi. grind_qf
+        )
+  ]
+
+pub impl-Uuid-parse-returns-else-simd_decode_16_nibbles : impl-Uuid-parse-returns-else-simd_decode_16_nibbles-goal {𝓁}
+impl-Uuid-parse-returns-else-simd_decode_16_nibbles known =
+  let src = known.args.src.now in
+  let v0 = known.if-n-eq32.value-field-0 in
+  let v1 = known.if-n-eq32.value-field-1 in
+  let hbr : ((length src ≡ 32) × (v0 ≡ take 16 src) × (v1 ≡ take 16 (drop 16 src)))
+      ⊎ ((length src ≡ 36) × (hyphens_ok src ≡ true) × (v0 ++ v1 ≡ strip_hyphens_36 src)) =
+    elim known.if-n-eq32.branch [
+      | inl w32 ↦ inl (grind_qf, grind_qf, grind_qf)
+      | inr wn32 ↦ inr (grind_qf, grind_qf, grind_qf)
+    ]
+  in
+  let hv = v01_eq_hex32 src v0 v1 (grind_qf) (grind_qf) hbr in
+  let bad = all_hex_exists_bad known.deinterleave-hi_ascii.result.0 (grind_qf) in
+  let k = bad.0 in
+  let hde = known.deinterleave-hi_ascii.ensures.even k (grind_qf) in
+  let hmatch = hv.2 (2 * k) (grind_qf) in
+  let hf = all_hex_false_of_bad (uuid_hex_32 src) (2 * k) (grind_qf) (grind_qf) in
+  inr (inr (hv.0, hf, refl))
+
+pub impl-Uuid-parse-returns-else-simd_decode_16_nibbles-2 : impl-Uuid-parse-returns-else-simd_decode_16_nibbles-2-goal {𝓁}
+impl-Uuid-parse-returns-else-simd_decode_16_nibbles-2 known =
+  let src = known.args.src.now in
+  let v0 = known.if-n-eq32.value-field-0 in
+  let v1 = known.if-n-eq32.value-field-1 in
+  let hbr : ((length src ≡ 32) × (v0 ≡ take 16 src) × (v1 ≡ take 16 (drop 16 src)))
+      ⊎ ((length src ≡ 36) × (hyphens_ok src ≡ true) × (v0 ++ v1 ≡ strip_hyphens_36 src)) =
+    elim known.if-n-eq32.branch [
+      | inl w32 ↦ inl (grind_qf, grind_qf, grind_qf)
+      | inr wn32 ↦ inr (grind_qf, grind_qf, grind_qf)
+    ]
+  in
+  let hv = v01_eq_hex32 src v0 v1 (grind_qf) (grind_qf) hbr in
+  let bad = all_hex_exists_bad known.deinterleave-hi_ascii.result.1 (grind_qf) in
+  let k = bad.0 in
+  let hde = known.deinterleave-hi_ascii.ensures.odd k (grind_qf) in
+  let hmatch = hv.2 (2 * k + 1) (grind_qf) in
+  let hf = all_hex_false_of_bad (uuid_hex_32 src) (2 * k + 1) (grind_qf) (grind_qf) in
+  inr (inr (hv.0, hf, refl))
+
+extract_simd_nibs : (v : List ℕ) → (opt : Option (List ℕ)) → (out : List ℕ)
+  → (opt ≡ some out)
+  → (elim opt [
+       | none ↦ all_hex_list v ≡ false
+       | some xs ↦ (all_hex_list v ≡ true) × ((k : ℕ) → k < 16 → byte_at xs k ≡ hex_nibble_val (byte_at v k))
+     ])
+  → (k : ℕ) → k < 16 → byte_at out k ≡ hex_nibble_val (byte_at v k)
+extract_simd_nibs v none out heq h = grind_qf
+extract_simd_nibs v (some xs) out heq h = λ k hk. let r = h.1 k hk in grind_qf
+
+pub impl-Uuid-parse-returns : impl-Uuid-parse-returns-goal {𝓁}
+unfolding simd_decode_16_nibbles-ensures-as-written
+impl-Uuid-parse-returns known =
+  let src = known.args.src.now in
+  let v0 = known.if-n-eq32.value-field-0 in
+  let v1 = known.if-n-eq32.value-field-1 in
+  let hbr : ((length src ≡ 32) × (v0 ≡ take 16 src) × (v1 ≡ take 16 (drop 16 src)))
+      ⊎ ((length src ≡ 36) × (hyphens_ok src ≡ true) × (v0 ++ v1 ≡ strip_hyphens_36 src)) =
+    elim known.if-n-eq32.branch [
+      | inl w32 ↦ inl (grind_qf, grind_qf, grind_qf)
+      | inr wn32 ↦ inr (grind_qf, grind_qf, grind_qf)
+    ]
+  in
+  let hv = v01_eq_hex32 src v0 v1 (grind_qf) (grind_qf) hbr in
+  let h32 = uuid_hex_32 src in
+  let hall32 : all_hex_list h32 ≡ true = all_hex_of_all_at h32 (λ i hi.
+    split_lt (i % 2) 1
+      (λ hev.
+        let hde = known.deinterleave-hi_ascii.ensures.even (i / 2) (grind_qf) in
+        let hm = hv.2 i (grind_qf) in
+        let hok = all_hex_ext_at known.deinterleave-hi_ascii.result.0 (i / 2) (grind_qf) (grind_qf) in
+        grind_qf)
+      (λ hod.
+        let hde = known.deinterleave-hi_ascii.ensures.odd (i / 2) (grind_qf) in
+        let hm = hv.2 i (grind_qf) in
+        let hok = all_hex_ext_at known.deinterleave-hi_ascii.result.1 (i / 2) (grind_qf) (grind_qf) in
+        grind_qf))
+  in
+  let hhi_dec = extract_simd_nibs known.deinterleave-hi_ascii.result.0 known.simd_decode_16_nibbles-hi_n.result known.in-Some.field-0 known.in-Some.is known.simd_decode_16_nibbles-hi_n.ensures.value in
+  let hlo_dec = extract_simd_nibs known.deinterleave-hi_ascii.result.1 known.simd_decode_16_nibbles-lo_n.result known.in-Some-simd_decode_16_nibbles.field-0 known.in-Some-simd_decode_16_nibbles.is known.simd_decode_16_nibbles-lo_n.ensures.value in
+  let hnib_hi : (k : ℕ) → k < 16 → (get_elem? known.in-Some.field-0 k ≡ some (hex_nibble_val (byte_at h32 (2 * k)))) × (hex_nibble_val (byte_at h32 (2 * k)) < 16) = λ k hk.
+    let hde = known.deinterleave-hi_ascii.ensures.even k hk in
+    let hm = hv.2 (2 * k) (grind_qf) in
+    let hn = hhi_dec k hk in
+    let e = elem_of_lt known.in-Some.field-0 k (grind_qf) in
+    grind_qf
+  in
+  let hnib_lo : (k : ℕ) → k < 16 → (get_elem? known.in-Some-simd_decode_16_nibbles.field-0 k ≡ some (hex_nibble_val (byte_at h32 (2 * k + 1)))) × (hex_nibble_val (byte_at h32 (2 * k + 1)) < 16) = λ k hk.
+    let hde = known.deinterleave-hi_ascii.ensures.odd k hk in
+    let hm = hv.2 (2 * k + 1) (grind_qf) in
+    let hn = hlo_dec k hk in
+    let e = elem_of_lt known.in-Some-simd_decode_16_nibbles.field-0 k (grind_qf) in
+    grind_qf
+  in
+  let hbyte : (k : ℕ) → k < 16 → byte_at known.to_array.result k ≡ uuid_decode_byte_at h32 k = λ k hk.
+    let q = k / 4 in
+    let n0 = hex_nibble_val (byte_at h32 (2 * (4 * q))) in
+    let n1 = hex_nibble_val (byte_at h32 (2 * (4 * q + 1))) in
+    let n2 = hex_nibble_val (byte_at h32 (2 * (4 * q + 2))) in
+    let n3 = hex_nibble_val (byte_at h32 (2 * (4 * q + 3))) in
+    let h0 = hnib_hi (4 * q) (grind_qf) in
+    let h1 = hnib_hi (4 * q + 1) (grind_qf) in
+    let h2 = hnib_hi (4 * q + 2) (grind_qf) in
+    let h3 = hnib_hi (4 * q + 3) (grind_qf) in
+    let hflb = known.from_le_bytes.ensures.value q (grind_qf) in
+    let u = get_or known.from_le_bytes.result q 0 in
+    let eu = elem_of_lt known.from_le_bytes.result q (grind_qf) in
+    let hu_rng = known.from_le_bytes.range-lanes q (grind_qf) in
+    let ht4 = take4_eq known.in-Some.field-0 (4 * q) (u % 256) (u / 256 % 256) (u / 65536 % 256) (u / 16777216 % 256) (grind_qf) in
+    let hu = le4_to_nat u n0 n1 n2 n3 (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+    let er4 = get_elem_replicate 4 4 q (grind_qf) in
+    let eshl = get_elem_zip_with_eq (λ a b. a * 2 ^ (b % 32) % 4294967296) known.from_le_bytes.result known.splat.result q u 4 eu (grind_qf) in
+    let hgor = get_or_from_elem known.shl.result q (u * 16) (grind_qf) in
+    let htlb = known.to_le_bytes.ensures.value q (grind_qf) in
+    let ht4b = take4_eq known.to_le_bytes.result (4 * q) (n0 * 16) (n1 * 16) (n2 * 16) (n3 * 16) (grind_qf) in
+    let hlo_k = hnib_lo k hk in
+    let eor = get_elem_zip_with_eq bit_or known.to_le_bytes.result known.in-Some-simd_decode_16_nibbles.field-0 k (hex_nibble_val (byte_at h32 (2 * k)) * 16) (hex_nibble_val (byte_at h32 (2 * k + 1))) (grind_qf) (grind_qf) in
+    let hcomb = or_hi4_lo4 (hex_nibble_val (byte_at h32 (2 * k))) (hex_nibble_val (byte_at h32 (2 * k + 1))) (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  (hv.0, hall32, grind_qf, hbyte)
