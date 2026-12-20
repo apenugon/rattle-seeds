@@ -1,0 +1,183 @@
+#![targets("x86_64-linux")]
+
+use bencode::{encode_uint, decode_int, encode_bytes, decode_bytes, bytes_lt, validate_bencode};
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 200000;
+const ITERS_DOC: u64 = 20000;
+const ITERS_BYTES: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_uint() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let v = ((i as u64) ^ acc).wrapping_mul(2654435761);
+        let enc = encode_uint(v % 10_000_000);
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[enc.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_uint", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_decode_int() {
+    // Pre-encode a rotating pool of integers so inputs vary across iterations.
+    let mut pool = [0u8; 16];
+    for j in 0..16usize {
+        let enc = encode_uint(((j as u64) + 1) * 1_048_576);
+        for k in 0..enc.len() {
+            pool[k] = enc[k];
+        }
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let idx = ((i as u64) ^ acc) % 16;
+        match decode_int(pool.as_slice(), 0) {
+            Some((neg, v, _)) => {
+                acc = acc.wrapping_add(v).wrapping_add(if neg { 1 } else { 2 });
+            }
+            None => acc = acc.wrapping_add(3),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_int", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_encode_bytes() {
+    let mut data = [0u8; 64];
+    for j in 0..64usize {
+        data[j] = (j as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BYTES {
+        data[0] = (i & 0xff) as u8;
+        let enc = encode_bytes(data.as_slice());
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[enc.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_bytes", ns, ITERS_BYTES);
+}
+
+#[unconfined]
+fn bench_decode_bytes() {
+    // "16:" followed by 64 rotating payload bytes.
+    let mut buf = [0u8; 67];
+    buf[0] = b'1';
+    buf[1] = b'6';
+    buf[2] = b':';
+    for j in 0..64usize {
+        buf[3 + j] = (j as u8).wrapping_mul(17);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BYTES {
+        buf[3] = (i & 0xff) as u8;
+        buf[4] = ((i >> 4) & 0xff) as u8;
+        match decode_bytes(buf.as_slice(), 0) {
+            Some((s, l, _)) => acc = acc.wrapping_add(s as u64).wrapping_add(l as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_bytes", ns, ITERS_BYTES);
+}
+
+#[unconfined]
+fn bench_bytes_lt() {
+    // Two 32-byte buffers differing only in their last byte.
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    for j in 0..32usize {
+        a[j] = 65 + (j as u8);
+        b[j] = 65 + (j as u8);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let c = (i & 0xff) as u8;
+        a[31] = c;
+        b[31] = c.wrapping_add(1);
+        if bytes_lt(a.as_slice(), b.as_slice()) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("bytes_lt", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_validate_bencode() {
+    // Canonical BEP 3 dict with sorted keys, varying one integer value per iteration.
+    // d 3:foo iNe 3:bar iMe e
+    let mut buf = [0u8; 32];
+    let prefix = b"d3:fooi";
+    let mid = b"e3:bari";
+    let suffix = b"ee";
+    for k in 0..prefix.len() {
+        buf[k] = prefix[k];
+    }
+    let m = prefix.len();
+    for k in 0..mid.len() {
+        buf[m + k] = mid[k];
+    }
+    let s = m + mid.len();
+    for k in 0..suffix.len() {
+        buf[s + k] = suffix[k];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DOC {
+        // Overwrite the digits region of the first integer with loop-varying values.
+        buf[m + 1] = (i % 10) as u8;
+        buf[m + 2] = ((i / 10) % 10) as u8;
+        acc = acc.wrapping_add(if validate_bencode(buf.as_slice()) { 1 } else { 2 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("validate_bencode", ns, ITERS_DOC);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_uint();
+    bench_decode_int();
+    bench_encode_bytes();
+    bench_decode_bytes();
+    bench_bytes_lt();
+    bench_validate_bencode();
+}

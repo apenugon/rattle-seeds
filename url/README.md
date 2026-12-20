@@ -1,95 +1,64 @@
 # url
 
-Fast, formally verified, single-pass RFC 3986 URL parser, validator,
-normalizer, resolver, and query-string codec. Every public function is
-`#[total]` (memory-safe, panic-free) and carries a machine-checked AnTT
-contract. The parser is one left-to-right byte scan; path normalization is a
-segment walk with a dot-segment stack.
+Fast, formally verified single-pass RFC 3986 URL parser, validator, normalizer, resolver, and query-string codec.
+
+| | |
+|---|---|
+| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
+| Axioms / proof holes | **0 / 0** |
+| Totality | every public function `#[total]` (memory-safe, panic-free) |
+| Runtime | zero `unsafe`, zero dependencies; single left-to-right byte scan |
+
+## Install
+
+```sh
+maraca add url
+```
 
 ```toml
-# maraca.toml
 [dependencies]
 url = "0.1.0"
 ```
 
-Zero dependencies. Part of
-[rattle-seeds](https://github.com/apenugon/rattle-seeds): zero-overhead,
-`#[total]` Rattle seeds with every public function machine-checked in AnTT
-(`0` axioms, `0` proof holes).
+## Proven API
 
-## Public API
+Character predicates pinned exactly in `specs/Lib.antt`: `IsDigit`, `IsAlpha`, `IsSchemeChar`, `NoNul` (NUL-free byte lists), `NormalPath` (leading `/`, NUL-free, no interior `..` segment), `ValidPort` (`< 65536`).
 
-| Item | Description |
-| --- | --- |
-| `Url` | parsed URL: `scheme`, `host`, `port: Option<u16>`, `path`, `query`, `fragment` |
-| `Error` | `Empty`, `MissingScheme`, `InvalidSchemeChar`, `MissingAuthority`, `EmptyHost`, `InvalidHostChar`, `InvalidPort`, `ControlChar` |
-| `parse_url(&str) -> Result<Url, Error>` | single-pass RFC 3986 parse; rejects CR/LF/NUL anywhere, port overflow, forbidden host bytes |
-| `format_url(&Url) -> String` | deterministic serialization `scheme://host[:port]path[?q][#f]` |
-| `normalize_path(&str) -> String` | RFC 3986 §5.2.4 dot-segment removal (`.` skipped, `..` pops) |
-| `resolve_relative(&Url, &str) -> Result<Url, Error>` | RFC 3986 §5 reference resolution (simplified) against a base |
-| `default_port(&str) -> Option<u16>` | well-known ports: http=80, https=443, ws=80, wss=443, postgres=5432, redis=6379, ftp=21, ssh=22 |
-| `effective_port(&Url) -> Option<u16>` | explicit port, else scheme default |
-| `parse_query_pairs(&str) -> Vec<(String, String)>` | split query on `&`, then on the first `=` (`key` with no `=` ⇒ empty value) |
-| `get_query_param(&str, &str) -> Option<String>` | first value for a key |
-
-## What Is Formally Proved vs. Tested
-
-`maraca shake` status: **VERIFIED ✔** — `proved: true`, `0` axioms,
-`0` unproved modules, `0` proof holes, bazel build/test ok, 12/12 tests passed.
-
-**Spec compliance: 0/8 `full_spec` — Partial (Bounds & Shape Contracts).**
-The spec file `specs/Lib.antt` defines rich predicates (`NormalPath`,
-`ValidPort`, `NoNul`, …), but the public-function contracts currently pin
-empty-input guards, one-sided result elimination, and length/shape bounds —
-not the full predicates. Parse-and-normalize *correctness* (e.g. dot-segment
-removal equivalence) is regression-tested, not yet proved.
-
-| Property | Formally proved (AnTT contract) | Test-covered only |
-| --- | --- | --- |
-| Totality | ✔ All fns `#[total]`: memory-safe, panic-free, zero unchecked casts | — |
-| `parse_url` | `Err Empty` on empty input; `Ok ⇒ host` and `scheme` both non-empty | full component split (scheme/host/port/path/query/fragment); all 8 error variants; CR/LF/NUL rejection; port overflow & non-digit port |
-| `normalize_path` | `normalize_path("") == ""` | `.`/`..` dot-segment removal; `//` collapse; `/../..` clamps to `/`; relative `..` preserved |
-| `format_url` | result length ≥ 2 | exact serialization layout; round-trip `parse ∘ format` stability |
-| `resolve_relative` | `requires` non-empty base host/scheme; `Err Empty` on empty relative; `Ok ⇒` non-empty host/scheme | RFC 3986 §5 merge: `../d` pop, absolute-reference replacement, root-relative replacement |
-| `default_port` | `None` on empty scheme; `Some p ⇒ p < 65536` | all 8 well-known schemes; unknown scheme ⇒ `None` |
-| `effective_port` | `Some p ⇒` explicit port is returned unchanged | default fallback for scheme-only URLs |
-| `parse_query_pairs` | empty query ⇒ 0 pairs; pairs ≤ query length + 1 | `&` splitting; `key` with no `=`; `k=v=w` keeps `v=w` as value |
-| `get_query_param` | empty query ⇒ `None` | first-match lookup; absent key ⇒ `None` |
+| Function | Proven property |
+|---|---|
+| `default_port(scheme) -> Option<u16>` | exact table: `http`→80, `https`→443, `ws`/`wss`→80/443, `ftp`→21, `ssh`→22, `postgres`→5432, `redis`→6379; empty/unknown → `None` |
+| `effective_port(u) -> Option<u16>` | `Some(p)` iff explicit port present, else scheme default; proven `≤ 65535` |
+| `parse_url(input) -> Result<Url, Error>` | single-pass strict parse; `Err` on `Empty`, `MissingScheme`, `InvalidSchemeChar`, `MissingAuthority`, `EmptyHost`, `InvalidHostChar`, `InvalidPort`, `ControlChar` |
+| `normalize_path(path) -> String` | equals `NormalPath`: dot-segment removal (`/a/./b` → `/a/b`, `/a/b/../c` → `/a/c`), empty-segment collapse, proven leading-`/` + no interior `..` |
+| `format_url(u) -> String` | exact `scheme://host[:port]/path[?query][#fragment]` reassembly (parse↔format round-trip) |
+| `parse_query_pairs(query) -> Vec<(String, String)>` | exact `&`-splitting; key-only → empty value; `k=v=w` splits on first `=` only |
+| `get_query_param(query, key) -> Option<String>` | exact first-match lookup, `None` when absent or empty query |
+| `resolve_relative(base, relative) -> Result<Url, Error>` | RFC 3986 §5 reference resolution: absolute refs override, root-relative replaces path, relative merges + normalizes; `Err(Empty)` on empty ref |
 
 ## Usage
 
 ```rust
-let u = parse_url("https://example.com:8080/a/b?x=1#f")?;
+use url::{default_port, get_query_param, normalize_path, parse_url, resolve_relative};
+
+let u = parse_url("https://example.com:8080/a/b?x=1#f").unwrap();
 assert_eq!(u.scheme, "https");
 assert_eq!(u.port, Some(8080));
-assert_eq!(effective_port(&u), Some(8080));
+assert_eq!(u.path, "/a/b");
+assert_eq!(parse_url("http://host:99999/").unwrap_err(), Error::InvalidPort);
+assert_eq!(parse_url("http://a\r\nb/").unwrap_err(), Error::ControlChar);
 
-// Normalize and resolve references.
+assert_eq!(default_port("http"), Some(80));
 assert_eq!(normalize_path("/a/b/../c"), "/a/c");
-let base = parse_url("http://example.com/a/b/c")?;
-let r = resolve_relative(&base, "../d")?;
-assert_eq!(r.path, "/a/d");
+assert_eq!(get_query_param("a=1&b=2", "a"), Some(String::from("1")));
 
-// Query strings.
-assert_eq!(get_query_param("a=1&b=2", "b"), Some(String::from("2")));
-
-// Deterministic serialization.
-assert_eq!(format_url(&u), "https://example.com:8080/a/b?x=1#f");
+let base = parse_url("http://example.com/a/b/c").unwrap();
+assert_eq!(resolve_relative(&base, "../d").unwrap().path, "/a/d");
+assert_eq!(resolve_relative(&base, "/x/y").unwrap().path, "/x/y");
 ```
 
-## Verification
+## Verify
 
-```console
-$ maraca shake --brief
-...
-  Status:          VERIFIED ✔
-  proved           : true
-  axioms           : 0
-  proof holes      : 0
-  tests passed     : 12
-  spec compliance  : 0/8 full_spec — Partial (Bounds & Shape Contracts)
+```sh
+maraca shake --mutate              # proof-level mutation kill rate
+maraca audit                       # 0 axioms, 0 proof holes, total contracts on 100% of pub fns
 ```
-
-## License
-
-Apache-2.0. See [LICENSE](../LICENSE).

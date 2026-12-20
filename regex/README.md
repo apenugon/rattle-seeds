@@ -1,41 +1,65 @@
-# `regex`
+# regex
 
-Formally verified, ReDoS-proof, linear-time Thompson-NFA / Pike-VM regular expression engine for Rattle.
+Formally verified, ReDoS-proof, linear-time Thompson-NFA / Pike-VM regular expression engine.
 
-## Highlights
+| | |
+|---|---|
+| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
+| Axioms / proof holes | **0 / 0** |
+| Bounded state | compiled program proven `ProgBound`: `1 ≤ prog_len ≤ 1024`; matching in fixed `[bool; 1024]` arrays |
+| Runtime | zero `unsafe`, zero backtracking — worst case `O(|text| × |prog|)`, catastrophic patterns like `(a+)+b` complete instantly |
 
-- **100% `full_functional` verified** — every public function (`compile`, `prog_len`, `is_match`, `is_full_match`, `find_first`, `find_all`) carries machine-checked AnTT `requires`/`ensures` contracts (`0` axioms, `0` proof holes).
-- **ReDoS-proof by construction** — zero backtracking; matching simulates the full NFA state set in fixed stack arrays (`[bool; 1024]`) with worst-case linear time per start offset (`O(|text| * |prog|)`). Catastrophic backtracking patterns like `(a+)+b`, `(a*)*b`, and `(a|aa)+$` complete instantaneously.
-- **256-bit character-class bitmaps** — `[a-z0-9_]`, `[^0-9]`, `[\d_]`, `\d`, `\D`, `\w`, `\W`, `\s`, `\S` each compile to a single NFA instruction with O(1) lookup.
-- **Rich syntax** — literals, `.`, `*`, `+`, `?`, `|`, grouping `(...)`, anchors `^` / `$`, character classes & negation, escapes.
+## Install
 
-## Quick Start
+```sh
+maraca add regex
+```
 
 ```toml
-# maraca.toml
 [dependencies]
 regex = "0.1.0"
 ```
 
+## Proven API
+
+Spec types pinned in `specs/Lib.antt`: `MatchSpan s e tlen = s ≤ e ∧ e ≤ tlen` (well-formed half-open span), `ProgBound`, `Anchors`, `ClassToken`.
+
+| Function | Proven property |
+|---|---|
+| `prog_len(re) -> usize` | `result ≡ length re.prog` (exact compiled program size) |
+| `compile(pattern) -> Result<Regex, RegexError>` | `Err(EmptyPattern)` on empty, `Err(PatternTooLong)` when `> 1024` bytes; on `Ok`, `ProgBound (prog_len)` proven `1..=1024`; strict parse errors: `UnmatchedParen`, `UnclosedClass`, `DanglingEscape`, `InvalidQuantifier` |
+| `is_match(re, text) -> bool` | unanchored search; `false` on empty program; span proven `MatchSpan` |
+| `is_full_match(re, text) -> bool` | anchored both ends; `false` on empty program; span proven `MatchSpan` |
+| `find_first(re, text) -> Option<(usize, usize)>` | leftmost match; `None` on empty program or no match; span proven `MatchSpan (s ≤ e ≤ text.len())` |
+| `find_all(re, text) -> Vec<(usize, usize)>` | all non-overlapping spans; count proven `≤ text.len() + 1` |
+
+Syntax: literals, `.`, `*`, `+`, `?`, `|`, groups `(...)`, anchors `^` / `$`, classes `[a-z]` & negation, escapes `\d \D \w \W \s \S` (each a single 256-bit-bitmap NFA instruction, O(1) lookup).
+
+## Usage
+
 ```rust
-use regex::{compile, find_all, find_first, is_full_match, is_match};
+use regex::{compile, find_all, find_first, is_full_match, is_match, RegexError};
+
+assert_eq!(compile(b""), Err(RegexError::EmptyPattern));
+assert_eq!(compile(b"(a"), Err(RegexError::UnmatchedParen));
 
 let re = compile(b"\\d+").unwrap();
 assert!(is_match(&re, b"order-42"));
 assert_eq!(find_first(&re, b"ab123cd456"), Some((2, 5)));
-assert_eq!(find_all(&re, b"a1bb22ccc333").len(), 3);
 
-let anchored = compile(b"^(foo|bar)$").unwrap();
-assert!(is_full_match(&anchored, b"foo"));
+let spans = find_all(&compile(b"[0-9]+").unwrap(), b"a1bb22ccc333");
+assert_eq!(spans.as_slice(), &[(1, 2), (4, 6), (9, 12)]);
+
+assert!(is_full_match(&compile(b"^hello$").unwrap(), b"hello"));
+assert!(!is_match(&compile(b"^hello$").unwrap(), b"xhelloy"));
+
+// ReDoS-proof: no backtracking, linear time guaranteed
+assert!(is_match(&compile(b"(a+)+b").unwrap(), b"aaaaaaaaaaaaaaaaaaaa"));
 ```
 
-## Proved Guarantees
+## Verify
 
-| Function | Contract |
-| --- | --- |
-| `compile` | `pattern.len() == 0 => Err(EmptyPattern)`; `pattern.len() > 1024 => Err(PatternTooLong)`; `Ok(re) => 1 <= re.prog.len() <= 1024` |
-| `prog_len` | `result == re.prog.len()` |
-| `is_match` | `re.prog.len() == 0 => false` |
-| `is_full_match` | `re.prog.len() == 0 => false` |
-| `find_first` | `re.prog.len() == 0 => None`; `Some((s, e)) => s <= e <= text.len()` |
-| `find_all` | `result.len() <= text.len() + 1` |
+```sh
+maraca shake --mutate              # proof-level mutation kill rate
+maraca audit                       # 0 axioms, 0 proof holes, total contracts on 100% of pub fns
+```

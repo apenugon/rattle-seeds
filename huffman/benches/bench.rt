@@ -1,0 +1,165 @@
+#![targets("x86_64-linux")]
+
+use huffman::{kraft_valid, build_canonical_codes, emit_code_bits, encode_symbols, decode_symbols};
+use std::time::Instant;
+
+const ITERS_LEN8: u64 = 200000;
+const ITERS_BUILD: u64 = 50000;
+const ITERS_BITS: u64 = 200000;
+const ITERS_ENCODE: u64 = 20000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_kraft_valid() {
+    // RFC 1951 code lengths; rotate lengths across 256 symbols each iteration.
+    let base16: [u8; 16] = [3, 3, 3, 3, 3, 2, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8];
+    let mut base = [0u8; 256];
+    for j in 0..256usize {
+        base[j] = base16[j % 16];
+    }
+    let mut lens = [0u8; 256];
+    for j in 0..256usize {
+        lens[j] = base[j % 16];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LEN8 {
+        let shift = (i % 16) as usize;
+        // Rotate which symbol is under-subscribed (length 1) to vary input.
+        lens[shift] = 1;
+        acc = acc.wrapping_add(if kraft_valid(lens.as_slice()) { 1 } else { 2 });
+        lens[shift] = base[shift % 16];
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("kraft_valid", ns, ITERS_LEN8);
+}
+
+#[unconfined]
+fn bench_build_canonical_codes() {
+    let lens16: [u8; 16] = [3, 3, 3, 3, 3, 2, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8];
+    let mut lens_base = [0u8; 256];
+    for j in 0..256usize {
+        lens_base[j] = lens16[j % 16];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BUILD {
+        let mut code_lens = [0u8; 256];
+        for j in 0..256usize {
+            code_lens[j] = lens_base[j % 16];
+        }
+        // Vary the first symbol's length with the loop counter.
+        code_lens[0] = 1 + ((i % 2) as u8);
+        match build_canonical_codes(code_lens.as_slice()) {
+            Some(codes) => acc = acc.wrapping_add(codes[0] as u64).wrapping_add(codes[255] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("build_canonical_codes", ns, ITERS_BUILD);
+}
+
+#[unconfined]
+fn bench_emit_code_bits() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BITS {
+        let code = ((i as u32) ^ (acc as u32)) % 32768;
+        let bl = 1 + ((i % 15) as u8);
+        let bits = emit_code_bits(code, bl);
+        acc = acc.wrapping_add(bits[0] as u64).wrapping_add(bits[bits.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("emit_code_bits", ns, ITERS_BITS);
+}
+
+#[unconfined]
+fn bench_encode_symbols() {
+    let lens: [u8; 8] = [3, 3, 3, 3, 3, 2, 4, 4];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE {
+        let msg: [usize; 8] = [
+            (i % 8) as usize,
+            ((i / 8) % 8) as usize,
+            ((i / 64) % 8) as usize,
+            ((i / 512) % 8) as usize,
+            ((i / 4096) % 8) as usize,
+            (i % 6) as usize,
+            ((i / 3) % 8) as usize,
+            ((i / 17) % 8) as usize,
+        ];
+        match encode_symbols(lens.as_slice(), msg.as_slice()) {
+            Some(bits) => acc = acc.wrapping_add(bits.len() as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_symbols", ns, ITERS_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode_symbols() {
+    // Encode a fixed message once; decode it each iteration with a varying first symbol.
+    let lens: [u8; 8] = [3, 3, 3, 3, 3, 2, 4, 4];
+    let msg: [usize; 64] = [5, 0, 6, 7, 1, 2, 3, 4, 5, 0, 6, 7, 1, 2, 3, 4,
+                            5, 0, 6, 7, 1, 2, 3, 4, 5, 0, 6, 7, 1, 2, 3, 4,
+                            5, 0, 6, 7, 1, 2, 3, 4, 5, 0, 6, 7, 1, 2, 3, 4,
+                            5, 0, 6, 7, 1, 2, 3, 4, 5, 0, 6, 7, 1, 2, 3, 4];
+    let bits = encode_symbols(lens.as_slice(), msg.as_slice()).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE {
+        let mut buf = [0u8; 256];
+        for k in 0..bits.len() {
+            buf[k] = bits[k];
+        }
+        // Vary the leading bits to force different decodes.
+        if (i & 1) == 0 {
+            buf[0] = 0;
+        } else {
+            buf[0] = 1;
+        }
+        match decode_symbols(lens.as_slice(), buf.as_slice()) {
+            Some(syms) => acc = acc.wrapping_add(syms[syms.len() - 1] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_symbols", ns, ITERS_ENCODE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_kraft_valid();
+    bench_build_canonical_codes();
+    bench_emit_code_bits();
+    bench_encode_symbols();
+    bench_decode_symbols();
+}

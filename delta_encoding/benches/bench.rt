@@ -1,0 +1,251 @@
+#![targets("x86_64-linux")]
+
+use delta_encoding::{
+    zigzag_encode, zigzag_decode,
+    delta_encode, delta_decode,
+    dod_encode, dod_decode,
+    for_encode, for_decode,
+    rle_encode, rle_decode,
+};
+use std::time::Instant;
+
+const ITERS_SCALAR: u64 = 500000;
+const ITERS_SLICE: u64 = 20000;
+const ITERS_RLE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_zigzag_encode() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SCALAR {
+        let x = ((i as i64) ^ (acc as i64)).wrapping_mul(31);
+        acc = acc.wrapping_add(zigzag_encode(x));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("zigzag_encode", ns, ITERS_SCALAR);
+}
+
+#[unconfined]
+fn bench_zigzag_decode() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SCALAR {
+        let u = ((i as u64) ^ acc).wrapping_mul(2654435761);
+        acc = acc.wrapping_add(zigzag_decode(u) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("zigzag_decode", ns, ITERS_SCALAR);
+}
+
+#[unconfined]
+fn bench_delta_encode() {
+    let mut xs = [0u64; 1024];
+    for j in 0..1024usize {
+        xs[j] = (j as u64).wrapping_mul(60);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        xs[0] = 1_700_000_000 + (i as u64);
+        xs[1] = xs[0] + 60;
+        xs[2] = xs[1] + 60;
+        let enc = delta_encode(xs.as_slice());
+        acc = acc.wrapping_add(enc[1]).wrapping_add(enc[enc.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("delta_encode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_delta_decode() {
+    let mut deltas = [0u64; 1024];
+    deltas[0] = 1_700_000_000;
+    for j in 1..1024usize {
+        deltas[j] = 60 + (j as u64 % 7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        deltas[1] = deltas[1] ^ ((i as u64) & 0xff);
+        let dec = delta_decode(deltas.as_slice());
+        acc = acc.wrapping_add(dec[dec.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("delta_decode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_dod_encode() {
+    let mut xs = [0u64; 1024];
+    let mut t: u64 = 1_700_000_000;
+    for j in 0..1024usize {
+        t = t + 60 + (j as u64 % 5);
+        xs[j] = t;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        xs[0] = 1_700_000_000 + (i as u64);
+        xs[1] = xs[0] + 60;
+        xs[2] = xs[1] + 60;
+        let enc = dod_encode(xs.as_slice());
+        acc = acc.wrapping_add(enc[1]).wrapping_add(enc[enc.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("dod_encode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_dod_decode() {
+    // Valid DoD series: constant 60s deltas encode as [t0, 60, 0, 0, ...]; vary first entries.
+    let mut dod = [0u64; 1024];
+    dod[0] = 1_700_000_000;
+    dod[1] = 60;
+    for j in 2..1024usize {
+        dod[j] = (j as u64) % 3;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        dod[0] = dod[0] ^ ((i as u64) & 0xff);
+        dod[2] = dod[2] ^ ((i as u64) & 0x3);
+        let dec = dod_decode(dod.as_slice());
+        acc = acc.wrapping_add(dec[dec.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("dod_decode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_for_encode() {
+    let mut xs = [0u64; 1024];
+    for j in 0..1024usize {
+        xs[j] = 1000 + (j as u64 % 64);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        xs[0] = 1000 + ((i as u64) & 0x3f);
+        xs[1] = 999;
+        let (base, offs) = for_encode(xs.as_slice());
+        acc = acc.wrapping_add(base).wrapping_add(offs[offs.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("for_encode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_for_decode() {
+    let mut offs = [0u64; 1024];
+    for j in 0..1024usize {
+        offs[j] = (j as u64) % 64;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SLICE {
+        let base = 1000 + ((i as u64) & 0x3f);
+        let dec = for_decode(base, offs.as_slice());
+        acc = acc.wrapping_add(dec[dec.len() - 1]);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("for_decode", ns, ITERS_SLICE);
+}
+
+#[unconfined]
+fn bench_rle_encode() {
+    // 512 bytes as runs of 4 distinct bytes.
+    let mut data = [0u8; 512];
+    for j in 0..512usize {
+        data[j] = 65 + ((j / 4) % 4) as u8;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_RLE {
+        data[0] = 65 + (i & 0x3) as u8;
+        let enc = rle_encode(data.as_slice());
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[enc.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("rle_encode", ns, ITERS_RLE);
+}
+
+#[unconfined]
+fn bench_rle_decode() {
+    // Encode once to get a valid pair stream, then decode with a varying count.
+    let mut data = [0u8; 512];
+    for j in 0..512usize {
+        data[j] = 65 + ((j / 4) % 4) as u8;
+    }
+    let encoded = rle_encode(data.as_slice());
+    let mut buf = [0u8; 512];
+    for k in 0..encoded.len() {
+        buf[k] = encoded[k];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_RLE {
+        buf[0] = 1 + ((i as u8) % 255);
+        match rle_decode(buf.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v[v.len() - 1] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("rle_decode", ns, ITERS_RLE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_zigzag_encode();
+    bench_zigzag_decode();
+    bench_delta_encode();
+    bench_delta_decode();
+    bench_dod_encode();
+    bench_dod_decode();
+    bench_for_encode();
+    bench_for_decode();
+    bench_rle_encode();
+    bench_rle_decode();
+}
