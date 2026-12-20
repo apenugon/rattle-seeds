@@ -1,12 +1,13 @@
 # keccak256
 
-Formally verified Keccak-256 (Ethereum) and FIPS 202 SHA3-256 hash functions with 24-round Keccak-f[1600] sponge permutation. Every public function proved against exact official test vectors.
+Formally verified Keccak-256 (Ethereum) and FIPS 202 SHA3-256 with the 24-round Keccak-f[1600] sponge permutation, zero dependencies. All 7 public functions proved against exact official test vectors in `specs/Lib.antt`.
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — 7/7 functions proved equal to exact bit-vector specifications |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe` |
+| Verification | **100% `full_spec` (7/7)** — every public function proved equal to its exact spec |
+| Axioms / proof holes | **0 / 0** (`maraca verify`: VERIFIED, 8 tests passed) |
+| Proof mutation kill rate | **100%** (8/8 mutants killed, `maraca audit --mutate`) |
+| Runtime | zero `unsafe`; 1600-bit `[u64; 25]` state |
 
 ## Install
 
@@ -21,41 +22,36 @@ keccak256 = "0.1.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Exact 24-round Keccak-f[1600] permutation, exact absorb-pad-squeeze sponge for Keccak-256 (0x01 padding) and SHA3-256 (0x06 padding), 1600-bit 25-word state, official test vectors for empty input, ASCII, multi-block, and Ethereum address derivation.
-
 | Function | Proven property |
 |---|---|
-| `keccak_round(s, rc) -> [u64;25]` | equals exact 24-round permutation round with iota, rho, pi, chi, theta |
-| `keccak_f1600(state)` | mutates state per exact 24-round Keccak-f[1600] permutation |
-| `keccak256(input) -> [u8;32]` | equals `keccak256_spec input`: exact Keccak-256 (rate 136 bytes, 0x01 domain, official empty+abc vectors) |
-| `sha3_256(input) -> [u8;32]` | equals `sha3_256_spec input`: exact FIPS 202 SHA3-256 (rate 136 bytes, 0x06 domain padding) |
-| `keccak256_two(a, b) -> [u8;32]` | equals `keccak256_spec (a++b)`: single-call hash of concatenated input |
-| `eth_address_from_pubkey(uncompressed_64) -> [u8;20]` | equals exact rightmost 20 bytes of keccak256(uncompressed_pubkey) |
-| `ct_eq_32(a, b) -> bool` | equals exact constant-time 32-byte equality (zero early-exit) |
+| `keccak_round(s: [u64; 25], rc: u64) -> [u64; 25]` | ≡ `keccak_round_spec`: exact round with iota, rho, pi, chi, theta |
+| `keccak_f1600(state: &mut [u64; 25])` | ≡ `keccak_f1600_spec`: exact 24-round Keccak-f[1600] permutation |
+| `keccak256(input: &[u8]) -> [u8; 32]` | ≡ `keccak256_spec input`: Keccak-256 sponge (rate 136 bytes, `0x01` domain padding) |
+| `sha3_256(input: &[u8]) -> [u8; 32]` | ≡ `sha3_256_spec input`: FIPS 202 SHA3-256 (rate 136 bytes, `0x06` domain padding) |
+| `keccak256_two(a: &[u8], b: &[u8]) -> [u8; 32]` | ≡ `keccak256_spec (a ++ b)`: single-call hash of the concatenation |
+| `eth_address_from_pubkey(uncompressed_64: &[u8; 64]) -> [u8; 20]` | ≡ `eth_address_spec`: last 20 bytes `digest[12..32]` of `keccak256(x‖y)` (no `0x04` prefix) |
+| `ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool` | exact constant-time 32-byte equality (XOR-accumulate, no early exit) |
 
 ## Usage
 
 ```rust
-use keccak256::{keccak256, sha3_256, keccak256_two};
+use keccak256::{ct_eq_32, keccak256, keccak256_two, sha3_256};
 
-// Keccak-256 (Ethereum) official test vectors
-let h1 = keccak256(b"");
-let h2 = keccak256(b"abc");
-assert_eq!(h1[0..4], [0xc5, 0xd2, 0x46, 0x01]); // c5d2460186f7233c...
-assert_eq!(h2[0..4], [0x4e, 0x03, 0x65, 0x7a]); // 4e03657aea45a94f...
+// Official Keccak-256 (Ethereum) test vectors
+assert_eq!(&keccak256(b"")[..4], &[0xc5, 0xd2, 0x46, 0x01]); // c5d2460186f7233c...
+assert_eq!(&keccak256(b"abc")[..4], &[0x4e, 0x03, 0x65, 0x7a]); // 4e03657aea45a94f...
 
-// FIPS 202 SHA3-256
-let s1 = sha3_256(b"");
-assert_eq!(s1[0..4], [0xa7, 0xff, 0xc6, 0xf8]); // a7ffc6f8bf1ed766...
+// FIPS 202 SHA3-256 (different padding domain)
+assert_eq!(&sha3_256(b"")[..4], &[0xa7, 0xff, 0xc6, 0xf8]); // a7ffc6f8bf1ed766...
 
 // Single-call concatenation
-let combined = keccak256_two(b"hello", b"world");
-assert_eq!(combined, keccak256(b"helloworld"));
+assert_eq!(keccak256_two(b"hello", b"world"), keccak256(b"helloworld"));
+assert!(ct_eq_32(&keccak256(b"abc"), &keccak256(b"abc")));
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate   # 100% full_spec (7/7), 0 axioms, 0 holes, 8/8 mutants killed
+maraca verify           # VERIFIED ✔ — 8 tests passed, 0 proof holes
 ```

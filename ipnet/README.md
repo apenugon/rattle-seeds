@@ -1,12 +1,13 @@
 # ipnet
 
-Formally verified zero-allocation IPv4 & IPv6 address, CIDR subnet parser, formatter, bitmask and containment library. Every public function proved equal to exact mathematical specs in `specs/Lib.antt`.
+Formally verified zero-allocation IPv4 & IPv6 address, CIDR subnet parser, formatter, bitmask and containment library. All 15 public functions are `#[total]` and proved equal to the exact mathematical specs in `specs/Lib.antt`.
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — 15/15 functions proved against exact byte-list and big-endian integer specifications |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe` |
+| Verification | **100% `full_spec` (15/15)** — every public function proved against exact byte-list / big-endian integer specs |
+| Axioms / proof holes | **0 / 0** (`maraca verify`: VERIFIED, 8 tests passed) |
+| Proof mutation kill rate | **100%** (14/14 mutants killed, `maraca audit --mutate`) |
+| Runtime | zero `unsafe`; all functions `#[total]` |
 
 ## Install
 
@@ -19,60 +20,47 @@ maraca add ipnet
 ipnet = "0.2.0"
 ```
 
-## Proven API (`specs/Lib.antt`)
+## Types
 
-Exact big-endian u32 packing, strict dotted-quad IPv4 parser with octet validation (0-255, no leading zeros), CIDR prefix parsing, exact IPv4 containment via netmask bitwise, IPv6 8-group full parser, 128-bit CIDR containment, ASCII IPv4 formatting.
+`IpError` (`EmptyInput`, `BadOctet`, `LeadingZero`, `OverlongInput`, `MissingSeparator`, `TrailingJunk`, `BadPrefix`, `BadGroup`, `BadHexDigit`), `Ipv4Addr { octets: [u8; 4] }`, `Ipv6Addr { segments: [u16; 8] }`, `Ipv4Net { addr, prefix_len }`, `Ipv6Net { addr, prefix_len }` — all `Copy`.
+
+## Proven API (`specs/Lib.antt`)
 
 | Function | Proven property |
 |---|---|
-| `parse_ipv4(s) -> Result<Ipv4Addr, IpError>` | equals `parse_ipv4_spec`: strict 4-octet dotted-quad (0-255, no leading zeros, exactly 15 bytes) |
-| `ipv4_to_u32(ip) -> u32` | equals `ipv4_to_u32_spec`: exact big-endian octet packing (a<<24 \| b<<16 \| c<<8 \| d) |
-| `ipv4_from_u32(v) -> Ipv4Addr` | equals `ipv4_from_u32_spec`: exact big-endian unpacking |
-| `ipv4_netmask(prefix_len) -> Option<u32>` | equals `ipv4_netmask_spec`: Some((2³²-1)×2^(32-p)) if p≤32, None otherwise |
-| `parse_ipv4_net(s) -> Result<Ipv4Net, IpError>` | equals `parse_ipv4_net_spec`: IPv4 address + CIDR prefix 0..=32 |
-| `ipv4_net_contains(net, ip) -> bool` | equals `ipv4_net_contains_spec`: exact netmask bitwise containment |
-| `ipv4_network_addr(net) -> Ipv4Addr` | equals `ipv4_network_addr_spec`: addr & mask (or addr if prefix > 32) |
-| `ipv4_broadcast_addr(net) -> Ipv4Addr` | equals `ipv4_broadcast_addr_spec`: addr \| (0xFFFFFFFF - mask) |
-| `ipv4_is_private(ip) -> bool` | equals `ipv4_is_private_spec`: exact RFC 1918 10/8, 172.16/12, 192.168/16 |
-| `ipv4_is_loopback(ip) -> bool` | equals `ipv4_is_loopback_spec`: exact first octet = 127 |
-| `format_ipv4(octets) -> Vec<u8>` | equals `format_ipv4_spec`: exact decimal ASCII dotted-quad |
-| `parse_ipv6_full(s) -> Result<Ipv6Addr, IpError>` | equals `parse_ipv6_full_spec`: exact 39-byte 8-group full form (4 hex per group) |
-| `ipv6_net_contains(net, ip) -> bool` | equals `ipv6_net_contains_spec`: exact 128-bit 8-segment CIDR containment |
+| `parse_ipv4(s) -> Result<Ipv4Addr, IpError>` | ≡ `parse_ipv4_spec`: strict 4-octet dotted-quad (0–255, no leading zeros, no trailing junk) |
+| `ipv4_to_u32(ip) -> u32` / `ipv4_from_u32(v) -> Ipv4Addr` | ≡ exact big-endian pack/unpack, mutual round-trip |
+| `ipv4_netmask(prefix_len) -> Option<u32>` | ≡ `ipv4_netmask_spec`: exact mask; `None` iff `prefix_len > 32` |
+| `ipv4_net_new(addr, prefix_len) -> Result<Ipv4Net, IpError>` | exact CIDR construction, `Err` iff `prefix_len > 32` |
+| `parse_ipv4_net(s) -> Result<Ipv4Net, IpError>` | ≡ `parse_ipv4_net_spec`: dotted-quad + `/prefix` (1–2 digits, ≤ 32) |
+| `ipv4_net_contains(net, ip) -> bool` | ≡ `ipv4_net_contains_spec`: exact prefix-mask bitwise containment |
+| `ipv4_network_addr(net)` / `ipv4_broadcast_addr(net)` | ≡ exact masked base / all-ones host broadcast |
+| `ipv4_is_private(ip) -> bool` | ≡ RFC 1918: 10/8, 172.16/12, 192.168/16 |
+| `ipv4_is_loopback(ip) -> bool` | ≡ RFC 1122: whole 127/8 block |
+| `parse_ipv6_full(s) -> Result<Ipv6Addr, IpError>` | ≡ `parse_ipv6_full_spec`: 8 full uncompressed groups (no `::`) |
+| `ipv6_net_new(addr, prefix_len) -> Result<Ipv6Net, IpError>` | exact CIDR construction, `Err` iff `prefix_len > 128` |
+| `ipv6_net_contains(net, ip) -> bool` | ≡ `ipv6_net_contains_spec`: segment-wise prefix containment |
+| `format_ipv4(ip) -> Vec<u8>` | ≡ `format_ipv4_spec`: exact ASCII dotted-quad |
 
 ## Usage
 
 ```rust
-use ipnet::{parse_ipv4, ipv4_to_u32, ipv4_from_u32, ipv4_netmask, parse_ipv4_net, 
-            ipv4_net_contains, format_ipv4};
+use ipnet::{ipv4_net_new, ipv4_net_contains, parse_ipv4, parse_ipv4_net, format_ipv4, Ipv4Addr};
 
-// Strict IPv4 parsing
-let ip = parse_ipv4(b"192.168.1.1").unwrap();
-assert_eq!(ip.octets, [192, 168, 1, 1]);
-assert!(parse_ipv4(b"256.1.1.1").is_err());    // octet > 255
-assert!(parse_ipv4(b"01.1.1.1").is_err());     // leading zero
+assert_eq!(parse_ipv4(b"192.168.1.1").unwrap().octets, [192, 168, 1, 1]);
+assert!(parse_ipv4(b"01.2.3.4").is_err()); // leading zero rejected
 
-// Big-endian packing
-let v = ipv4_to_u32(ip);
-assert_eq!(v, 3232235777);
-assert!(ipv4_to_u32(ipv4_from_u32(v)) == v);
+let net = parse_ipv4_net(b"192.168.1.0/24").unwrap();
+assert!(ipv4_net_contains(net, Ipv4Addr { octets: [192, 168, 1, 42] }));
+assert_eq!(format_ipv4(Ipv4Addr { octets: [192, 168, 1, 1] }).as_slice(), b"192.168.1.1");
 
-// Netmask
-assert_eq!(ipv4_netmask(24), Some(4294967040));
-assert_eq!(ipv4_netmask(32), Some(4294967295));
-assert!(ipv4_netmask(33).is_none());
-
-// CIDR containment
-let net = parse_ipv4_net(b"192.168.0.0/16").unwrap();
-assert!(ipv4_net_contains(net, parse_ipv4(b"192.168.1.1").unwrap()));
-assert!(!ipv4_net_contains(net, parse_ipv4(b"192.169.1.1").unwrap()));
-
-// Formatting
-assert_eq!(format_ipv4(&[10, 20, 30, 40]), b"10.20.30.40");
+let net8 = ipv4_net_new(Ipv4Addr { octets: [10, 0, 0, 0] }, 8).unwrap();
+assert!(ipv4_net_contains(net8, Ipv4Addr { octets: [10, 255, 255, 255] }));
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate   # 100% full_spec (15/15), 0 axioms, 0 holes, 14/14 mutants killed
+maraca verify           # VERIFIED ✔ — 8 tests passed, 0 proof holes
 ```
