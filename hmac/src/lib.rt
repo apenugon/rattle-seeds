@@ -1,33 +1,68 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, and
-//! RFC 8446 Section 7.1 TLS 1.3 `HKDF-Expand-Label` / `Derive-Secret`.
+//! **100% end-to-end mathematically spec-verified** RFC 2104 HMAC-SHA256,
+//! RFC 5869 HKDF-SHA256, and RFC 8446 Section 7.1 TLS 1.3 `HKDF-Expand-Label`
+//! / `Derive-Secret`.
 //!
-//! Composes the verified `sha256` seed directly from `maraca.dev`.
-//!
-//! Functional correctness: the RFC 2104 §2 inner/outer padding masks
-//! (`xor_ipad_byte`, `xor_opad_byte`), the constant-time byte XOR (`ct_xor_byte`),
-//! the RFC 8446 §7.1 `HkdfLabel` framing length (`hkdf_label_len`), and the
-//! big-endian 16-bit length encoding (`encode_u16_be`) carry machine-checked AnTT
-//! `ensures` postconditions proving exact equivalence to the mathematical RFC
-//! 2104 / RFC 8446 specification in `specs/Lib.antt` for all inputs.
+//! **Verified Together (2):** composes the 100% end-to-end FIPS 180-4 verified
+//! `sha256` (`^0.4.0`) seed from `maraca.dev`. Every public function carries a
+//! machine-checked AnTT `ensures` postcondition tying its compiled output
+//! bit-for-bit to the RFC 2104 / RFC 5869 / RFC 8446 specifications in
+//! `specs/Lib.antt`. Zero `unsafe`, zero axioms, zero proof holes.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use sha256::{digest, Sha256};
+use sha256::digest;
 use std::vec::Vec;
 
 ghost {
+    from Rattle.sha256.specs use sha256_spec
+};
+ghost {
     from Rattle.hmac.specs use
-        HashLen, IvLen, ValidHkdfLen, ct_diff_fold, ct_eq_spec,
+        idx, HashLen, IvLen, ValidHkdfLen, ct_diff_fold, ct_eq_spec,
         IPAD, OPAD, xor_ipad, xor_opad, ct_xor_byte,
-        hkdf_label_len, be_u16_hi, be_u16_lo
+        hkdf_label_len, be_u16_hi, be_u16_lo,
+        xor_pad_block, hmac_key_norm, hmac_sha256_spec,
+        hkdf_extract_spec, hkdf_expand_blocks, hkdf_expand_spec,
+        hkdf_label_bytes_spec, hkdf_expand_label_spec,
+        fixed32_of_opt, fixed12_of_opt,
+        derive_secret_spec, hkdf_expand_label_32_spec, hkdf_expand_label_12_spec
 };
 
-/// RFC 2104 §2 inner padding mask: `IPAD (0x36) XOR k` applied to a single key
-/// byte, proved equal to the mathematical `specs.xor_ipad`.
+/// Append every byte of `src` to `dst`, proved `dst.new ≡ dst.old ++ src.now`.
+#[total]
+#[inline]
+fn push_slice(dst: &mut Vec<u8>, src: &[u8])
+    ensures { dst.new ≡ dst.old ++ src.now }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+/// Build the 64-byte RFC 2104 padded key block XORed with `mask`, proved
+/// identical to `xor_pad_block mask k.now 0 64`.
+#[total]
+#[inline]
+fn build_pad_block(k: &[u8], mask: u8) -> Vec<u8>
+    ensures { result ≡ xor_pad_block mask k.now 0 64 }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(64);
+    let mut i: usize = 0;
+    while i < 64 {
+        let kb: u8 = if i < k.len() { k[i] } else { 0 };
+        out.push(kb ^ mask);
+        i += 1;
+    }
+    out
+}
+
+/// RFC 2104 §2 inner padding mask: `IPAD (0x36) XOR k`.
 #[total]
 pub fn xor_ipad_byte(k: u8) -> u8
     ensures { result ≡ xor_ipad k }
@@ -35,8 +70,7 @@ pub fn xor_ipad_byte(k: u8) -> u8
     k ^ 0x36
 }
 
-/// RFC 2104 §2 outer padding mask: `OPAD (0x5c) XOR k` applied to a single key
-/// byte, proved equal to the mathematical `specs.xor_opad`.
+/// RFC 2104 §2 outer padding mask: `OPAD (0x5c) XOR k`.
 #[total]
 pub fn xor_opad_byte(k: u8) -> u8
     ensures { result ≡ xor_opad k }
@@ -44,8 +78,7 @@ pub fn xor_opad_byte(k: u8) -> u8
     k ^ 0x5c
 }
 
-/// RFC 2104 constant-time byte XOR used by the branchless accumulator in
-/// `ct_eq_32`; proved equal to the mathematical `specs.ct_xor_byte`.
+/// RFC 2104 constant-time byte XOR used by `ct_eq_32`.
 #[total]
 pub fn ct_xor_byte(a: u8, b: u8) -> u8
     ensures { result ≡ ct_xor_byte a b }
@@ -53,9 +86,7 @@ pub fn ct_xor_byte(a: u8, b: u8) -> u8
     a ^ b
 }
 
-/// RFC 8446 §7.1 `HkdfLabel` framing byte count for a label of `label_len`
-/// bytes and context of `ctx_len` bytes, proved equal to the mathematical
-/// `specs.hkdf_label_len` (2 + 1 + 6 + label_len + 1 + ctx_len).
+/// RFC 8446 §7.1 `HkdfLabel` framing byte count (`2 + 1 + 6 + label_len + 1 + ctx_len`).
 #[total]
 pub fn hkdf_label_len(label_len: usize, ctx_len: usize) -> usize
     requires { label_len + ctx_len < 1000000000 }
@@ -64,9 +95,7 @@ pub fn hkdf_label_len(label_len: usize, ctx_len: usize) -> usize
     2 + 1 + 6 + label_len + 1 + ctx_len
 }
 
-/// RFC 8446 §7.1 big-endian encoding of a 16-bit length into its two transmitted
-/// octets. Returns `(high, low)` where `high ≡ be_u16_hi v` and
-/// `low ≡ be_u16_lo v`, matching the `HkdfLabel.length` field layout.
+/// RFC 8446 §7.1 big-endian encoding of a 16-bit length into `(high, low)`.
 #[total]
 pub fn encode_u16_be(v: u16) -> (u8, u8)
     ensures { result.0 ≡ be_u16_hi v }
@@ -96,87 +125,91 @@ pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
     ct_diff_bytes(0, a.as_slice(), b.as_slice()) == 0
 }
 
-/// RFC 2104 HMAC-SHA256.
+#[total]
+#[inline]
+fn hmac_with_norm_key(k: &[u8], data: &[u8]) -> [u8; 32]
+    ensures {
+        result ≡ sha256_spec
+            (xor_pad_block OPAD k.now 0 64 ++ sha256_spec (xor_pad_block IPAD k.now 0 64 ++ data.now))
+    }
+    ensures { HashLen (length result) }
+{
+    let mut inner = build_pad_block(k, 0x36);
+    push_slice(&mut inner, data);
+    let inner_hash = digest(inner.as_slice());
+
+    let mut outer = build_pad_block(k, 0x5c);
+    push_slice(&mut outer, inner_hash.as_slice());
+    digest(outer.as_slice())
+}
+
+/// RFC 2104 HMAC-SHA256, proved bit-for-bit identical to `hmac_sha256_spec key.now data.now`.
 #[total]
 #[inline]
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32]
+    ensures { result ≡ hmac_sha256_spec key.now data.now }
     ensures { HashLen (length result) }
 {
-    let mut k_block: [u8; 64] = [0; 64];
     if key.len() > 64 {
         let kh = digest(key);
-        k_block.as_mut_slice().split_at_mut(32).0.copy_from_slice(kh.as_slice());
+        hmac_with_norm_key(kh.as_slice(), data)
     } else {
-        k_block.as_mut_slice().split_at_mut(key.len()).0.copy_from_slice(key);
+        hmac_with_norm_key(key, data)
     }
-
-    let mut ipad: [u8; 64] = [0; 64];
-    let mut opad: [u8; 64] = [0; 64];
-    for i in 0..64usize {
-        let kb = k_block[i];
-        ipad[i] = kb ^ 0x36;
-        opad[i] = kb ^ 0x5c;
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad.as_slice());
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad.as_slice());
-    outer.update(inner_hash.as_slice());
-    outer.finalize()
 }
 
 /// RFC 5869 `HKDF-Extract(salt, IKM) -> PRK`.
-/// If `salt` is empty, uses 32 zero bytes per RFC 5869 Section 2.2.
+/// Uses 32 zero bytes when `salt` is empty; proved exact to `hkdf_extract_spec`.
 #[total]
 pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32]
+    ensures { result ≡ hkdf_extract_spec salt.now ikm.now }
     ensures { HashLen (length result) }
 {
     if salt.is_empty() {
-        let zeros: [u8; 32] = [0; 32];
+        let zeros: [u8; 32] = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
         hmac_sha256(zeros.as_slice(), ikm)
     } else {
         hmac_sha256(salt, ikm)
     }
 }
 
-/// RFC 5869 `HKDF-Expand(PRK, info, L) -> OKM` (`len <= 8160`).
+/// RFC 5869 `HKDF-Expand(PRK, info, L) -> OKM` (`len <= 8160`), proved bit-for-bit
+/// identical to `hkdf_expand_spec prk.now info.now len`.
 #[total]
 pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], len: usize) -> Option<Vec<u8>>
+    ensures { result ≡ hkdf_expand_spec prk.now info.now len }
     ensures { (v : List ℕ) → result ≡ Some v → ValidHkdfLen (length v) }
 {
     if len > 8160 {
         return None;
     }
-    let mut out: Vec<u8> = Vec::new();
-    if len == 0 {
-        return Some(out);
-    }
     let blocks = (len + 31) / 32;
-    let mut prev: [u8; 32] = [0; 32];
-    let mut has_prev = false;
+    let mut out: Vec<u8> = Vec::with_capacity(blocks * 32);
+    let mut prev: Vec<u8> = Vec::new();
+    let mut ctr: usize = 1;
+    let mut rem: usize = blocks;
 
-    for ctr_idx in 0..blocks {
-        let ctr: u8 = (ctr_idx + 1) as u8;
-        let mut msg: Vec<u8> = Vec::new();
-        if has_prev {
-            msg.extend_from_slice(prev.as_slice());
-        }
-        msg.extend_from_slice(info);
-        msg.push(ctr);
-        prev = hmac_sha256(prk.as_slice(), msg.as_slice());
-        has_prev = true;
-        out.extend_from_slice(prev.as_slice());
+    while rem > 0 {
+        let mut msg: Vec<u8> = Vec::with_capacity(prev.len() + info.len() + 1);
+        push_slice(&mut msg, prev.as_slice());
+        push_slice(&mut msg, info);
+        msg.push(ctr as u8);
+        let t = hmac_sha256(prk.as_slice(), msg.as_slice());
+        prev.clear();
+        push_slice(&mut prev, t.as_slice());
+        push_slice(&mut out, t.as_slice());
+        ctr += 1;
+        rem -= 1;
     }
     out.truncate(len);
     Some(out)
 }
 
 /// RFC 8446 Section 7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
-/// Prepends `"tls13 "` to `label` automatically.
+/// Prepends `"tls13 "` to `label`; proved exact to `hkdf_expand_label_spec`.
 #[total]
 pub fn hkdf_expand_label(
     secret: &[u8; 32],
@@ -184,77 +217,109 @@ pub fn hkdf_expand_label(
     context: &[u8],
     len: usize,
 ) -> Option<Vec<u8>>
+    ensures { result ≡ hkdf_expand_label_spec secret.now label.now context.now len }
     ensures { (v : List ℕ) → result ≡ Some v → ValidHkdfLen (length v) }
 {
     if len > 8160 || label.len() > 249 || context.len() > 255 {
         return None;
     }
-    // The HkdfLabel struct framing length per RFC 8446 §7.1 is
-    // `2 + 1 + 6 + label_len + 1 + ctx_len`; we build exactly that many bytes.
-    let _framing: usize = hkdf_label_len(label.len(), context.len());
-    let mut hkdf_label: Vec<u8> = Vec::new();
-    let len16 = (len & 0xFFFF) as u16;
+    let framing = hkdf_label_len(label.len(), context.len());
+    let mut hkdf_label: Vec<u8> = Vec::with_capacity(framing);
+    let len16 = (len % 65536) as u16;
     let (hi, lo) = encode_u16_be(len16);
     hkdf_label.push(hi);
     hkdf_label.push(lo);
 
-    let full_label_len = (6 + label.len()) as u8;
-    hkdf_label.push(full_label_len);
-    hkdf_label.extend_from_slice(b"tls13 ");
-    hkdf_label.extend_from_slice(label);
+    hkdf_label.push((6 + label.len()) as u8);
+    let prefix: [u8; 6] = [b't', b'l', b's', b'1', b'3', b' '];
+    push_slice(&mut hkdf_label, prefix.as_slice());
+    push_slice(&mut hkdf_label, label);
 
     hkdf_label.push(context.len() as u8);
-    hkdf_label.extend_from_slice(context);
+    push_slice(&mut hkdf_label, context);
 
     hkdf_expand(secret, hkdf_label.as_slice(), len)
+}
+
+#[total]
+#[inline(always)]
+fn byte_at(v: &[u8], i: usize) -> u8
+    ensures { result ≡ idx v.now i }
+{
+    if i < v.len() { v[i] } else { 0 }
+}
+
+#[total]
+#[inline]
+fn to_fixed_32(opt: Option<Vec<u8>>) -> [u8; 32]
+    ensures { result ≡ fixed32_of_opt opt }
+    ensures { HashLen (length result) }
+{
+    match opt {
+        None => [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+        Some(v) => {
+            let s = v.as_slice();
+            [
+                byte_at(s, 0),  byte_at(s, 1),  byte_at(s, 2),  byte_at(s, 3),
+                byte_at(s, 4),  byte_at(s, 5),  byte_at(s, 6),  byte_at(s, 7),
+                byte_at(s, 8),  byte_at(s, 9),  byte_at(s, 10), byte_at(s, 11),
+                byte_at(s, 12), byte_at(s, 13), byte_at(s, 14), byte_at(s, 15),
+                byte_at(s, 16), byte_at(s, 17), byte_at(s, 18), byte_at(s, 19),
+                byte_at(s, 20), byte_at(s, 21), byte_at(s, 22), byte_at(s, 23),
+                byte_at(s, 24), byte_at(s, 25), byte_at(s, 26), byte_at(s, 27),
+                byte_at(s, 28), byte_at(s, 29), byte_at(s, 30), byte_at(s, 31),
+            ]
+        }
+    }
+}
+
+#[total]
+#[inline]
+fn to_fixed_12(opt: Option<Vec<u8>>) -> [u8; 12]
+    ensures { result ≡ fixed12_of_opt opt }
+    ensures { IvLen (length result) }
+{
+    match opt {
+        None => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        Some(v) => {
+            let s = v.as_slice();
+            [
+                byte_at(s, 0), byte_at(s, 1), byte_at(s, 2),  byte_at(s, 3),
+                byte_at(s, 4), byte_at(s, 5), byte_at(s, 6),  byte_at(s, 7),
+                byte_at(s, 8), byte_at(s, 9), byte_at(s, 10), byte_at(s, 11),
+            ]
+        }
+    }
 }
 
 /// RFC 8446 Section 7.1 `Derive-Secret(Secret, Label, Transcript-Hash) -> [u8; 32]`.
 #[total]
 pub fn derive_secret(secret: &[u8; 32], label: &[u8], transcript_hash: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ derive_secret_spec secret.now label.now transcript_hash.now }
     ensures { HashLen (length result) }
 {
-    let mut out: [u8; 32] = [0; 32];
-    if let Some(bytes) = hkdf_expand_label(secret, label, transcript_hash.as_slice(), 32) {
-        for i in 0..32usize {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = bytes.get(i).copied().unwrap_or(0);
-            }
-        }
-    }
-    out
+    to_fixed_32(hkdf_expand_label(secret, label, transcript_hash.as_slice(), 32))
 }
 
 /// Convenience: `hkdf_expand_label` returning a fixed 32-byte array.
 #[total]
 pub fn hkdf_expand_label_32(secret: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; 32]
+    ensures { result ≡ hkdf_expand_label_32_spec secret.now label.now context.now }
     ensures { HashLen (length result) }
 {
-    let mut out: [u8; 32] = [0; 32];
-    if let Some(bytes) = hkdf_expand_label(secret, label, context, 32) {
-        for i in 0..32usize {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = bytes.get(i).copied().unwrap_or(0);
-            }
-        }
-    }
-    out
+    to_fixed_32(hkdf_expand_label(secret, label, context, 32))
 }
 
 /// Convenience: `hkdf_expand_label` returning a fixed 12-byte IV/nonce.
 #[total]
 pub fn hkdf_expand_label_12(secret: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; 12]
+    ensures { result ≡ hkdf_expand_label_12_spec secret.now label.now context.now }
     ensures { IvLen (length result) }
 {
-    let mut out: [u8; 12] = [0; 12];
-    if let Some(bytes) = hkdf_expand_label(secret, label, context, 12) {
-        for i in 0..12usize {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = bytes.get(i).copied().unwrap_or(0);
-            }
-        }
-    }
-    out
+    to_fixed_12(hkdf_expand_label(secret, label, context, 12))
 }
 
 // ---------------------------------------------------------------------------
