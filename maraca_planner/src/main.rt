@@ -25,16 +25,41 @@ use maraca_core::{
     subcommand_enforces_policy, subcommand_needs_toolchain, topo_order_dag,
 };
 
-ghost { from Rattle.maraca_planner.specs use is_ascii_digit_byte, valid_dag_nodes };
+ghost { from Rattle.maraca_core.specs use list_eqb };
+ghost {
+    from Rattle.maraca_planner.specs use
+        parse_bool_flag_spec, parse_dec_go, parse_usize_bounded_spec,
+        parse_trust_level_code_spec, find_colon_spec, parse_edge_pair_spec,
+        subcommand_label_by_code, build_step_label_by_code
+};
 ghost { from Rattle.maraca_core.types use Subcommand, BuildStep, TrustLevel };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+#[total]
+#[inline]
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eqb a.now b.now }
+{
+    let mut ra = a;
+    let mut rb = b;
+    while let (&[x, ref xs @ ..], &[y, ref ys @ ..]) = (ra, rb) {
+        if x != y {
+            return false;
+        }
+        ra = xs;
+        rb = ys;
+    }
+    ra.is_empty() && rb.is_empty()
+}
 
 #[total]
 pub fn parse_bool_flag(b: &[u8]) -> Option<bool>
-    ensures { length b.now ≡ 0 → result ≡ None }
+    ensures { result ≡ parse_bool_flag_spec b.now }
 {
-    if b == b"1" || b == b"true" {
+    if eq_bytes(b, b"1") || eq_bytes(b, b"true") {
         Some(true)
-    } else if b == b"0" || b == b"false" {
+    } else if eq_bytes(b, b"0") || eq_bytes(b, b"false") {
         Some(false)
     } else {
         None
@@ -43,79 +68,109 @@ pub fn parse_bool_flag(b: &[u8]) -> Option<bool>
 
 #[total]
 pub fn parse_usize_bounded(b: &[u8], max_val: usize) -> Option<usize>
-    ensures { length b.now ≡ 0 → result ≡ None }
-    ensures { elim result [ | Some v ↦ v ≤ max_val | None ↦ ⊤ ] }
+    requires { max_val ≤ 1000000000 }
+    ensures { result ≡ parse_usize_bounded_spec b.now max_val }
+    ensures { (v : ℕ) → result ≡ Some v → v ≤ max_val }
 {
     let n = b.len();
     if n == 0 || n > 18 {
         return None;
     }
     let mut acc: usize = 0;
-    for i in 0..n {
-        let c = b[i];
+    let mut off: usize = 0;
+    let mut rem: usize = n;
+    while rem > 0 {
+        let c = b[off];
         if c < b'0' || c > b'9' {
             return None;
         }
         let d = (c - b'0') as usize;
-        let next = acc.saturating_mul(10).saturating_add(d);
+        let next = acc * 10 + d;
         if next > max_val {
             return None;
         }
         acc = next;
+        off += 1;
+        rem -= 1;
     }
-    if acc <= max_val {
-        Some(acc)
-    } else {
-        None
-    }
+    Some(acc)
 }
 
 #[total]
 pub fn parse_trust_level(b: &[u8]) -> Option<TrustLevel>
-    ensures { length b.now ≡ 0 → result ≡ None }
+    ensures {
+        result ≡ elim (parse_trust_level_code_spec b.now) [
+            | None ↦ None
+            | Some t ↦
+                cond (eqb t 0) (Some TrustLevel.Strict)
+                (cond (eqb t 1) (Some TrustLevel.FullSpec)
+                (cond (eqb t 2) (Some TrustLevel.FullFunctional)
+                (cond (eqb t 3) (Some TrustLevel.UsedFunctional)
+                (cond (eqb t 4) (Some TrustLevel.Proved)
+                (Some TrustLevel.Permissive)))))
+        ]
+    }
 {
-    if b == b"strict" { Some(TrustLevel::Strict) }
-    else if b == b"full_spec" || b == b"full-spec" { Some(TrustLevel::FullSpec) }
-    else if b == b"full_functional" || b == b"full-functional" { Some(TrustLevel::FullFunctional) }
-    else if b == b"used_functional" || b == b"used-functional" { Some(TrustLevel::UsedFunctional) }
-    else if b == b"proved" { Some(TrustLevel::Proved) }
-    else if b == b"permissive" { Some(TrustLevel::Permissive) }
+    if eq_bytes(b, b"strict") { Some(TrustLevel::Strict) }
+    else if eq_bytes(b, b"full_spec") || eq_bytes(b, b"full-spec") { Some(TrustLevel::FullSpec) }
+    else if eq_bytes(b, b"full_functional") || eq_bytes(b, b"full-functional") { Some(TrustLevel::FullFunctional) }
+    else if eq_bytes(b, b"used_functional") || eq_bytes(b, b"used-functional") { Some(TrustLevel::UsedFunctional) }
+    else if eq_bytes(b, b"proved") { Some(TrustLevel::Proved) }
+    else if eq_bytes(b, b"permissive") { Some(TrustLevel::Permissive) }
     else { None }
 }
 
 #[total]
+fn find_colon(b: &[u8]) -> usize
+    ensures { result ≡ find_colon_spec b.now 0 (length b.now) }
+    ensures { result ≤ length b.now }
+{
+    let n = b.len();
+    let mut off: usize = 0;
+    let mut rem: usize = n;
+    while rem > 0 {
+        if b[off] == b':' {
+            return off;
+        }
+        off += 1;
+        rem -= 1;
+    }
+    n
+}
+
+#[total]
 pub fn parse_edge_pair(b: &[u8], limit: usize) -> Option<(usize, usize)>
-    requires { valid_dag_nodes limit }
-    ensures { length b.now ≡ 0 → result ≡ None }
+    requires { limit ≤ 4096 }
+    ensures { result ≡ parse_edge_pair_spec b.now limit }
 {
     let n = b.len();
     if n < 3 {
         return None;
     }
-    let mut sep: usize = n;
-    for i in 0..n {
-        if b[i] == b':' {
-            sep = i;
-            break;
-        }
-    }
+    let sep = find_colon(b);
     if sep == 0 || sep + 1 >= n {
         return None;
     }
-    let u = match parse_usize_bounded(&b[..sep], limit) {
-        Some(v) => v,
-        None => return None,
-    };
-    let v = match parse_usize_bounded(&b[sep + 1..], limit) {
-        Some(v) => v,
-        None => return None,
-    };
+    let u = parse_usize_bounded(b.split_at(sep).0, limit)?;
+    let v = parse_usize_bounded(b.split_at(sep + 1).1, limit)?;
     Some((u, v))
 }
 
 #[total]
 pub fn subcommand_label(cmd: Subcommand) -> &'static [u8]
-    ensures { 1 ≤ length result.now }
+    ensures {
+        result.now ≡ subcommand_label_by_code (elim cmd [
+            | Subcommand.New ↦ 0 | Subcommand.Init ↦ 1 | Subcommand.Add ↦ 2
+            | Subcommand.Remove ↦ 3 | Subcommand.Install ↦ 4 | Subcommand.Bench ↦ 5
+            | Subcommand.Build ↦ 6 | Subcommand.Test ↦ 7 | Subcommand.Run ↦ 8
+            | Subcommand.Verify ↦ 9 | Subcommand.Audit ↦ 10 | Subcommand.Diff ↦ 11
+            | Subcommand.Update ↦ 12 | Subcommand.Plan ↦ 13 | Subcommand.Fmt ↦ 14
+            | Subcommand.Doc ↦ 15 | Subcommand.Search ↦ 16 | Subcommand.Info ↦ 17
+            | Subcommand.Inspect ↦ 18 | Subcommand.Publish ↦ 19 | Subcommand.Yank ↦ 20
+            | Subcommand.Toolchain ↦ 21 | Subcommand.Login ↦ 22 | Subcommand.Whoami ↦ 23
+            | Subcommand.Mcp ↦ 24 | Subcommand.Lock ↦ 25 | Subcommand.Doctor ↦ 26
+        ])
+    }
 {
     match cmd {
         Subcommand::New => b"new",
@@ -150,7 +205,15 @@ pub fn subcommand_label(cmd: Subcommand) -> &'static [u8]
 
 #[total]
 pub fn build_step_label(step: BuildStep) -> &'static [u8]
-    ensures { 1 ≤ length result.now }
+    ensures {
+        result.now ≡ build_step_label_by_code (elim step [
+            | BuildStep.PurgeStaleCache ↦ 0 | BuildStep.Interface ↦ 1
+            | BuildStep.Contracts ↦ 2 | BuildStep.Bodies ↦ 3
+            | BuildStep.Theorem ↦ 4 | BuildStep.Object ↦ 5
+            | BuildStep.Link ↦ 6 | BuildStep.Verdict ↦ 7
+            | BuildStep.Test ↦ 8 | BuildStep.CoreRecheck ↦ 9
+        ])
+    }
 {
     match step {
         BuildStep::PurgeStaleCache => b"purge_stale_cache",
@@ -218,7 +281,7 @@ fn push_usize(buf: &mut Vec<u8>, mut v: usize) {
 }
 
 #[total]
-pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
+fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
     ensures { 1 ≤ length result.1 }
 {
     let mut out: Vec<u8> = Vec::with_capacity(256);
@@ -229,7 +292,7 @@ pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
     let op = args[1].as_slice();
 
     if op == b"--version" || op == b"version" {
-        push_bytes(&mut out, b"{\"ok\":true,\"name\":\"maraca_planner\",\"version\":\"0.1.1\",\"verified\":true}\n");
+        push_bytes(&mut out, b"{\"ok\":true,\"name\":\"maraca_planner\",\"version\":\"0.3.0\",\"verified\":true}\n");
         return (true, out);
     }
 

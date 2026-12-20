@@ -1,7 +1,78 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.maraca_planner.crate.needs {𝓁} use
+    parse_usize_bounded-loop-rem-preserved-goal,
+    parse_usize_bounded-returns-then-c-gt57-goal,
+    parse_usize_bounded-returns-then-next-max_val-goal,
+    parse_usize_bounded-returns-goal,
+    find_colon-loop-rem-preserved-goal,
+    find_colon-returns-then-b-eq58-goal,
+    find_colon-returns-goal
+from Rattle.maraca_planner.specs use parse_dec_go, find_colon_spec, idx
+from native.Bool use eqb, leb
+from std.Bool use cond, ◌&&◌
+from std.List use List
+from std.Option use none
+from std.Path use ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+dec_step : (xs : List ℕ) → (off rem acc max_val : ℕ) → 0 < rem
+  → parse_dec_go xs off rem acc max_val
+    ≡ (let c = idx xs off in
+       cond (leb 48 c && leb c 57)
+         (let next = acc * 10 + (c - 48) in
+          cond (leb next max_val) (parse_dec_go xs (off + 1) (rem - 1) next max_val) none)
+         none)
+unfolding parse_dec_go
+dec_step _ _ zero _ _ h = absurd (omega h)
+dec_step _ _ (suc _) _ _ _ = grind default_tactic
+
+colon_step : (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → find_colon_spec xs off rem
+    ≡ cond (eqb (idx xs off) 58) off (find_colon_spec xs (off + 1) (rem - 1))
+unfolding find_colon_spec
+colon_step _ _ zero h = absurd (omega h)
+colon_step _ _ (suc _) _ = grind default_tactic
+
+pub parse_usize_bounded-loop-rem-preserved : parse_usize_bounded-loop-rem-preserved-goal
+unfolding parse_dec_go
+parse_usize_bounded-loop-rem-preserved known =
+  let hs = dec_step known.args.b.now known.loop-rem.off known.loop-rem.rem known.loop-rem.acc known.args.max_val (omega) in
+  grind (default_tactic, hs)
+
+pub parse_usize_bounded-returns-then-c-gt57 : parse_usize_bounded-returns-then-c-gt57-goal
+unfolding parse_dec_go
+parse_usize_bounded-returns-then-c-gt57 known =
+  let hs = dec_step known.args.b.now known.loop-rem.off known.loop-rem.rem known.loop-rem.acc known.args.max_val (omega) in
+  grind (default_tactic, hs)
+
+pub parse_usize_bounded-returns-then-next-max_val : parse_usize_bounded-returns-then-next-max_val-goal
+unfolding parse_dec_go
+parse_usize_bounded-returns-then-next-max_val known =
+  let hs = dec_step known.args.b.now known.loop-rem.off known.loop-rem.rem known.loop-rem.acc known.args.max_val (omega) in
+  grind (default_tactic, hs)
+
+pub parse_usize_bounded-returns : parse_usize_bounded-returns-goal
+unfolding parse_dec_go
+parse_usize_bounded-returns known = grind default_tactic
+
+pub find_colon-loop-rem-preserved : find_colon-loop-rem-preserved-goal
+unfolding find_colon_spec
+find_colon-loop-rem-preserved known =
+  let hs = colon_step known.args.b.now known.loop-rem.off known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub find_colon-returns-then-b-eq58 : find_colon-returns-then-b-eq58-goal
+unfolding find_colon_spec
+find_colon-returns-then-b-eq58 known =
+  let hs = colon_step known.args.b.now known.loop-rem.off known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub find_colon-returns : find_colon-returns-goal
+unfolding find_colon_spec
+find_colon-returns known = grind default_tactic

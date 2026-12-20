@@ -1,15 +1,46 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Rattle.maraca_planner.crate.given use dispatch_command-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.maraca_core.specs use list_eqb
+from Rattle.maraca_planner.crate.given {𝓁} use
+    eq_bytes-given, parse_usize_bounded-given, find_colon-given, dispatch_command-given
+from Rattle.maraca_planner.specs use parse_dec_go, find_colon_spec
 from native.List use length
+from std.Path use ◌≡◌
 
-abbrev pub dispatch_command : dispatch_command-given {𝓁, _}
+abbrev pub eq_bytes : eq_bytes-given
+eq_bytes = record {
+  loop-x = λ now.
+      list_eqb now.ra.now now.rb.now ≡ list_eqb now.args.a.now now.args.b.now;
+  loop-x-measure = λ now. length now.ra;
+}
+
+abbrev pub parse_usize_bounded : parse_usize_bounded-given
+parse_usize_bounded = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.b.now)
+      × (now.acc ≤ now.args.max_val)
+      × (parse_dec_go now.args.b.now now.off now.rem now.acc now.args.max_val
+         ≡ parse_dec_go now.args.b.now 0 (length now.args.b.now) 0 now.args.max_val);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub find_colon : find_colon-given
+find_colon = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.b.now)
+      × (find_colon_spec now.args.b.now now.off now.rem
+         ≡ find_colon_spec now.args.b.now 0 (length now.args.b.now));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub dispatch_command : dispatch_command-given
 dispatch_command = record {
-  loop-i = λ now. ⊤;
+  loop-i = λ _. ⊤;
   loop-i-then-len-ge3 = λ now. length now.deps ≡ length now.dependents;
-  loop-i-then-len-ge3-2 = λ now. ⊤;
-  loop-i-then-len-ge3-3 = λ now. ⊤;
+  loop-i-then-len-ge3-2 = λ _. ⊤;
+  loop-i-then-len-ge3-3 = λ _. ⊤;
 }

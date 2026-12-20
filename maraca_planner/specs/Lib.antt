@@ -1,17 +1,122 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for maraca_planner: whole-program verified CLI wrapper
--- around maraca_core's zero-Bazel build planner and zero-trust policy engine.
+-- Complete mathematical specifications for maraca_planner: whole-program verified
+-- CLI wrapper around maraca_core's zero-Bazel build planner and zero-trust policy engine.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.maraca_core.specs use list_eqb
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
-mod specs where
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
--- Valid ASCII decimal digit byte ('0'..'9').
-abbrev pub is_ascii_digit_byte : ℕ → Type 0
-is_ascii_digit_byte b = (48 ≤ b) × (b ≤ 57)
+-- Exact boolean CLI flag parser ("1"|"true" -> Some true, "0"|"false" -> Some false, else None)
+abbrev pub parse_bool_flag_spec : List ℕ → Option Bool
+parse_bool_flag_spec b =
+  cond (list_eqb b (49 ∷ []) || list_eqb b (116 ∷ 114 ∷ 117 ∷ 101 ∷ []))
+    (some true)
+    (cond (list_eqb b (48 ∷ []) || list_eqb b (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []))
+      (some false)
+      none)
 
--- Bounded planner DAG node count (matches maraca_core::topo_order_dag precondition).
-abbrev pub valid_dag_nodes : ℕ → Type 0
-valid_dag_nodes n = n ≤ 4096
+-- Exact bounded ASCII decimal parser (1..=18 digits, value <= max_val)
+unfoldable pub parse_dec_go : List ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+parse_dec_go _ _ zero acc _ = some acc
+parse_dec_go xs off (suc rem) acc max_val =
+  let c = idx xs off in
+  cond (leb 48 c && leb c 57)
+    (let next = acc * 10 + (c - 48) in
+     cond (leb next max_val) (parse_dec_go xs (off + 1) rem next max_val) none)
+    none
+
+abbrev pub parse_usize_bounded_spec : List ℕ → ℕ → Option ℕ
+parse_usize_bounded_spec xs max_val =
+  let n = length xs in
+  cond (eqb n 0 || ltb 18 n) none (parse_dec_go xs 0 n 0 max_val)
+
+-- Exact trust-level CLI string -> code (0=Strict, 1=FullSpec, 2=FullFunctional,
+-- 3=UsedFunctional, 4=Proved, 5=Permissive)
+abbrev pub parse_trust_level_code_spec : List ℕ → Option ℕ
+parse_trust_level_code_spec b =
+  cond (list_eqb b (115 ∷ 116 ∷ 114 ∷ 105 ∷ 99 ∷ 116 ∷ [])) (some 0)
+  (cond (list_eqb b (102 ∷ 117 ∷ 108 ∷ 108 ∷ 95 ∷ 115 ∷ 112 ∷ 101 ∷ 99 ∷ [])
+      || list_eqb b (102 ∷ 117 ∷ 108 ∷ 108 ∷ 45 ∷ 115 ∷ 112 ∷ 101 ∷ 99 ∷ [])) (some 1)
+  (cond (list_eqb b (102 ∷ 117 ∷ 108 ∷ 108 ∷ 95 ∷ 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 97 ∷ 108 ∷ [])
+      || list_eqb b (102 ∷ 117 ∷ 108 ∷ 108 ∷ 45 ∷ 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 97 ∷ 108 ∷ [])) (some 2)
+  (cond (list_eqb b (117 ∷ 115 ∷ 101 ∷ 100 ∷ 95 ∷ 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 97 ∷ 108 ∷ [])
+      || list_eqb b (117 ∷ 115 ∷ 101 ∷ 100 ∷ 45 ∷ 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 97 ∷ 108 ∷ [])) (some 3)
+  (cond (list_eqb b (112 ∷ 114 ∷ 111 ∷ 118 ∷ 101 ∷ 100 ∷ [])) (some 4)
+  (cond (list_eqb b (112 ∷ 101 ∷ 114 ∷ 109 ∷ 105 ∷ 115 ∷ 115 ∷ 105 ∷ 118 ∷ 101 ∷ [])) (some 5)
+  none)))))
+
+-- First ':' (ASCII 58) position in xs[off .. off + rem], or `length xs` if absent
+unfoldable pub find_colon_spec : List ℕ → ℕ → ℕ → ℕ
+find_colon_spec xs _ zero = length xs
+find_colon_spec xs off (suc rem) =
+  cond (eqb (idx xs off) 58) off (find_colon_spec xs (off + 1) rem)
+
+-- Exact "u:v" DAG edge pair parser spec
+abbrev pub parse_edge_pair_spec : List ℕ → ℕ → Option (ℕ × ℕ)
+parse_edge_pair_spec xs limit =
+  let n = length xs in
+  cond (ltb n 3) none
+    (let sep = find_colon_spec xs 0 n in
+     cond (eqb sep 0 || leb n (sep + 1)) none
+       (elim (parse_usize_bounded_spec (take sep xs) limit) [
+         | none ↦ none
+         | some u ↦ elim (parse_usize_bounded_spec (drop (sep + 1) xs) limit) [
+           | none ↦ none
+           | some v ↦ some (u, v)
+         ]
+       ]))
+
+-- Exact Subcommand -> canonical CLI label bytes (by discriminant 0..26)
+abbrev pub subcommand_label_by_code : ℕ → List ℕ
+subcommand_label_by_code c =
+  cond (eqb c 0) (110 ∷ 101 ∷ 119 ∷ [])
+  (cond (eqb c 1) (105 ∷ 110 ∷ 105 ∷ 116 ∷ [])
+  (cond (eqb c 2) (97 ∷ 100 ∷ 100 ∷ [])
+  (cond (eqb c 3) (114 ∷ 101 ∷ 109 ∷ 111 ∷ 118 ∷ 101 ∷ [])
+  (cond (eqb c 4) (105 ∷ 110 ∷ 115 ∷ 116 ∷ 97 ∷ 108 ∷ 108 ∷ [])
+  (cond (eqb c 5) (98 ∷ 101 ∷ 110 ∷ 99 ∷ 104 ∷ [])
+  (cond (eqb c 6) (98 ∷ 117 ∷ 105 ∷ 108 ∷ 100 ∷ [])
+  (cond (eqb c 7) (116 ∷ 101 ∷ 115 ∷ 116 ∷ [])
+  (cond (eqb c 8) (114 ∷ 117 ∷ 110 ∷ [])
+  (cond (eqb c 9) (118 ∷ 101 ∷ 114 ∷ 105 ∷ 102 ∷ 121 ∷ [])
+  (cond (eqb c 10) (97 ∷ 117 ∷ 100 ∷ 105 ∷ 116 ∷ [])
+  (cond (eqb c 11) (100 ∷ 105 ∷ 102 ∷ 102 ∷ [])
+  (cond (eqb c 12) (117 ∷ 112 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ [])
+  (cond (eqb c 13) (112 ∷ 108 ∷ 97 ∷ 110 ∷ [])
+  (cond (eqb c 14) (102 ∷ 109 ∷ 116 ∷ [])
+  (cond (eqb c 15) (100 ∷ 111 ∷ 99 ∷ [])
+  (cond (eqb c 16) (115 ∷ 101 ∷ 97 ∷ 114 ∷ 99 ∷ 104 ∷ [])
+  (cond (eqb c 17) (105 ∷ 110 ∷ 102 ∷ 111 ∷ [])
+  (cond (eqb c 18) (105 ∷ 110 ∷ 115 ∷ 112 ∷ 101 ∷ 99 ∷ 116 ∷ [])
+  (cond (eqb c 19) (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ [])
+  (cond (eqb c 20) (121 ∷ 97 ∷ 110 ∷ 107 ∷ [])
+  (cond (eqb c 21) (116 ∷ 111 ∷ 111 ∷ 108 ∷ 99 ∷ 104 ∷ 97 ∷ 105 ∷ 110 ∷ [])
+  (cond (eqb c 22) (108 ∷ 111 ∷ 103 ∷ 105 ∷ 110 ∷ [])
+  (cond (eqb c 23) (119 ∷ 104 ∷ 111 ∷ 97 ∷ 109 ∷ 105 ∷ [])
+  (cond (eqb c 24) (109 ∷ 99 ∷ 112 ∷ [])
+  (cond (eqb c 25) (108 ∷ 111 ∷ 99 ∷ 107 ∷ [])
+  (100 ∷ 111 ∷ 99 ∷ 116 ∷ 111 ∷ 114 ∷ []))))))))))))))))))))))))))
+
+-- Exact BuildStep -> canonical step label bytes (by discriminant 0..9)
+abbrev pub build_step_label_by_code : ℕ → List ℕ
+build_step_label_by_code c =
+  cond (eqb c 0) (112 ∷ 117 ∷ 114 ∷ 103 ∷ 101 ∷ 95 ∷ 115 ∷ 116 ∷ 97 ∷ 108 ∷ 101 ∷ 95 ∷ 99 ∷ 97 ∷ 99 ∷ 104 ∷ 101 ∷ [])
+  (cond (eqb c 1) (105 ∷ 110 ∷ 116 ∷ 101 ∷ 114 ∷ 102 ∷ 97 ∷ 99 ∷ 101 ∷ [])
+  (cond (eqb c 2) (99 ∷ 111 ∷ 110 ∷ 116 ∷ 114 ∷ 97 ∷ 99 ∷ 116 ∷ 115 ∷ [])
+  (cond (eqb c 3) (98 ∷ 111 ∷ 100 ∷ 105 ∷ 101 ∷ 115 ∷ [])
+  (cond (eqb c 4) (116 ∷ 104 ∷ 101 ∷ 111 ∷ 114 ∷ 101 ∷ 109 ∷ [])
+  (cond (eqb c 5) (111 ∷ 98 ∷ 106 ∷ 101 ∷ 99 ∷ 116 ∷ [])
+  (cond (eqb c 6) (108 ∷ 105 ∷ 110 ∷ 107 ∷ [])
+  (cond (eqb c 7) (118 ∷ 101 ∷ 114 ∷ 100 ∷ 105 ∷ 99 ∷ 116 ∷ [])
+  (cond (eqb c 8) (116 ∷ 101 ∷ 115 ∷ 116 ∷ [])
+  (99 ∷ 111 ∷ 114 ∷ 101 ∷ 95 ∷ 114 ∷ 101 ∷ 99 ∷ 104 ∷ 101 ∷ 99 ∷ 107 ∷ [])))))))))
