@@ -1,0 +1,141 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical SemVer 2.0.0 specification for `semver_rt`:
+--   1. Exact lexicographic comparison (`cmp_semver_spec`)
+--   2. Exact boolean predicates (`is_lt_spec`, `is_ge_spec`)
+--   3. Exact Cargo caret `^req` & tilde `~req` compatibility rules
+--   4. Exact checked `u64::MAX`-aware increments (`next_major/minor/patch`)
+--   5. Exact strict SemVer 2.0.0 `MAJOR.MINOR.PATCH` parser (`parse_semver_spec`)
+--   6. Exact minimal decimal ASCII serialization (`format_semver_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub U64_MAX : ℕ
+U64_MAX = 18446744073709551615
+
+-- Lexicographic ordering code: 0 = Less, 1 = Equal, 2 = Greater.
+abbrev pub cmp_semver_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+cmp_semver_spec aM am ap bM bm bp =
+  cond (ltb aM bM) 0
+    (cond (ltb bM aM) 2
+      (cond (ltb am bm) 0
+        (cond (ltb bm am) 2
+          (cond (ltb ap bp) 0
+            (cond (ltb bp ap) 2 1)))))
+
+abbrev pub is_lt_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+is_lt_spec aM am ap bM bm bp = eqb (cmp_semver_spec aM am ap bM bm bp) 0
+
+abbrev pub is_ge_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+is_ge_spec aM am ap bM bm bp =
+  cond (eqb (cmp_semver_spec aM am ap bM bm bp) 0) false true
+
+-- Exact Cargo caret `^req` compatibility rule:
+--   * `rM > 0`: `cM == rM && (cm > rm || (cm == rm && cp >= rp))`
+--   * `rM == 0 && rm > 0`: `cM == 0 && cm == rm && cp >= rp`
+--   * `rM == 0 && rm == 0`: `cM == 0 && cm == 0 && cp == rp`
+abbrev pub matches_caret_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+matches_caret_spec rM rm rp cM cm cp =
+  cond (ltb 0 rM)
+    (eqb cM rM && (ltb rm cm || (eqb cm rm && leb rp cp)))
+    (cond (ltb 0 rm)
+      (eqb cM 0 && eqb cm rm && leb rp cp)
+      (eqb cM 0 && eqb cm 0 && eqb cp rp))
+
+-- Exact Cargo tilde `~req` compatibility rule:
+--   `cM == rM && cm == rm && cp >= rp`.
+abbrev pub matches_tilde_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+matches_tilde_spec rM rm rp cM cm cp =
+  eqb cM rM && eqb cm rm && leb rp cp
+
+abbrev pub next_major_spec : ℕ → ℕ → ℕ → Option (ℕ × ℕ × ℕ)
+next_major_spec M _ _ =
+  cond (ltb M U64_MAX) (some (M + 1, 0, 0)) none
+
+abbrev pub next_minor_spec : ℕ → ℕ → ℕ → Option (ℕ × ℕ × ℕ)
+next_minor_spec M m _ =
+  cond (ltb m U64_MAX) (some (M, m + 1, 0)) none
+
+abbrev pub next_patch_spec : ℕ → ℕ → ℕ → Option (ℕ × ℕ × ℕ)
+next_patch_spec M m p =
+  cond (ltb p U64_MAX) (some (M, m, p + 1)) none
+
+-- First index of ASCII '.' (46), or `none`.
+unfoldable pub find_dot_spec : List ℕ → Option ℕ
+find_dot_spec [] = none
+find_dot_spec (b ∷ rest) =
+  cond (eqb b 46)
+    (some 0)
+    (elim (find_dot_spec rest) [
+      | none ↦ none
+      | some k ↦ some (k + 1)
+    ])
+
+-- Exact checked decimal fold over ASCII digits, rejecting non-digits and `u64` overflow.
+unfoldable pub parse_u64_loop : ℕ → List ℕ → Option ℕ
+parse_u64_loop acc [] = some acc
+parse_u64_loop acc (b ∷ rest) =
+  cond (leb 48 b && leb b 57)
+    (let d = b - 48 in
+     let next = acc * 10 + d in
+     cond (leb next U64_MAX) (parse_u64_loop next rest) none)
+    none
+
+-- Strict SemVer 2.0.0 numeric identifier: non-empty, no leading zero unless `"0"`, fits in `u64`.
+unfoldable pub parse_u64_spec : List ℕ → Option ℕ
+parse_u64_spec [] = none
+parse_u64_spec (b ∷ rest) =
+  cond (leb 48 b && leb b 57)
+    (cond (eqb b 48)
+      (cond (eqb (length rest) 0) (some 0) none)
+      (parse_u64_loop (b - 48) rest))
+    none
+
+-- Exact SemVer 2.0.0 `MAJOR.MINOR.PATCH` parser specification.
+abbrev pub parse_semver_spec : List ℕ → Option (ℕ × ℕ × ℕ)
+parse_semver_spec input =
+  elim (find_dot_spec input) [
+    | none ↦ none
+    | some i ↦
+      let rest1 = drop (i + 1) input in
+      elim (find_dot_spec rest1) [
+        | none ↦ none
+        | some j ↦
+          elim (parse_u64_spec (take i input)) [
+            | none ↦ none
+            | some M ↦
+              elim (parse_u64_spec (take j rest1)) [
+                | none ↦ none
+                | some m ↦
+                  elim (parse_u64_spec (drop (j + 1) rest1)) [
+                    | none ↦ none
+                    | some p ↦ some (M, m, p)
+                  ]
+              ]
+          ]
+      ]
+  ]
+
+-- Exact minimal decimal ASCII digit serialization (fuel 20 covers every u64).
+unfoldable pub nat_digits_loop : ℕ → ℕ → List ℕ
+nat_digits_loop zero _ = []
+nat_digits_loop (suc fuel) v =
+  cond (ltb v 10)
+    ((v + 48) ∷ [])
+    (nat_digits_loop fuel (v / 10) ++ ((v % 10 + 48) ∷ []))
+
+abbrev pub nat_digits_spec : ℕ → List ℕ
+nat_digits_spec v = nat_digits_loop 20 v
+
+abbrev pub format_semver_spec : ℕ → ℕ → ℕ → List ℕ
+format_semver_spec M m p =
+  nat_digits_spec M ++ (46 ∷ []) ++ nat_digits_spec m ++ (46 ∷ []) ++ nat_digits_spec p

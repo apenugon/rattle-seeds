@@ -1,0 +1,32 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Option use none, some
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.semver_rt.crate.given use
+    find_dot-given,
+    parse_u64_field-given,
+    push_digits_loop-size-type
+from Rattle.semver_rt.specs use find_dot_spec, parse_u64_loop, parse_u64_spec
+from native.List use drop
+
+abbrev pub find_dot : find_dot-given {𝓁, _}
+find_dot = record {
+  loop-i = λ now.
+    find_dot_spec now.args.bs.now
+      ≡ elim (find_dot_spec (drop now.i now.args.bs.now)) [
+          | none ↦ none
+          | some k ↦ some (now.i + k)
+        ];
+}
+
+abbrev pub parse_u64_field : parse_u64_field-given {𝓁, _}
+parse_u64_field = record {
+  loop-i = λ now.
+    parse_u64_loop now.acc (drop now.i now.args.bs.now)
+      ≡ parse_u64_spec now.args.bs.now;
+}
+
+abbrev pub push_digits_loop-size : push_digits_loop-size-type {𝓁}
+push_digits_loop-size fuel _ _ = fuel

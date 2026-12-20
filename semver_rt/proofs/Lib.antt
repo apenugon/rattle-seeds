@@ -1,0 +1,149 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.semver_rt.crate.needs {𝓁} use
+    find_dot-returns-then-bs-eq46-goal,
+    find_dot-loop-i-preserved-goal,
+    find_dot-returns-goal,
+    parse_u64_field-returns-then-n-eq0-goal,
+    parse_u64_field-returns-then-first-gt57-goal,
+    parse_u64_field-returns-then-n-eq1-goal,
+    parse_u64_field-returns-else-n-eq1-goal,
+    parse_u64_field-loop-i-init-goal,
+    parse_u64_field-returns-then-b-gt57-goal,
+    parse_u64_field-returns-then-acc-d-goal,
+    parse_u64_field-loop-i-preserved-goal,
+    parse_u64_field-returns-goal,
+    push_digits_loop-returns-then-fuel-eq0-goal,
+    push_digits_loop-returns-goal
+from Rattle.semver_rt.specs use find_dot_spec, parse_u64_loop, parse_u64_spec, nat_digits_loop
+from native.Bool use ltb
+from native.List use drop, get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+nat_digits_step : (fuel : ℕ) (v : ℕ)
+  → 0 < fuel
+  → nat_digits_loop fuel v ≡
+      cond (ltb v 10)
+        ((v + 48) ∷ [])
+        (nat_digits_loop (fuel - 1) (v / 10) ++ ((v % 10 + 48) ∷ []))
+unfolding nat_digits_loop
+nat_digits_step zero _ h = absurd (omega only h)
+nat_digits_step (suc k) v _ = grind
+
+pub find_dot-returns-then-bs-eq46 : find_dot-returns-then-bs-eq46-goal
+unfolding find_dot_spec
+find_dot-returns-then-bs-eq46 known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub find_dot-loop-i-preserved : find_dot-loop-i-preserved-goal
+unfolding find_dot_spec
+find_dot-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub find_dot-returns : find_dot-returns-goal
+unfolding find_dot_spec
+find_dot-returns known =
+  let hd = drop_all_nil known.args.bs.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns-then-n-eq0 : parse_u64_field-returns-then-n-eq0-goal
+unfolding parse_u64_spec
+parse_u64_field-returns-then-n-eq0 known = grind default_tactic
+
+pub parse_u64_field-returns-then-first-gt57 : parse_u64_field-returns-then-first-gt57-goal
+unfolding parse_u64_spec
+parse_u64_field-returns-then-first-gt57 known =
+  let hd = drop_cons known.args.bs.now 0 known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns-then-n-eq1 : parse_u64_field-returns-then-n-eq1-goal
+unfolding parse_u64_spec
+parse_u64_field-returns-then-n-eq1 known =
+  let hd = drop_cons known.args.bs.now 0 known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns-else-n-eq1 : parse_u64_field-returns-else-n-eq1-goal
+unfolding parse_u64_spec
+parse_u64_field-returns-else-n-eq1 known =
+  let hd = drop_cons known.args.bs.now 0 known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-loop-i-init : parse_u64_field-loop-i-init-goal
+unfolding parse_u64_spec
+parse_u64_field-loop-i-init known =
+  let hd = drop_cons known.args.bs.now 0 known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns-then-b-gt57 : parse_u64_field-returns-then-b-gt57-goal
+unfolding parse_u64_loop
+parse_u64_field-returns-then-b-gt57 known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs-2.value known.element-bs-2.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns-then-acc-d : parse_u64_field-returns-then-acc-d-goal
+unfolding parse_u64_loop
+parse_u64_field-returns-then-acc-d known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs-2.value known.element-bs-2.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-loop-i-preserved : parse_u64_field-loop-i-preserved-goal
+unfolding parse_u64_loop
+parse_u64_field-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs-2.value known.element-bs-2.is in
+  grind (default_tactic, hd)
+
+pub parse_u64_field-returns : parse_u64_field-returns-goal
+unfolding parse_u64_loop
+parse_u64_field-returns known =
+  let hd = drop_all_nil known.args.bs.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub push_digits_loop-returns-then-fuel-eq0 : push_digits_loop-returns-then-fuel-eq0-goal
+unfolding nat_digits_loop
+push_digits_loop-returns-then-fuel-eq0 known =
+  let hn = list_append_nil known.args.out.old in
+  grind (default_tactic, hn)
+
+pub push_digits_loop-returns : push_digits_loop-returns-goal
+push_digits_loop-returns known =
+  let hs = nat_digits_step known.args.fuel known.args.v (omega) in
+  let ha = list_append_assoc known.args.out.old (nat_digits_loop (known.args.fuel - 1) (known.args.v / 10)) (((known.args.v % 10) + 48) ∷ []) in
+  grind (default_tactic, hs, ha)
