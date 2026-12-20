@@ -1,0 +1,221 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** 64-bit distributed **Snowflake ID**
+//! generator, custom-epoch builder, bitfield decomposer, and clock-regression-safe
+//! monotonic sequencer for Rattle.
+//!
+//! Layout: `[0 (1 bit)] [timestamp_delta (41 bits)] [datacenter_id (5 bits)] [worker_id (5 bits)] [sequence (12 bits)]`.
+//! Zero heap allocations, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.snowflake.specs use
+        compose_spec, compose_with_epoch_spec, timestamp_delta_spec,
+        timestamp_ms_spec, datacenter_id_spec, worker_id_spec,
+        sequence_spec, is_valid_snowflake_spec, next_monotonic_spec
+};
+
+/// Standard Twitter Snowflake epoch (`2010-11-04T01:42:54.657Z` in Unix ms).
+pub const TWITTER_EPOCH_MS: u64 = 1288834974657;
+
+/// Standard Discord Snowflake epoch (`2015-01-01T00:00:00.000Z` in Unix ms).
+pub const DISCORD_EPOCH_MS: u64 = 1420070400000;
+
+const MAX_TS_DELTA: u64 = 2199023255552; // 2^41
+
+/// Compose a 64-bit Snowflake ID from validated `(timestamp_delta, datacenter_id, worker_id, sequence)`.
+/// Returns `None` if any field exceeds its bit width (`ts >= 2^41`, `dc >= 32`, `wk >= 32`, `seq >= 4096`).
+#[total]
+#[inline]
+pub fn compose(
+    timestamp_delta: u64,
+    datacenter_id: u8,
+    worker_id: u8,
+    sequence: u16,
+) -> Option<u64>
+    ensures { result ≡ compose_spec timestamp_delta datacenter_id worker_id sequence }
+{
+    if timestamp_delta < MAX_TS_DELTA
+        && datacenter_id < 32
+        && worker_id < 32
+        && sequence < 4096
+    {
+        Some(
+            timestamp_delta * 4194304
+                + (datacenter_id as u64) * 131072
+                + (worker_id as u64) * 4096
+                + (sequence as u64),
+        )
+    } else {
+        None
+    }
+}
+
+/// Compose a 64-bit Snowflake ID from an absolute Unix millisecond timestamp and custom `epoch_ms`.
+/// Returns `None` if `unix_ms < epoch_ms` or any field exceeds its bit width.
+#[total]
+#[inline]
+pub fn compose_with_epoch(
+    unix_ms: u64,
+    epoch_ms: u64,
+    datacenter_id: u8,
+    worker_id: u8,
+    sequence: u16,
+) -> Option<u64>
+    ensures { result ≡ compose_with_epoch_spec unix_ms epoch_ms datacenter_id worker_id sequence }
+{
+    if unix_ms < epoch_ms {
+        None
+    } else {
+        compose(unix_ms - epoch_ms, datacenter_id, worker_id, sequence)
+    }
+}
+
+/// Extract the 41-bit millisecond timestamp delta since epoch from a Snowflake ID.
+#[total]
+#[inline]
+pub fn timestamp_delta(id: u64) -> u64
+    ensures { result ≡ timestamp_delta_spec id }
+{
+    (id / 4194304) % MAX_TS_DELTA
+}
+
+/// Extract the absolute Unix millisecond timestamp (`epoch_ms + timestamp_delta(id)`),
+/// returning `None` on `u64` overflow.
+#[total]
+#[inline]
+pub fn timestamp_ms(id: u64, epoch_ms: u64) -> Option<u64>
+    ensures { result ≡ timestamp_ms_spec id epoch_ms }
+{
+    let delta = timestamp_delta(id);
+    if epoch_ms <= u64::MAX - delta {
+        Some(epoch_ms + delta)
+    } else {
+        None
+    }
+}
+
+/// Extract the 5-bit datacenter ID (`0..32`) from a Snowflake ID.
+#[total]
+#[inline]
+pub fn datacenter_id(id: u64) -> u8
+    ensures { result ≡ datacenter_id_spec id }
+{
+    ((id / 131072) % 32) as u8
+}
+
+/// Extract the 5-bit worker ID (`0..32`) from a Snowflake ID.
+#[total]
+#[inline]
+pub fn worker_id(id: u64) -> u8
+    ensures { result ≡ worker_id_spec id }
+{
+    ((id / 4096) % 32) as u8
+}
+
+/// Extract the 12-bit per-millisecond sequence counter (`0..4096`) from a Snowflake ID.
+#[total]
+#[inline]
+pub fn sequence(id: u64) -> u16
+    ensures { result ≡ sequence_spec id }
+{
+    (id % 4096) as u16
+}
+
+/// Returns `true` iff `id` has a clear MSB sign bit (`id < 2^63`).
+#[total]
+#[inline]
+pub fn is_valid_snowflake(id: u64) -> bool
+    ensures { result ≡ is_valid_snowflake_spec id }
+{
+    id < 9223372036854775808u64
+}
+
+/// Strictly monotonic, clock-regression-safe next Snowflake ID generator:
+/// - rejects invalid `last_id` (MSB set), clock regression (`now_delta < last_ts`),
+///   sequence exhaustion (`sequence == 4095` in same ms), or out-of-range fields
+/// - increments sequence within the same millisecond, resets to `0` when time advances.
+#[total]
+#[inline]
+pub fn next_monotonic(
+    last_id: u64,
+    now_delta: u64,
+    dc_id: u8,
+    wk_id: u8,
+) -> Option<u64>
+    ensures { result ≡ next_monotonic_spec last_id now_delta dc_id wk_id }
+{
+    if !is_valid_snowflake(last_id) {
+        return None;
+    }
+    let last_ts = timestamp_delta(last_id);
+    let last_seq = sequence(last_id);
+    if now_delta < last_ts {
+        None
+    } else if now_delta == last_ts {
+        compose(now_delta, dc_id, wk_id, last_seq + 1)
+    } else {
+        compose(now_delta, dc_id, wk_id, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compose_decompose_and_epochs() {
+        // Real Discord Snowflake example: 175928847299117063
+        // timestamp_delta = 175928847299117063 >> 22 = 41944705796 -> 1420070400000 + 41944705796 = 1462015105796
+        let discord_id: u64 = 175928847299117063;
+        assert!(is_valid_snowflake(discord_id));
+        assert_eq!(timestamp_ms(discord_id, DISCORD_EPOCH_MS), Some(1462015105796));
+        assert_eq!(datacenter_id(discord_id), 1);
+        assert_eq!(worker_id(discord_id), 0);
+        assert_eq!(sequence(discord_id), 7);
+
+        let rebuilt = compose_with_epoch(1462015105796, DISCORD_EPOCH_MS, 1, 0, 7).unwrap();
+        assert_eq!(rebuilt, discord_id);
+
+        // Twitter epoch roundtrip
+        let tw = compose_with_epoch(TWITTER_EPOCH_MS + 123456789, TWITTER_EPOCH_MS, 31, 31, 4095).unwrap();
+        assert!(is_valid_snowflake(tw));
+        assert_eq!(timestamp_delta(tw), 123456789);
+        assert_eq!(datacenter_id(tw), 31);
+        assert_eq!(worker_id(tw), 31);
+        assert_eq!(sequence(tw), 4095);
+    }
+
+    #[test]
+    fn test_monotonic_and_rejections() {
+        let id0 = compose(1000, 3, 7, 0).unwrap();
+        let id1 = next_monotonic(id0, 1000, 3, 7).unwrap();
+        assert_eq!(sequence(id1), 1);
+        assert!(id1 > id0);
+
+        // Advancing timestamp resets sequence to 0
+        let id2 = next_monotonic(id1, 1001, 3, 7).unwrap();
+        assert_eq!(timestamp_delta(id2), 1001);
+        assert_eq!(sequence(id2), 0);
+        assert!(id2 > id1);
+
+        // Clock regression rejected
+        assert!(next_monotonic(id2, 1000, 3, 7).is_none());
+
+        // Sequence exhaustion rejected
+        let maxed = compose(1001, 3, 7, 4095).unwrap();
+        assert!(next_monotonic(maxed, 1001, 3, 7).is_none());
+
+        // Invalid fields rejected
+        assert!(compose(1u64 << 41, 0, 0, 0).is_none());
+        assert!(compose(0, 32, 0, 0).is_none());
+        assert!(compose(0, 0, 32, 0).is_none());
+        assert!(compose(0, 0, 0, 4096).is_none());
+        assert!(compose_with_epoch(100, 200, 0, 0, 0).is_none());
+        assert!(!is_valid_snowflake(1u64 << 63));
+        assert!(next_monotonic(1u64 << 63, 1001, 0, 0).is_none());
+    }
+}

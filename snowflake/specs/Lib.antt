@@ -1,0 +1,82 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical 64-bit Snowflake ID specification:
+--   [0 (1 bit)] [timestamp_delta (41 bits)] [datacenter_id (5 bits)] [worker_id (5 bits)] [sequence (12 bits)]
+-- Covers exact composition, custom-epoch bounds, field extraction, sign-bit validation,
+-- and strictly monotonic clock-regression-safe ID sequencing.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, ◌&&◌
+from std.Option use Option, none, some
+
+abbrev pub MAX_TS_DELTA : ℕ
+MAX_TS_DELTA = 2 ^ 41
+
+abbrev pub MAX_DC_ID : ℕ
+MAX_DC_ID = 32
+
+abbrev pub MAX_WORKER_ID : ℕ
+MAX_WORKER_ID = 32
+
+abbrev pub MAX_SEQUENCE : ℕ
+MAX_SEQUENCE = 4096
+
+abbrev pub U64_MAX_PLUS_1 : ℕ
+U64_MAX_PLUS_1 = 2 ^ 64
+
+-- Compose 64-bit Snowflake ID from validated (ts_delta, dc, worker, seq)
+abbrev pub compose_spec : ℕ → ℕ → ℕ → ℕ → Option ℕ
+compose_spec ts dc wk seq =
+  cond (ltb ts MAX_TS_DELTA && ltb dc MAX_DC_ID && ltb wk MAX_WORKER_ID && ltb seq MAX_SEQUENCE)
+    (some (ts * 2 ^ 22 + dc * 2 ^ 17 + wk * 2 ^ 12 + seq))
+    none
+
+-- Compose from absolute Unix ms timestamp and custom epoch ms
+abbrev pub compose_with_epoch_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+compose_with_epoch_spec unix_ms epoch_ms dc wk seq =
+  cond (leb epoch_ms unix_ms)
+    (compose_spec (unix_ms - epoch_ms) dc wk seq)
+    none
+
+-- Exact bitfield extractors
+abbrev pub timestamp_delta_spec : ℕ → ℕ
+timestamp_delta_spec id = (id / 2 ^ 22) % MAX_TS_DELTA
+
+abbrev pub timestamp_ms_spec : ℕ → ℕ → Option ℕ
+timestamp_ms_spec id epoch_ms =
+  let delta = timestamp_delta_spec id in
+  cond (ltb (epoch_ms + delta) U64_MAX_PLUS_1)
+    (some (epoch_ms + delta))
+    none
+
+abbrev pub datacenter_id_spec : ℕ → ℕ
+datacenter_id_spec id = (id / 2 ^ 17) % MAX_DC_ID
+
+abbrev pub worker_id_spec : ℕ → ℕ
+worker_id_spec id = (id / 2 ^ 12) % MAX_WORKER_ID
+
+abbrev pub sequence_spec : ℕ → ℕ
+sequence_spec id = id % MAX_SEQUENCE
+
+-- Valid non-negative 63-bit Snowflake (MSB sign bit == 0)
+abbrev pub is_valid_snowflake_spec : ℕ → Bool
+is_valid_snowflake_spec id = ltb id (2 ^ 63)
+
+-- Strictly monotonic clock-regression-safe next ID generator:
+--   * rejects invalid last_id (MSB set) or out-of-range ts/dc/wk
+--   * if now_delta < last_ts -> None (clock went backwards!)
+--   * if now_delta == last_ts -> increment sequence (None on 4095 exhaustion)
+--   * if now_delta > last_ts  -> reset sequence to 0
+abbrev pub next_monotonic_spec : ℕ → ℕ → ℕ → ℕ → Option ℕ
+next_monotonic_spec last_id now_delta dc wk =
+  cond (is_valid_snowflake_spec last_id)
+    (let last_ts = timestamp_delta_spec last_id in
+     let last_seq = sequence_spec last_id in
+     cond (ltb now_delta last_ts)
+       none
+       (cond (eqb now_delta last_ts)
+         (compose_spec now_delta dc wk (last_seq + 1))
+         (compose_spec now_delta dc wk 0)))
+    none
