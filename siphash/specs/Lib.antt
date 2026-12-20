@@ -1,0 +1,136 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification of SipHash-2-4 and SipHash-1-3
+-- (Jean-Philippe Aumasson & Daniel J. Bernstein, 2012).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x b = rotate_left 64 x b
+
+-- Single SipRound ARX permutation over 4x64-bit state [v0, v1, v2, v3]
+abbrev pub sipround_spec : List ℕ → List ℕ
+sipround_spec st =
+  let v0_0 = idx st 0 in
+  let v1_0 = idx st 1 in
+  let v2_0 = idx st 2 in
+  let v3_0 = idx st 3 in
+  let v0_1 = add64 v0_0 v1_0 in
+  let v1_1 = bit_xor (rotl64 v1_0 13) v0_1 in
+  let v0_2 = rotl64 v0_1 32 in
+  let v2_1 = add64 v2_0 v3_0 in
+  let v3_1 = bit_xor (rotl64 v3_0 16) v2_1 in
+  let v0_3 = add64 v0_2 v3_1 in
+  let v3_2 = bit_xor (rotl64 v3_1 21) v0_3 in
+  let v2_2 = add64 v2_1 v1_1 in
+  let v1_2 = bit_xor (rotl64 v1_1 17) v2_2 in
+  let v2_3 = rotl64 v2_2 32 in
+  v0_3 ∷ v1_2 ∷ v2_3 ∷ v3_2 ∷ []
+
+abbrev pub sipround2_spec : List ℕ → List ℕ
+sipround2_spec st = sipround_spec (sipround_spec st)
+
+abbrev pub sipround3_spec : List ℕ → List ℕ
+sipround3_spec st = sipround_spec (sipround2_spec st)
+
+abbrev pub sipround4_spec : List ℕ → List ℕ
+sipround4_spec st = sipround2_spec (sipround2_spec st)
+
+-- Exact 8-byte little-endian word load at offset `off`
+abbrev pub load_le64_spec : List ℕ → ℕ → ℕ
+load_le64_spec xs off =
+  idx xs off +
+  idx xs (off + 1) * 2 ^ 8 +
+  idx xs (off + 2) * 2 ^ 16 +
+  idx xs (off + 3) * 2 ^ 24 +
+  idx xs (off + 4) * 2 ^ 32 +
+  idx xs (off + 5) * 2 ^ 40 +
+  idx xs (off + 6) * 2 ^ 48 +
+  idx xs (off + 7) * 2 ^ 56
+
+-- Exact SipHash final padded block word: ((len % 256) << 56) | remaining bytes LE
+abbrev pub tail_word_spec : List ℕ → ℕ → ℕ
+tail_word_spec xs off =
+  let n = length xs in
+  let rem = n - off in
+  let hi = (n % 256) * 2 ^ 56 in
+  let b0 = cond (eqb rem 0) 0 (idx xs off) in
+  let b1 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (idx xs (off + 1) * 2 ^ 8)) in
+  let b2 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (cond (eqb rem 2) 0 (idx xs (off + 2) * 2 ^ 16))) in
+  let b3 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (cond (eqb rem 2) 0 (cond (eqb rem 3) 0 (idx xs (off + 3) * 2 ^ 24)))) in
+  let b4 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (cond (eqb rem 2) 0 (cond (eqb rem 3) 0 (cond (eqb rem 4) 0 (idx xs (off + 4) * 2 ^ 32))))) in
+  let b5 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (cond (eqb rem 2) 0 (cond (eqb rem 3) 0 (cond (eqb rem 4) 0 (cond (eqb rem 5) 0 (idx xs (off + 5) * 2 ^ 40)))))) in
+  let b6 = cond (eqb rem 0) 0 (cond (eqb rem 1) 0 (cond (eqb rem 2) 0 (cond (eqb rem 3) 0 (cond (eqb rem 4) 0 (cond (eqb rem 5) 0 (cond (eqb rem 6) 0 (idx xs (off + 6) * 2 ^ 48))))))) in
+  hi + b0 + b1 + b2 + b3 + b4 + b5 + b6
+
+-- Absorb one 64-bit word `m` into state `st` (c=2 if c2=true else c=1)
+abbrev pub absorb_word_spec : Bool → List ℕ → ℕ → List ℕ
+absorb_word_spec c2 st m =
+  let s1 = idx st 0 ∷ idx st 1 ∷ idx st 2 ∷ bit_xor (idx st 3) m ∷ [] in
+  let s2 = cond c2 (sipround2_spec s1) (sipround_spec s1) in
+  bit_xor (idx s2 0) m ∷ idx s2 1 ∷ idx s2 2 ∷ idx s2 3 ∷ []
+
+-- Compress `rem` full 8-byte blocks starting at `off`
+unfoldable pub compress_blocks_spec : Bool → List ℕ → ℕ → ℕ → List ℕ → List ℕ
+compress_blocks_spec _ _ _ zero st = st
+compress_blocks_spec c2 xs off (suc rem) st =
+  let m = load_le64_spec xs off in
+  compress_blocks_spec c2 xs (off + 8) rem (absorb_word_spec c2 st m)
+
+-- Initial SipHash state from (k0, k1)
+abbrev pub init_state_spec : ℕ → ℕ → List ℕ
+init_state_spec k0 k1 =
+  bit_xor 0x736f6d6570736575 k0 ∷
+  bit_xor 0x646f72616e646f6d k1 ∷
+  bit_xor 0x6c7967656e657261 k0 ∷
+  bit_xor 0x7465646279746573 k1 ∷ []
+
+-- Finalize state after absorbing tail word (d=4 if c2=true else d=3)
+abbrev pub finalize_state_spec : Bool → List ℕ → ℕ
+finalize_state_spec c2 st =
+  let s1 = idx st 0 ∷ idx st 1 ∷ bit_xor (idx st 2) 0xff ∷ idx st 3 ∷ [] in
+  let s2 = cond c2 (sipround4_spec s1) (sipround3_spec s1) in
+  bit_xor (bit_xor (idx s2 0) (idx s2 1)) (bit_xor (idx s2 2) (idx s2 3))
+
+-- Full SipHash-2-4 (c2=true) / SipHash-1-3 (c2=false) specification
+abbrev pub siphash_core_spec : Bool → ℕ → ℕ → List ℕ → ℕ
+siphash_core_spec c2 k0 k1 xs =
+  let blocks = length xs / 8 in
+  let st0 = init_state_spec k0 k1 in
+  let st1 = compress_blocks_spec c2 xs 0 blocks st0 in
+  let b = tail_word_spec xs (blocks * 8) in
+  let st2 = absorb_word_spec c2 st1 b in
+  finalize_state_spec c2 st2
+
+abbrev pub siphash24_spec : ℕ → ℕ → List ℕ → ℕ
+siphash24_spec k0 k1 xs = siphash_core_spec true k0 k1 xs
+
+abbrev pub siphash13_spec : ℕ → ℕ → List ℕ → ℕ
+siphash13_spec k0 k1 xs = siphash_core_spec false k0 k1 xs
+
+abbrev pub siphash24_bytes_spec : List ℕ → List ℕ → ℕ
+siphash24_bytes_spec key xs = siphash24_spec (load_le64_spec key 0) (load_le64_spec key 8) xs
+
+abbrev pub siphash13_bytes_spec : List ℕ → List ℕ → ℕ
+siphash13_bytes_spec key xs = siphash13_spec (load_le64_spec key 0) (load_le64_spec key 8) xs
+
+-- Fast-path SipHash-2-4 of a single 64-bit little-endian integer (8-byte message)
+abbrev pub siphash24_u64_spec : ℕ → ℕ → ℕ → ℕ
+siphash24_u64_spec k0 k1 x =
+  let st0 = init_state_spec k0 k1 in
+  let st1 = absorb_word_spec true st0 x in
+  let st2 = absorb_word_spec true st1 (8 * 2 ^ 56) in
+  finalize_state_spec true st2

@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌
+from Rattle.siphash.crate.given {𝓁} use siphash_core-given
+from Rattle.siphash.specs use compress_blocks_spec, init_state_spec
+from std.Path use ◌≡◌
+
+abbrev pub siphash_core : siphash_core-given
+siphash_core = record {
+  loop-rem = λ now.
+      (now.off + now.rem * 8 ≡ now.blocks * 8)
+      × (compress_blocks_spec now.args.c2 now.args.msg.now now.off now.rem now.st
+         ≡ compress_blocks_spec now.args.c2 now.args.msg.now 0 now.blocks
+             (init_state_spec now.args.k0 now.args.k1));
+  loop-rem-measure = λ now. now.rem;
+}

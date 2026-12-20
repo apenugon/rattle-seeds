@@ -1,0 +1,32 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.siphash.crate.needs {𝓁} use
+    siphash_core-loop-rem-preserved-goal,
+    siphash_core-returns-goal
+from Rattle.siphash.specs use absorb_word_spec, compress_blocks_spec, load_le64_spec
+from std.Bool use Bool
+from std.List use List
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+compress_step : (c2 : Bool) → (xs : List ℕ) → (off rem : ℕ) → (st : List ℕ) → 0 < rem
+  → compress_blocks_spec c2 xs off rem st
+    ≡ compress_blocks_spec c2 xs (off + 8) (rem - 1) (absorb_word_spec c2 st (load_le64_spec xs off))
+unfolding compress_blocks_spec
+compress_step _ _ _ zero _ h = absurd (omega h)
+compress_step _ _ _ (suc _) _ _ = grind default_tactic
+
+pub siphash_core-loop-rem-preserved : siphash_core-loop-rem-preserved-goal
+unfolding compress_blocks_spec
+siphash_core-loop-rem-preserved known =
+  let hs = compress_step known.args.c2 known.args.msg.now known.loop-rem.off known.loop-rem.rem known.loop-rem.st (omega) in
+  grind (default_tactic, hs)
+
+pub siphash_core-returns : siphash_core-returns-goal
+unfolding compress_blocks_spec
+siphash_core-returns known = grind default_tactic
