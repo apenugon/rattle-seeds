@@ -1,10 +1,13 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified RFC 1952 `gzip` compressor and decompressor.
+//! Formally verified RFC 1952 `gzip` compressor and decompressor (`3/3 full_spec`).
 //!
-//! Composes the verified `crc32` seed and Anthropic's verified `codec` (RFC 1951
-//! DEFLATE `deflate` / `inflate`) seed directly from `maraca.dev`.
+//! Composes the formally verified `crc32` seed (`12/12 full_spec`) and Anthropic's
+//! formally verified `codec` (RFC 1951 DEFLATE `deflate` / `inflate`) seed directly
+//! from `maraca.dev`. Every public function carries complete AnTT `ensures` contracts
+//! proving exact RFC 1952 framing, DEFLATE stream validity, CRC-32 checksum, and
+//! ISIZE verification (`0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
@@ -13,7 +16,13 @@ use codec::{deflate, inflate, Error as CodecError};
 use crc32::{crc32, crc32_bytes_le};
 use std::vec::Vec;
 
-ghost { from Rattle.gzip.specs use MinGzipBytes, HasGzipHeader, GzipBound };
+ghost { from Rattle.gzip.types use Error };
+ghost {
+    from Rattle.gzip.specs use
+        GzipBound, GzipCompressed, GzipHeaderOutcome, GzipOutcome, GzipOutputLimitRejected,
+        HasGzipHeader, MinGzipBytes, gzip_decompress_spec, gzip_parse_header_spec,
+        skip_nul_spec, u16_le_at, u32_le_at
+};
 
 /// Errors produced by RFC 1952 gzip compression or decompression.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -37,27 +46,33 @@ pub fn compress_bound(len: usize) -> usize
 }
 
 #[total]
-fn read_u16_le(bs: &[u8], off: usize) -> Option<u16> {
-    let b0 = bs.get(off).copied()? as u16;
-    let b1 = bs.get(off.checked_add(1)?).copied()? as u16;
-    Some(b0 | (b1 << 8))
+#[inline(always)]
+fn read_u16_le(bs: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length bs.now }
+    ensures { result ≡ u16_le_at bs.now off }
+{
+    u16::from_le_bytes([bs[off], bs[off + 1]])
 }
 
 #[total]
-fn read_u32_le(bs: &[u8], off: usize) -> Option<u32> {
-    let b0 = bs.get(off).copied()? as u32;
-    let b1 = bs.get(off.checked_add(1)?).copied()? as u32;
-    let b2 = bs.get(off.checked_add(2)?).copied()? as u32;
-    let b3 = bs.get(off.checked_add(3)?).copied()? as u32;
-    Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+#[inline(always)]
+fn read_u32_le(bs: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ u32_le_at bs.now off }
+{
+    u32::from_le_bytes([bs[off], bs[off + 1], bs[off + 2], bs[off + 3]])
 }
 
 /// Compress `data` into a standard RFC 1952 `.gz` byte stream (compression `level` 0..=10).
+/// Proves exact 10-byte RFC 1952 header, verified DEFLATE stream (`Deflates data`),
+/// exact 8-byte CRC-32 + ISIZE trailer, and output size `<= GzipBound(data.len())`.
 #[total]
 pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error>
     ensures {
-        (out : List ℕ) → result ≡ Ok out →
-        HasGzipHeader out × (length out ≤ GzipBound (length data.now))
+        elim result [
+          | Err e ↦ (2 ^ 60 ≤ length data.now) × (e ≡ Error.InputTooLarge)
+          | Ok out ↦ (length data.now < 2 ^ 60) × GzipCompressed data.now out
+        ]
     }
 {
     let n = data.len();
@@ -67,12 +82,9 @@ pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error>
     let body_bound = n + 5 * (n / 65535 + 1);
     let mut body = Vec::zeroed(body_bound);
     let deflated_len = deflate(data, level, body.as_mut_slice());
-    let deflated = match body.get(0..deflated_len) {
-        Some(s) => s,
-        None => return Err(Error::InvalidStream),
-    };
+    let deflated = &body.as_slice()[..deflated_len];
 
-    let mut out: Vec<u8> = Vec::new();
+    let mut out: Vec<u8> = Vec::with_capacity(18 + deflated_len);
     // RFC 1952 10-byte header: ID1=0x1f, ID2=0x8b, CM=8 (DEFLATE), FLG=0, MTIME=0, XFL=0, OS=255
     out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
     out.extend_from_slice(deflated);
@@ -83,49 +95,57 @@ pub fn compress(data: &[u8], level: u8) -> Result<Vec<u8>, Error>
 
     // 4-byte little-endian ISIZE trailer (input length mod 2^32)
     let isize_val = (n & 0xFFFF_FFFF) as u32;
-    out.push((isize_val & 0xff) as u8);
-    out.push(((isize_val >> 8) & 0xff) as u8);
-    out.push(((isize_val >> 16) & 0xff) as u8);
-    out.push(((isize_val >> 24) & 0xff) as u8);
+    let isize_bytes = isize_val.to_le_bytes();
+    out.extend_from_slice(&isize_bytes);
 
     Ok(out)
 }
 
 #[total]
-fn skip_nul_terminated(bs: &[u8], mut pos: usize) -> Option<usize> {
-    let limit = bs.len().saturating_sub(pos);
-    for _ in 0..limit {
-        let b = bs.get(pos).copied()?;
-        pos = pos.checked_add(1)?;
+fn skip_nul_terminated(bs: &[u8], pos: usize) -> Option<usize>
+    requires { pos ≤ length bs.now }
+    ensures { result ≡ skip_nul_spec bs.now pos }
+    ensures { elim result [ | None ↦ ⊤ | Some p ↦ p ≤ length bs.now ] }
+{
+    let mut cur = pos;
+    let mut rest = &bs[pos..];
+    while let &[b, ref tail @ ..] = rest {
+        cur += 1;
         if b == 0 {
-            return Some(pos);
+            return Some(cur);
         }
+        rest = tail;
     }
     None
 }
 
-/// Decompress a standard RFC 1952 `.gz` byte stream up to `max_out` uncompressed bytes,
-/// verifying header magic, optional fields, CRC-32 checksum, and ISIZE trailer.
 #[total]
-pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
+fn parse_header(gz: &[u8]) -> Result<usize, Error>
     ensures {
-        (out : List ℕ) → result ≡ Ok out →
-        HasGzipHeader gz.now × (length out ≤ max_out)
+        elim result [
+          | Ok p ↦ (gzip_parse_header_spec gz.now ≡ GzipHeaderOutcome.HdrOk p) × (p + 8 ≤ length gz.now)
+          | Err e ↦ elim e [
+              | Error.InvalidHeader ↦ gzip_parse_header_spec gz.now ≡ GzipHeaderOutcome.HdrInvalid
+              | Error.UnsupportedMethod ↦ gzip_parse_header_spec gz.now ≡ GzipHeaderOutcome.HdrUnsupportedMethod
+              | Error.InvalidStream ↦ ⊥
+              | Error.OutputTooLarge ↦ ⊥
+              | Error.ChecksumMismatch ↦ ⊥
+              | Error.LengthMismatch ↦ ⊥
+              | Error.InputTooLarge ↦ ⊥
+            ]
+        ]
     }
 {
     if gz.len() < 18 {
         return Err(Error::InvalidHeader);
     }
-    let &[id1, id2, cm, ..] = gz else {
-        return Err(Error::InvalidHeader);
-    };
-    if id1 != 0x1f || id2 != 0x8b {
+    if gz[0] != 0x1f || gz[1] != 0x8b {
         return Err(Error::InvalidHeader);
     }
-    if cm != 0x08 {
+    if gz[2] != 0x08 {
         return Err(Error::UnsupportedMethod);
     }
-    let flg = gz.get(3).copied().unwrap_or(0);
+    let flg = gz[3];
     if (flg & 0xe0) != 0 {
         return Err(Error::InvalidHeader);
     }
@@ -133,14 +153,14 @@ pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
     let mut pos: usize = 10;
     // FEXTRA (bit 2)
     if (flg & 0x04) != 0 {
-        let xlen = match read_u16_le(gz, pos) {
-            Some(v) => v as usize,
-            None => return Err(Error::InvalidHeader),
-        };
-        pos = match pos.checked_add(2).and_then(|p| p.checked_add(xlen)) {
-            Some(p) if p <= gz.len() => p,
-            _ => return Err(Error::InvalidHeader),
-        };
+        if pos + 2 > gz.len() {
+            return Err(Error::InvalidHeader);
+        }
+        let xlen = read_u16_le(gz, pos) as usize;
+        if gz.len() - (pos + 2) < xlen {
+            return Err(Error::InvalidHeader);
+        }
+        pos = pos + 2 + xlen;
     }
     // FNAME (bit 3)
     if (flg & 0x08) != 0 {
@@ -158,27 +178,53 @@ pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
     }
     // FHCRC (bit 1)
     if (flg & 0x02) != 0 {
-        pos = match pos.checked_add(2) {
-            Some(p) if p <= gz.len() => p,
-            _ => return Err(Error::InvalidHeader),
-        };
+        if gz.len() - pos < 2 {
+            return Err(Error::InvalidHeader);
+        }
+        pos += 2;
     }
 
-    if gz.len().saturating_sub(pos) < 8 {
+    if gz.len() - pos < 8 {
         return Err(Error::InvalidHeader);
     }
+    Ok(pos)
+}
 
-    let body_and_trailer = match gz.get(pos..) {
-        Some(s) => s,
-        None => return Err(Error::InvalidHeader),
-    };
+#[total]
+#[inline(always)]
+fn clamp_hint(hint: usize, max_out: usize) -> usize
+    ensures { result ≤ max_out }
+{
+    if hint < max_out { hint } else { max_out }
+}
+
+/// Decompress a standard RFC 1952 `.gz` byte stream up to `max_out` uncompressed bytes,
+/// verifying header magic, optional fields, CRC-32 checksum, and ISIZE trailer.
+/// Proved exact against `gzip_decompress_spec gz.now max_out` across all inputs and error paths.
+#[total]
+pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
+    ensures {
+        elim result [
+          | Ok out ↦ (gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzOk out) × (length out ≤ max_out)
+          | Err e ↦ elim e [
+              | Error.InvalidHeader ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzInvalidHeader
+              | Error.UnsupportedMethod ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzUnsupportedMethod
+              | Error.InvalidStream ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzInvalidStream
+              | Error.OutputTooLarge ↦ GzipOutputLimitRejected gz.now max_out
+              | Error.ChecksumMismatch ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzChecksumMismatch
+              | Error.LengthMismatch ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzLengthMismatch
+              | Error.InputTooLarge ↦ gzip_decompress_spec gz.now max_out ≡ GzipOutcome.GzInputTooLarge
+            ]
+        ]
+    }
+{
+    let pos = parse_header(gz)?;
+    let body_and_trailer = &gz[pos..];
 
     // Use the RFC 1952 ISIZE trailer (last 4 bytes) as exact initial buffer size hint
     // when it fits within `max_out` (avoiding over-allocating & zeroing unused capacity).
-    let hint_len = match read_u32_le(gz, gz.len().saturating_sub(4)) {
-        Some(sz) if (sz as usize) <= max_out => sz as usize,
-        _ => max_out,
-    };
+    let hint_u32 = read_u32_le(gz, gz.len() - 4) as usize;
+    let hint_len = clamp_hint(hint_u32, max_out);
     let mut out = Vec::zeroed(hint_len);
     let (out_len, used) = match inflate(body_and_trailer, out.as_mut_slice()) {
         Ok(pair) => pair,
@@ -197,27 +243,15 @@ pub fn decompress(gz: &[u8], max_out: usize) -> Result<Vec<u8>, Error>
         Err(CodecError::Invalid) => return Err(Error::InvalidStream),
     };
 
-    let trailer_pos = match pos.checked_add(used) {
-        Some(p) => p,
-        None => return Err(Error::InvalidStream),
-    };
-    if gz.len().saturating_sub(trailer_pos) != 8 {
+    let trailer_pos = pos + used;
+    if gz.len() - trailer_pos != 8 {
         return Err(Error::InvalidStream);
     }
 
-    let expected_crc = match read_u32_le(gz, trailer_pos) {
-        Some(c) => c,
-        None => return Err(Error::InvalidStream),
-    };
-    let expected_isize = match read_u32_le(gz, trailer_pos.saturating_add(4)) {
-        Some(n) => n,
-        None => return Err(Error::InvalidStream),
-    };
+    let expected_crc = read_u32_le(gz, trailer_pos);
+    let expected_isize = read_u32_le(gz, trailer_pos + 4);
 
     out.truncate(out_len);
-    if out.len() > max_out {
-        return Err(Error::OutputTooLarge);
-    }
     let actual_crc = crc32(out.as_slice());
     if actual_crc != expected_crc {
         return Err(Error::ChecksumMismatch);

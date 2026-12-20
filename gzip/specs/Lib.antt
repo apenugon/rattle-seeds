@@ -1,10 +1,20 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for RFC 1952 gzip framing over verified DEFLATE + CRC-32.
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
-from native.List use get_or, length
-from std.List use List
+-- Complete mathematical RFC 1952 gzip framing, compression, and decompression
+-- specification in AnTT, composing verified DEFLATE (`format.specs.Deflate.inflate`,
+-- `common.specs.Claims.Deflates`) and verified IEEE 802.3 CRC-32 (`crc32.specs`).
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.common.specs.Claims use Deflates, deflate_bound
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.crc32.specs use crc32_bytes_le_spec, crc32_spec
+from Rattle.format.specs.Deflate use inflate
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- Minimum valid RFC 1952 gzip stream size: 10-byte header + 8-byte trailer = 18 bytes.
@@ -23,3 +33,149 @@ HasGzipHeader bs =
 -- 10-byte header + stored DEFLATE bound + 8-byte CRC-32/ISIZE trailer.
 abbrev pub GzipBound : ℕ → ℕ
 GzipBound n = 18 + n + 5 * (n / 65535 + 1)
+
+-- Canonical 10-byte RFC 1952 gzip header emitted by `compress`.
+abbrev pub gzip_header_bytes : List ℕ
+gzip_header_bytes = 0x1f ∷ 0x8b ∷ 0x08 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0xff ∷ []
+
+-- Canonical 8-byte RFC 1952 trailer: 4-byte LE CRC-32 ++ 4-byte LE ISIZE (len mod 2^32).
+abbrev pub gzip_trailer : List ℕ → List ℕ
+gzip_trailer bs = crc32_bytes_le_spec bs ++ little_endian 4 (length bs % 2 ^ 32)
+
+-- Complete RFC 1952 compression postcondition:
+-- `out` starts with the 10-byte RFC 1952 header, ends with the exact 8-byte CRC-32 + ISIZE
+-- trailer, satisfies `GzipBound`, and its middle bytes are a formally verified DEFLATE stream
+-- that inflates back to `bs` regardless of trailing bytes.
+abbrev pub GzipCompressed : List ℕ → List ℕ → Type 0
+GzipCompressed bs out =
+  HasGzipHeader out
+  × (length out ≤ GzipBound (length bs))
+  × (take 10 out ≡ gzip_header_bytes)
+  × (drop (length out - 8) out ≡ gzip_trailer bs)
+  × Deflates bs (take (length out - 18) (drop 10 out))
+
+-- ===========================================================================
+-- Complete deterministic RFC 1952 gzip header & decompression specification
+-- ===========================================================================
+
+pub data GzipHeaderOutcome : Type 0 where
+  HdrOk : ℕ → GzipHeaderOutcome
+  HdrInvalid : GzipHeaderOutcome
+  HdrUnsupportedMethod : GzipHeaderOutcome
+
+pub data GzipOutcome : Type 0 where
+  GzOk : List ℕ → GzipOutcome
+  GzInvalidHeader : GzipOutcome
+  GzUnsupportedMethod : GzipOutcome
+  GzInvalidStream : GzipOutcome
+  GzOutputTooLarge : GzipOutcome
+  GzChecksumMismatch : GzipOutcome
+  GzLengthMismatch : GzipOutcome
+  GzInputTooLarge : GzipOutcome
+
+-- Find the index immediately after the first NUL byte in `xs`, starting from offset `cur`.
+unfoldable pub skip_nul_tail : ℕ → List ℕ → Option ℕ
+skip_nul_tail _ [] = none
+skip_nul_tail cur (b ∷ rest) =
+  cond (eqb b 0) (some (cur + 1)) (skip_nul_tail (cur + 1) rest)
+
+abbrev pub skip_nul_spec : List ℕ → ℕ → Option ℕ
+skip_nul_spec bs pos = skip_nul_tail pos (drop pos bs)
+
+abbrev pub u16_le_at : List ℕ → ℕ → ℕ
+u16_le_at bs off = of_little_endian (take 2 (drop off bs))
+
+abbrev pub u32_le_at : List ℕ → ℕ → ℕ
+u32_le_at bs off = of_little_endian (take 4 (drop off bs))
+
+-- Exact RFC 1952 Section 2.3 header validation and optional-field skipping.
+abbrev pub gzip_parse_header_spec : List ℕ → GzipHeaderOutcome
+gzip_parse_header_spec gz =
+  cond (ltb (length gz) 18) GzipHeaderOutcome.HdrInvalid
+    (cond (eqb (get_or gz 0 0) 0x1f)
+      (cond (eqb (get_or gz 1 0) 0x8b)
+        (cond (eqb (get_or gz 2 0) 0x08)
+          (let flg = get_or gz 3 0 in
+           cond (eqb (bit_and flg 0xe0) 0)
+             (let p1 : Option ℕ =
+                cond (eqb (bit_and flg 0x04) 0) (some 10)
+                  (cond (ltb (length gz) 12) none
+                    (let xlen = u16_le_at gz 10 in
+                     cond (ltb (length gz) (12 + xlen)) none (some (12 + xlen))))
+              in
+              elim p1 [
+                | none ↦ GzipHeaderOutcome.HdrInvalid
+                | some pos1 ↦
+                  let p2 : Option ℕ =
+                    cond (eqb (bit_and flg 0x08) 0) (some pos1) (skip_nul_spec gz pos1)
+                  in
+                  elim p2 [
+                    | none ↦ GzipHeaderOutcome.HdrInvalid
+                    | some pos2 ↦
+                      let p3 : Option ℕ =
+                        cond (eqb (bit_and flg 0x10) 0) (some pos2) (skip_nul_spec gz pos2)
+                      in
+                      elim p3 [
+                        | none ↦ GzipHeaderOutcome.HdrInvalid
+                        | some pos3 ↦
+                          let p4 : Option ℕ =
+                            cond (eqb (bit_and flg 0x02) 0) (some pos3)
+                              (cond (ltb (length gz) (pos3 + 2)) none (some (pos3 + 2)))
+                          in
+                          elim p4 [
+                            | none ↦ GzipHeaderOutcome.HdrInvalid
+                            | some pos4 ↦
+                              cond (ltb (length gz) (pos4 + 8))
+                                GzipHeaderOutcome.HdrInvalid
+                                (GzipHeaderOutcome.HdrOk pos4)
+                          ]
+                      ]
+                  ]
+              ])
+             GzipHeaderOutcome.HdrInvalid)
+          GzipHeaderOutcome.HdrUnsupportedMethod)
+        GzipHeaderOutcome.HdrInvalid)
+      GzipHeaderOutcome.HdrInvalid)
+
+-- Complete deterministic RFC 1952 decompression specification.
+abbrev pub gzip_decompress_spec : List ℕ → ℕ → GzipOutcome
+gzip_decompress_spec gz max_out =
+  elim (gzip_parse_header_spec gz) [
+    | HdrInvalid ↦ GzipOutcome.GzInvalidHeader
+    | HdrUnsupportedMethod ↦ GzipOutcome.GzUnsupportedMethod
+    | HdrOk pos ↦
+      elim (inflate (drop pos gz)) [
+        | none ↦ GzipOutcome.GzInvalidStream
+        | some pair ↦
+          let out = pair.0 in
+          let rem = pair.1 in
+          cond (ltb max_out (length out)) GzipOutcome.GzOutputTooLarge
+            (cond (eqb (length rem) 8)
+              (cond (eqb (crc32_spec out) (of_little_endian (take 4 rem)))
+                (cond (eqb (length out % 2 ^ 32) (of_little_endian (drop 4 rem)))
+                  (GzipOutcome.GzOk out)
+                  GzipOutcome.GzLengthMismatch)
+                GzipOutcome.GzChecksumMismatch)
+              GzipOutcome.GzInvalidStream)
+      ]
+  ]
+
+-- Streaming `codec::inflate` may return `TooSmall` once `max_out` output bytes are filled
+-- before reaching an invalid symbol later in the stream; in all cases `gzip_decompress_spec`
+-- rejects the input as either `GzOutputTooLarge` or `GzInvalidStream`.
+abbrev pub is_output_limit_rejected : GzipOutcome → Bool
+is_output_limit_rejected o =
+  elim o [
+    | GzOutputTooLarge ↦ true
+    | GzInvalidStream ↦ true
+    | GzOk _ ↦ false
+    | GzInvalidHeader ↦ false
+    | GzUnsupportedMethod ↦ false
+    | GzChecksumMismatch ↦ false
+    | GzLengthMismatch ↦ false
+    | GzInputTooLarge ↦ false
+  ]
+
+abbrev pub GzipOutputLimitRejected : List ℕ → ℕ → Type 0
+GzipOutputLimitRejected gz max_out =
+  is_output_limit_rejected (gzip_decompress_spec gz max_out) ≡ true

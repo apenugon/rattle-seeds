@@ -1,4 +1,282 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use Err, Result, ThisTarget, inl, inr
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.common.specs.Claims use Deflates, Inflates
+from Rattle.common.types use Error as CodecError
+from Rattle.core.specs.Traits.Clone use all_equal, same
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.format.specs.Deflate use inflate
+from Rattle.gzip.crate.needs {𝓁} use
+    compress-returns-goal,
+    decompress-returns-else-hint_len-max_out-goal,
+    decompress-returns-goal,
+    decompress-returns-in-TooSmall-goal,
+    decompress-returns-then-actual_crc-expected_crc-goal,
+    decompress-returns-then-actual_isize-expected_isize-goal,
+    read_u16_le-returns-goal,
+    read_u32_le-returns-goal,
+    skip_nul_terminated-loop-rest-preserved-goal,
+    skip_nul_terminated-returns-goal,
+    skip_nul_terminated-returns-then-b-eq0-goal
+from Rattle.gzip.specs use
+    GzipBound, GzipCompressed, GzipHeaderOutcome, GzipOutcome, GzipOutputLimitRejected,
+    HasGzipHeader, MinGzipBytes, gzip_decompress_spec, gzip_header_bytes,
+    gzip_parse_header_spec, gzip_trailer, skip_nul_spec, skip_nul_tail,
+    u16_le_at, u32_le_at
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+
+-- ===========================================================================
+-- General list & bit helpers
+-- ===========================================================================
+
+drop_nil : {A : Type 0} → (n : ℕ) → drop {A = A} n [] ≡ []
+drop_nil zero = refl
+drop_nil (suc _) = refl
+
+drop_cons_of_get : {A : Type 0} → (xs : List A) → (off : ℕ) → (x : A) →
+  get_elem? xs off ≡ some x → drop off xs ≡ x ∷ drop (off + 1) xs
+drop_cons_of_get [] _ _ h = grind_qf
+drop_cons_of_get (_ ∷ _) zero _ h = grind_qf
+drop_cons_of_get (y ∷ ys) (suc k) x h =
+  let ih = drop_cons_of_get ys k x h in
+  grind_qf
+
+drop_drop : {A : Type 0} → (b a : ℕ) → (xs : List A) → drop b (drop a xs) ≡ drop (a + b) xs
+drop_drop b zero xs = grind_qf
+drop_drop {A = A} b (suc k) [] =
+  let h1 = drop_nil {A = A} b in
+  let h2 = drop_nil {A = A} (suc k + b) in
+  grind_qf
+drop_drop b (suc k) (x ∷ xs) =
+  let ih = drop_drop b k xs in
+  grind_qf
+
+length_drop : {A : Type 0} → (n : ℕ) → (xs : List A) → length (drop n xs) ≡ length xs - n
+length_drop zero xs = grind_qf
+length_drop (suc k) [] = grind_qf
+length_drop (suc k) (x ∷ xs) =
+  let ih = length_drop k xs in
+  grind_qf
+
+take_of_length : {A : Type 0} → (xs : List A) → take (length xs) xs ≡ xs
+take_of_length [] = refl
+take_of_length (x ∷ xs) =
+  let ih = take_of_length xs in
+  grind_qf
+
+take_append_exact : {A : Type 0} → (xs ys : List A) → take (length xs) (xs ++ ys) ≡ xs
+take_append_exact [] _ = refl
+take_append_exact (x ∷ xs) ys =
+  let ih = take_append_exact xs ys in
+  grind_qf
+
+drop_append_exact : {A : Type 0} → (xs ys : List A) → drop (length xs) (xs ++ ys) ≡ ys
+drop_append_exact [] _ = refl
+drop_append_exact (_ ∷ xs) ys = drop_append_exact xs ys
+
+nil_of_length_lt_1 : {A : Type 0} → (xs : List A) → length xs < 1 → xs ≡ []
+nil_of_length_lt_1 [] _ = refl
+nil_of_length_lt_1 (_ ∷ _) h = grind_qf
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs =
+  let ih = append_assoc xs ys zs in
+  grind_qf
+
+length_append : {A : Type 0} → (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length_append [] ys = grind_qf
+length_append (x ∷ xs) ys =
+  let ih = length_append xs ys in
+  grind_qf
+
+length_take_le : {A : Type 0} → (n : ℕ) → (xs : List A) → n ≤ length xs → length (take n xs) ≡ n
+length_take_le zero _ _ = refl
+length_take_le (suc _) [] h = grind_qf
+length_take_le (suc k) (x ∷ xs) h =
+  let ih = length_take_le k xs (omega h) in
+  grind_qf
+
+split_inflate_go : (gz : List ℕ) → (p max_out : ℕ) →
+  (o : Option (List ℕ × List ℕ)) →
+  inflate (drop p gz) ≡ o →
+  gzip_parse_header_spec gz ≡ GzipHeaderOutcome.HdrOk p →
+  ((all : List ℕ × List ℕ) → inflate (drop p gz) ≡ some all → max_out < length all.0) →
+  GzipOutputLimitRejected gz max_out
+split_inflate_go gz p max_out none heq hhdr _ = grind_qf
+split_inflate_go gz p max_out (some pair) heq hhdr hbig =
+  let hlt = hbig pair heq in
+  grind_qf
+
+-- ===========================================================================
+-- Little-endian slice readers
+-- ===========================================================================
+
+pub read_u16_le-returns : read_u16_le-returns-goal
+read_u16_le-returns known =
+  let h0 = drop_cons_of_get known.args.bs.now known.args.off known.element-bs.value known.element-bs.is in
+  let h1 = drop_cons_of_get known.args.bs.now (known.args.off + 1) known.element-bs-2.value known.element-bs-2.is in
+  grind_qf
+
+pub read_u32_le-returns : read_u32_le-returns-goal
+read_u32_le-returns known =
+  let h0 = drop_cons_of_get known.args.bs.now known.args.off known.element-bs.value known.element-bs.is in
+  let h1 = drop_cons_of_get known.args.bs.now (known.args.off + 1) known.element-bs-2.value known.element-bs-2.is in
+  let h2 = drop_cons_of_get known.args.bs.now (known.args.off + 2) known.element-bs-3.value known.element-bs-3.is in
+  let h3 = drop_cons_of_get known.args.bs.now (known.args.off + 3) known.element-bs-4.value known.element-bs-4.is in
+  grind_qf
+
+-- ===========================================================================
+-- compress
+-- ===========================================================================
+
+pub compress-returns : compress-returns-goal
+compress-returns known =
+  let hdr = gzip_header_bytes in
+  let mid = known.index-deflated.result.now in
+  let crc = known.crc32_bytes_le-crc.result in
+  let isz = known.to_le_bytes-isize_bytes.result in
+  let h_c1 = all_equal same hdr known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
+  let h_c2 = all_equal same mid known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
+  let h_c3 = all_equal same crc known.extend_from_slice-3.ensures.value.0 known.extend_from_slice-3.ensures.value.1 in
+  let h_c4 = all_equal same isz known.extend_from_slice-4.ensures.value.0 known.extend_from_slice-4.ensures.value.1 in
+  let h_and = bit_and-two-pow-sub-one 32 known.len-n.result in
+  let h_assoc1 = append_assoc (hdr ++ mid) crc isz in
+  let h_assoc2 = append_assoc hdr mid (crc ++ isz) in
+  let h_out : known.borrow-extend_from_slice-4.new ≡ hdr ++ (mid ++ (crc ++ isz)) = grind_qf in
+  let h_take10 = take_append_exact hdr (mid ++ (crc ++ isz)) in
+  let h_drop10 = drop_append_exact hdr (mid ++ (crc ++ isz)) in
+  let h_take_mid = take_append_exact mid (crc ++ isz) in
+  let h_drop_tr = drop_append_exact (hdr ++ mid) (crc ++ isz) in
+  let h_len1 = length_append hdr mid in
+  let h_len2 = length_append (hdr ++ mid) (crc ++ isz) in
+  let h_len3 = length_append crc isz in
+  let h_len_take = length_take_le known.deflate-deflated_len.result known.as_slice.result.now grind_qf in
+  let h_out_tr : known.borrow-extend_from_slice-4.new ≡ (hdr ++ mid) ++ (crc ++ isz) = grind_qf in
+  let h_len_tr : length known.borrow-extend_from_slice-4.new - 8 ≡ length (hdr ++ mid) = grind_qf in
+  let h_tr_eq : drop (length known.borrow-extend_from_slice-4.new - 8) known.borrow-extend_from_slice-4.new ≡ crc ++ isz =
+    (λ i. drop (h_len_tr i) (h_out_tr i)) ∙ h_drop_tr in
+  let h_mid_eq : take known.deflate-deflated_len.result known.borrow.new ≡ take (length known.borrow-extend_from_slice-4.new - 18) (drop 10 known.borrow-extend_from_slice-4.new) = grind_qf in
+  let h_def : Deflates known.args.data.now (take (length known.borrow-extend_from_slice-4.new - 18) (drop 10 known.borrow-extend_from_slice-4.new)) =
+    subst (Deflates known.args.data.now) h_mid_eq known.deflate-deflated_len.ensures.value.0 in
+  (grind_qf, (grind_qf, grind_qf, grind_qf, grind_qf, h_def))
+
+-- ===========================================================================
+-- skip_nul_terminated
+-- ===========================================================================
+
+pub skip_nul_terminated-returns-then-b-eq0 : skip_nul_terminated-returns-then-b-eq0-goal
+unfolding skip_nul_tail
+skip_nul_terminated-returns-then-b-eq0 known = grind_qf
+
+pub skip_nul_terminated-loop-rest-preserved : skip_nul_terminated-loop-rest-preserved-goal
+unfolding skip_nul_tail
+skip_nul_terminated-loop-rest-preserved known = grind_qf
+
+pub skip_nul_terminated-returns : skip_nul_terminated-returns-goal
+unfolding skip_nul_tail
+skip_nul_terminated-returns known =
+  let hnil = nil_of_length_lt_1 known.loop-rest.rest.now known.if-len-ge1.is in
+  grind_qf
+
+-- ===========================================================================
+-- decompress
+-- ===========================================================================
+
+inflates_too_small : (input out : List ℕ) → (res : Result (ℕ × ℕ) CodecError) →
+  Inflates input out res → res ≡ Err CodecError.TooSmall →
+  (all : List ℕ × List ℕ) → inflate input ≡ some all → length out < length all.0
+inflates_too_small input out _ hinf heq =
+  subst (λ r. Inflates input out r) heq hinf
+
+pub decompress-returns-in-TooSmall : decompress-returns-in-TooSmall-goal
+decompress-returns-in-TooSmall known =
+  let p = known.in_ok-pos.field-0 in
+  let hts = inflates_too_small
+        known.index-body_and_trailer.result.now
+        known.borrow-2.new
+        known.inflate-then-hint_len-max_out.result
+        known.inflate-then-hint_len-max_out.ensures.value
+        grind_qf in
+  split_inflate_go known.args.gz.now p known.args.max_out (inflate (drop p known.args.gz.now)) refl grind_qf
+    (λ all hall.
+      let hlt = hts all grind_qf in
+      grind_qf)
+
+pub decompress-returns-else-hint_len-max_out : decompress-returns-else-hint_len-max_out-goal
+decompress-returns-else-hint_len-max_out known =
+  let p = known.in_ok-pos.field-0 in
+  let hts = inflates_too_small
+        known.index-body_and_trailer.result.now
+        known.borrow.new
+        known.inflate.result
+        known.inflate.ensures.value
+        grind_qf in
+  split_inflate_go known.args.gz.now p known.args.max_out (inflate (drop p known.args.gz.now)) refl grind_qf
+    (λ all hall.
+      let hlt = hts all grind_qf in
+      grind_qf)
+
+pub decompress-returns-then-actual_crc-expected_crc : decompress-returns-then-actual_crc-expected_crc-goal
+decompress-returns-then-actual_crc-expected_crc known =
+  let p = known.in_ok-pos.field-0 in
+  let u = known.match-inflate.value-field-1 in
+  let gz = known.args.gz.now in
+  let hd = drop_drop u p gz in
+  let hlen_rem = length_drop (p + u) gz in
+  elim (known.match-inflate.branch) [
+    | inl _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+    | inr _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+  ]
+
+pub decompress-returns-then-actual_isize-expected_isize : decompress-returns-then-actual_isize-expected_isize-goal
+decompress-returns-then-actual_isize-expected_isize known =
+  let p = known.in_ok-pos.field-0 in
+  let u = known.match-inflate.value-field-1 in
+  let gz = known.args.gz.now in
+  let hd1 = drop_drop u p gz in
+  let hd2 = drop_drop 4 (p + u) gz in
+  let hlen_rem = length_drop (p + u) gz in
+  let hlen_rem4 = length_drop (p + u + 4) gz in
+  let htake4 = take_of_length (drop (p + u + 4) gz) in
+  let h_and = bit_and-two-pow-sub-one 32 known.match-inflate.value-field-0 in
+  elim (known.match-inflate.branch) [
+    | inl _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+    | inr _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+  ]
+
+pub decompress-returns : decompress-returns-goal
+decompress-returns known =
+  let p = known.in_ok-pos.field-0 in
+  let u = known.match-inflate.value-field-1 in
+  let gz = known.args.gz.now in
+  let hd1 = drop_drop u p gz in
+  let hd2 = drop_drop 4 (p + u) gz in
+  let hlen_rem = length_drop (p + u) gz in
+  let hlen_rem4 = length_drop (p + u + 4) gz in
+  let htake4 = take_of_length (drop (p + u + 4) gz) in
+  let h_and = bit_and-two-pow-sub-one 32 known.match-inflate.value-field-0 in
+  elim (known.match-inflate.branch) [
+    | inl _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+    | inr _ ↦
+      let hlen_out = length_take_le known.match-inflate.value-field-0 known.match-inflate.out grind_qf in
+      grind_qf
+  ]

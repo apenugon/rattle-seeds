@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.gzip.crate.given {𝓁} use skip_nul_terminated-given
+from Rattle.gzip.specs use skip_nul_tail
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+abbrev pub skip_nul_terminated : skip_nul_terminated-given
+skip_nul_terminated = record {
+  loop-rest = λ now.
+    (now.cur + length now.rest.now ≡ length now.args.bs.now)
+    × (skip_nul_tail now.cur now.rest.now ≡ skip_nul_tail now.args.pos (drop now.args.pos now.args.bs.now));
+  loop-rest-measure = λ now. length now.rest;
+}

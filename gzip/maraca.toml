@@ -1,9 +1,9 @@
 [seed]
 name = "gzip"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified RFC 1952 gzip compressor and decompressor built on crc32 and verified DEFLATE codec."
+description = "Formally verified RFC 1952 gzip compressor and decompressor built on verified crc32 and DEFLATE codec (100% full_spec)."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
 keywords = ["gzip", "compression", "decompression", "deflate", "rfc1952", "archive"]
@@ -11,7 +11,11 @@ keywords = ["gzip", "compression", "decompression", "deflate", "rfc1952", "archi
 [toolchain]
 rattle = "0.1.0"
 
+[policy]
+level = "used_functional"
+
 [dependencies]
 codec = "^0.1.0"
 common = "^0.1.0"
+format = "^0.1.0"
 crc32 = "^0.3.1"
