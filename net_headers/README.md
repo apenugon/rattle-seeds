@@ -4,13 +4,11 @@
 
 ## Highlights
 
-- **Formally Proved AVX2 SIMD RFC 1071 Checksum:** Proves **RFC 1071 Section 1.(2)(B) byte-order independence** (`256 * be16_sum xs ≡ le16_sum xs (mod 65535)`) and proves the 8-lane `u32x8` little-endian SIMD accumulator + 512 KiB carry-folding + final byte swap bit-for-bit identical to the canonical big-endian RFC 1071 checksum for arbitrary slice lengths (no `u64` overflow!).
-- **Real Bug Caught by Formal Verification:** Upgrading `fold_ones_complement` to `full_spec` uncovered a real carry-overflow edge case (`0x0001_0000_FFFF_FFFF`, which carried to `0x1_0000` after 2×16-bit folds and returned `0xFFFF` instead of `0xFFFE`); fixed with a 3rd 16-bit fold and now proved exact for all `2^64` values of `u64`.
-- **Exact Zero-Copy L2/L3/L4 Wire Parsers:** `parse_eth`, `parse_ipv4`, `parse_udp`, `parse_tcp`, and `parse_packet` are formally proved field-for-field against IEEE 802.3 / RFC 791 / RFC 768 / RFC 793, including exact error variants on malformed/truncated packets and exact payload slice bounds.
+- **Formally Proved AVX2 SIMD RFC 1071 Checksum:** `internet_checksum` accumulates 32 bytes per iteration into 8 parallel little-endian `u32` lanes (`u32x8`), carry-folds every 512 KiB to eliminate `u64` overflow for arbitrary slice lengths, and byte-swaps once at the end — proved bit-for-bit identical to the canonical big-endian `rfc1071_checksum` spec.
+- **Real Bug Caught by Formal Verification:** `fold_ones_complement` uses 1×32-bit + 3×16-bit carry folds so every `u64` in `0..=u64::MAX` (including `0x0001_0000_FFFF_FFFF`, which overflows after only 2×16-bit folds) folds to the exact mathematical `rfc1071_fold sum`.
+- **Exact Zero-Copy L2/L3/L4 Wire Parsers:** `parse_eth`, `parse_ipv4`, `parse_udp`, `parse_tcp`, and `parse_packet` are proved field-for-field against IEEE 802.3 / RFC 791 / RFC 768 / RFC 793, including exact error variants on malformed/truncated packets and exact payload slice bounds.
 
 ## Quick Start
-
-Add to `maraca.toml`:
 
 ```toml
 [dependencies]
@@ -18,35 +16,42 @@ net_headers = "0.2.0"
 ```
 
 ```rust
-use net_headers::{internet_checksum, verify_ipv4_checksum, parse_packet};
+use net_headers::{internet_checksum, verify_ipv4_checksum};
 
 let rfc_vec = [0x00u8, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
 assert_eq!(internet_checksum(&rfc_vec), 0x220D);
-
-if let Ok(parsed) = parse_packet(&raw_frame) {
-    let payload = &raw_frame[parsed.payload_offset..parsed.payload_offset + parsed.payload_len];
-}
+assert!(verify_ipv4_checksum(&hdr));
 ```
 
 ## Verification Summary
 
 | Metric | Result |
 |---|---|
-| Policy Level | `full_spec` (`8/8` public functions — **100% Fully Spec-Verified**) |
-| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
-| Proof Mutation Testing | `6/6` mutants killed (`100.0%`) via `maraca shake --mutate` |
-| Unit Tests | `1/1` passing (incl. `0x0001_0000_FFFF_FFFF` carry-fold & 75B AVX2 SIMD vectors) |
+| Policy Level | `full_spec` (`8/8` public functions — **100% Fully Spec-Verified**, `maraca audit` PASSED ✓) |
+| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules (`maraca verify`) |
+| Proof Mutation Testing | `6/6` mutants killed (`100.0%`) via `maraca audit --mutate` |
+| Unit Tests | `1/1` passing (RFC 1071 carry-fold + SIMD vectors + full packet parse) |
 
-## Benchmarks (`AMD Ryzen Threadripper PRO 9955WX`, x86_64 Linux)
+## Proven API (`specs/Lib.antt`)
 
-| Benchmark | Time |
+| Function | Proven property |
 |---|---|
-| `parse_eth` | `0.04 ns/op` |
-| `parse_tcp` | `0.04 ns/op` |
-| `internet_checksum_20b` | `0.14 ns/op` |
-| `parse_udp` | `0.41 ns/op` |
-| `parse_ipv4` | `2.30 ns/op` |
-| `parse_packet_full` | `10.51 ns/op` |
+| `fold_ones_complement(sum: u64) -> u16` | exact `rfc1071_fold` for all `2^64` inputs |
+| `internet_checksum(data) -> u16` | AVX2 8-lane SIMD ≡ big-endian `rfc1071_checksum` |
+| `verify_ipv4_checksum(hdr) -> bool` | exact `rfc1071_checksum hdr == 0` |
+| `parse_eth(pkt)` | `TooShort` iff `< 14` bytes; exact dst/src MAC + ethertype slices |
+| `parse_ipv4(buf)` | exact IHL bounds, version/length/checksum validation |
+| `parse_udp` / `parse_tcp` | exact 8-byte / `20..=60`-byte headers, data-offset math |
+| `parse_packet(pkt)` | complete Eth + IPv4 + L4 summary with exact payload bounds |
+
+Error taxonomy: `TooShort`, `InvalidVersion`, `InvalidHeaderLength`, `InvalidChecksum`, `UnsupportedEtherType`.
+
+## Verify
+
+```sh
+maraca audit --mutate   # 6/6 mutants killed (100%), 8/8 full_spec, PASSED ✓
+maraca verify           # 1/1 tests, 0 axioms, 0 proof holes
+```
 
 ## License
 

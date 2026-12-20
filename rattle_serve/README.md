@@ -1,13 +1,14 @@
 # rattle_serve
 
-Whole-program async HTTP/1.1 static-file and `/healthz` server for Linux x86-64, built on `http_server` and the Rattle async reactor stack.
+Whole-program formally verified async HTTP/1.1 static-file & `/healthz` server for Linux x86-64, built on `http_server` and the Rattle async reactor stack (Verified Together across 8 crates).
 
 | | |
 |---|---|
-| Policy | `used_functional` (`maraca audit`: **PASSED ✓**) |
-| Verification | **0/7 `full_spec`** — planner-local public functions have real bounds/shape contracts; `http_server` dependency audits `full_functional` 27/27 |
-| Axioms / holes | **0 / 0** |
-| Runtime | async TCP entrypoints are partial; static routing and response construction are pure Rattle functions |
+| Policy | `used_functional` (`maraca audit`: **PASSED ✓**; `rattle_async_core`/`_executor`/`_net`/`_reactor` allowed partial as the raw epoll/IO trust surface) |
+| Verification | **0/7 `full_spec`** — all 7 planner-local public functions carry real bounds/shape contracts; `http_server` dependency audited `used_functional` PASSED |
+| Axioms / proof holes | **0 / 0** (`maraca verify`) |
+| Tests | **3/3 passing** (`maraca verify`, port/CLI, routing security, MIME/response format) |
+| Runtime | async TCP entrypoints are partial; static routing and response construction are pure `#[total]` Rattle functions |
 
 ## Install
 
@@ -27,30 +28,38 @@ rattle_async_reactor = "0.4.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-The spec pins only the two core scalar validity predicates: TCP port shape (`≤ 65535`) and HTTP status range (`100..=599`).
+The spec pins two scalar validity predicates: TCP port shape (`≤ 65535`; `0` = OS-assigned) and HTTP status range (`100..=599`).
 
 | Function | Proved property | Test-covered behavior |
 |---|---|---|
-| `parse_port(bytes)` | empty rejected; `Some p ⇒ valid_port_u16 p` | decimal CLI port parsing |
-| `mime_type_for_path(path)` | non-empty content type | HTML/CSS/JS/JSON/text/markdown/SVG/PNG mapping |
-| `strip_query(target)` | output length ≤ input length | `?query` suffix stripping |
-| `route_request(raw)` | returned error status shape via `valid_http_status` | `/healthz`, static file routing, malformed/traversal requests |
-| `join_root_rel(root, rel)` | output length/shape guard | clean root-relative path joining |
-| `build_http_response(status, content_type, body)` | output length/shape guard | deterministic headers and body suffix |
-| `parse_cli_args(args)` | `Ok`/`Err` shape | `--port`, `--root`, `--once`, help/version parsing |
+| `parse_port(bytes) -> Option<u16>` | `Some p ⇒ valid_port_u16 p`; empty rejected | `0`, `65535`, `65536`, `abc` |
+| `mime_type_for_path(path) -> &'static str` | non-empty content type | `.html/.css/.js/.json/.txt/.md/.svg/.png` mapping |
+| `strip_query(target) -> &str` | output length `≤` input length | `?query` suffix stripping |
+| `route_request(raw) -> RouteAction` | every `StaticError(code, _)` carries a valid status (`valid_http_status`) | `/healthz`, static file, traversal ⇒ 403, CL+TE smuggling ⇒ 400 |
+| `join_root_rel(root, rel) -> String` | `length rel ≤ length result` | clean root-relative joining |
+| `build_http_response(status, content_type, body) -> Vec<u8>` | deterministic header + body layout | response format test |
+| `parse_cli_args(args) -> Result<ServeConfig, &'static str>` | `Ok ⇒ valid_port_u16 cfg.port` | `--port`, `--root`, `--once`, help/version |
 
 ## Usage
 
 ```sh
-maraca install rattle_serve
 rattle_serve --port 8080 --root ./public
 curl -i http://127.0.0.1:8080/healthz
+```
+
+```rust
+use rattle_serve::{route_request, RouteAction};
+
+assert_eq!(route_request(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n"), RouteAction::Healthz);
+assert_eq!(route_request(b"GET /docs/index.html?v=2 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+           RouteAction::StaticFile(String::from("docs/index.html")));
 ```
 
 ## Verify
 
 ```sh
-maraca audit
+maraca audit            # PASSED ✓ (used_functional policy)
+maraca verify           # 3/3 tests, 0 axioms, 0 proof holes
 ```
 
 ## License

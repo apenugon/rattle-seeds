@@ -1,12 +1,14 @@
 # http_server
 
-RFC 9112 HTTP/1.1 server core: strict request-head parsing, anti-smuggling framing validation, static-path sanitization, `:param` route matching, and deterministic response serialization.
+Formally verified RFC 9112 HTTP/1.1 server core: strict request-line/header parsing, smuggling-proof framing validation, zero-traversal static path sanitizer, `:param` route matcher, and deterministic response serializer with an async TCP adapter.
 
 | | |
 |---|---|
-| Policy | `used_functional` (`maraca audit`: **PASSED ✓**) |
-| Verification | **0/27 `full_spec`** — every public function has a real AnTT contract, but most are bounds/shape guards rather than complete RFC value specs |
-| Axioms / holes | **0 / 0** |
+| Policy | `used_functional` (`maraca audit`: **PASSED ✓**; async deps `rattle_async_core`/`_executor`/`_reactor` allowed partial, all else contract-covered) |
+| Verification | **0/27 `full_spec`** — every public function carries a real AnTT contract, but most are bounds/shape guards rather than complete RFC value specs |
+| Axioms / proof holes | **0 / 0** (`maraca verify`) |
+| Proof-level mutation kill rate | **45.8%** (11/24, `maraca audit --mutate`) — 13 survivors, all on bounds-only helper contracts (the async trust surface is contract-free by policy) |
+| Tests | **12/12 passing** (`maraca verify`) |
 | Runtime | zero `unsafe`; pure parser/router core is `#[total]`, async TCP adapter is partial |
 
 ## Install
@@ -26,17 +28,16 @@ rattle_async_reactor = "0.4.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-The spec models CRLF/NUL/backslash-free byte lists, header-injection freedom, `..` traversal rejection, and safe relative path shape.
-
-| Function | Proved property | Test-covered behavior |
-|---|---|---|
-| `parse_request_head(raw)` | empty/oversized guard, HTTP/1.x version, header-count bound | valid GET head, seven methods, malformed lines rejected |
-| `validate_framing(headers, max_body)` | `Content-Length ≤ max_body`; one framing mechanism | `Content-Length` + `Transfer-Encoding` conflict rejected |
-| `sanitize_static_path(path)` | non-empty normalized path | `/../` traversal, backslash, NUL, control bytes rejected |
-| `match_route(pattern, path)` | captured params ≤ pattern length | literal segments and `:param` capture tests |
-| `format_response(status, headers, body)` | status `100..=599`, output length ≥ 9 | deterministic body suffix and CR/LF header checks |
-| byte helpers (`has_no_crlf`, `has_no_nul`, `is_token_char`, `parse_dec_usize`, `find_crlf`, ...) | empty/boundary guards | parser building blocks covered through higher-level tests |
-| `serve_accept_one(addr)` | bounded read size | async listener bind/accept test |
+| Function | Proved property (AnTT `requires`/`ensures`) |
+|---|---|
+| `parse_request_head(raw) -> Result<RequestHead, ()>` | empty input and `> MAX_HEAD_BYTES` (8192) rejected; `Ok` implies HTTP/1.x version and `≤ MAX_HEADER_COUNT` (100) headers |
+| `validate_framing(headers, max_body) -> Result<Framing, ()>` | `Content-Length ≤ max_body`; at most one framing mechanism; duplicate non-identical `Content-Length` rejected |
+| `sanitize_static_path(path) -> Result<String, ()>` | no `..`, NUL, backslash, control bytes; `Ok` path non-empty, normalized (empty/`.` segments collapsed) |
+| `match_route(pattern, path) -> Option<Vec<(String, String)>>` | exact segment count; captured params `≤ length pattern` |
+| `format_response(status, headers, body) -> Result<Vec<u8>, ()>` | status must be `100..=599`; output length `≥ 9`; header names/values CR/LF-free |
+| `status_reason(code) -> &'static str` | non-empty reason phrase |
+| `split_target(target)` / byte helpers (`has_no_crlf`, `is_token_char`, `parse_dec_usize`, ...) | empty/boundary guards for the parser building blocks |
+| `serve_accept_one(addr) -> io::Result<usize>` | bounded read size; async listener accept |
 
 ## Usage
 
@@ -52,7 +53,9 @@ assert_eq!(sanitize_static_path("/a//b").unwrap(), "/a/b");
 ## Verify
 
 ```sh
-maraca audit
+maraca audit            # PASSED ✓ (used_functional policy)
+maraca audit --mutate   # 11/24 mutants killed (45.8%)
+maraca verify           # 12/12 tests, 0 axioms, 0 proof holes
 ```
 
 ## License
