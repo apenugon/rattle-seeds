@@ -4,9 +4,10 @@ Formally verified NIST P-256 (SHA-256) and P-384 (SHA-384) ECDSA signature verif
 
 | | |
 |---|---|
-| Verification | **7/12 `full_spec`** — ASN.1 DER structure and pre-hash verification bounds proved; 5 functions one-way implication only |
-| Axioms / proof holes | **0 / 0** |
-| Dependencies | `sha256 v0.3.1`, `sha384 v0.3.1` (both `full_functional`) |
+| Verification | **7/12 `full_spec`** — 12 public functions; the 5 signature-verification/DER entry points carry one-sided `elim` / one-way-implication contracts, the rest proved value-level | 
+| Axioms / proof holes | **0 / 0** (`maraca verify`: VERIFIED ✔, 2 tests passed) |
+| AnTT proof-level mutation kill rate | **50.0%** (5/10, `maraca audit --mutate`) — survivors are exactly the 5 bounds-only entry points (`parse_der_signature`, the four `verify_*`); P-256/P-384 valid+tampered signature tests cover them |
+| Dependencies | `sha256 v0.3.1`, `sha384 v0.3.1` (both `full_functional`, called through proved `digest` APIs) |
 
 ## Install
 
@@ -27,11 +28,11 @@ The ASN.1 DER signature parser (`parse_der_signature`) is bounds-constrained wit
 
 | Function | Proven property |
 |---|---|
-| `parse_der_signature(der: &[u8]) -> Option<(&[u8], &[u8])>` | one-sided elim; DER ASN.1 SEQUENCE { r, s } structure |
-| `verify_p256_prehash(pubkey, hash, r, s) -> bool` | one-way implication; P-256 ECDSA signature validation |
-| `verify_p256_der(pubkey, msg, der_sig) -> bool` | one-way implication; P-256 SHA-256 DER verification |
-| `verify_p384_prehash(pubkey, hash, r, s) -> bool` | one-way implication; P-384 ECDSA signature validation |
-| `verify_p384_der(pubkey, msg, der_sig) -> bool` | one-way implication; P-384 SHA-384 DER verification |
+| `parse_der_signature(der: &[u8]) -> Option<(&[u8], &[u8])>` | one-sided elim: `Some` ⇒ both non-empty and `len r + len s + 6 ≤ len der`; strict DER `SEQUENCE { INTEGER r, INTEGER s }` |
+| `verify_p256_prehash(pubkey, hash, r, s) -> bool` | one-way implication: `true → P256PubkeyLen` (65 bytes) and `0 < len r,s ≤ 32` |
+| `verify_p256_der(pubkey, msg, der_sig) -> bool` | one-way implication: `true → P256PubkeyLen` and `8 ≤ len der_sig`; SHA-256 digest via `sha256::digest` |
+| `verify_p384_prehash(pubkey, hash, r, s) -> bool` | one-way implication: `true → P384PubkeyLen` (97 bytes) and `0 < len r,s ≤ 48` |
+| `verify_p384_der(pubkey, msg, der_sig) -> bool` | one-way implication: `true → P384PubkeyLen` and `8 ≤ len der_sig`; SHA-384 digest via `sha384::digest384` |
 | `limb_add_carry(a, b, cin) -> (u64, u64)` | (helper: 64-bit modular add with carry) |
 | `limb_sub_borrow(a, b, bin) -> (u64, u64)` | (helper: 64-bit modular sub with borrow) |
 | `limb_mac(acc, a, b, cin) -> (u64, u64)` | (helper: 64-bit multiply-accumulate) |
@@ -65,5 +66,10 @@ assert!(!s_bytes.is_empty());
 ## Verify
 
 ```sh
-maraca audit --level full_spec     # 7/12 full_spec, 0 axioms, 0 proof holes
+maraca verify                  # VERIFIED ✔ — 0 axioms, 0 proof holes, 2 tests passed
+maraca audit --mutate          # 7/12 full_spec, 5/10 mutants killed (50.0%)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

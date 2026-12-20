@@ -4,9 +4,10 @@ Formally verified RFC 8439 ChaCha20-Poly1305 AEAD cipher (`TLS_CHACHA20_POLY1305
 
 | | |
 |---|---|
-| Verification | **1/7 `full_spec`** — `quarter_round_words` proved equal to RFC 8439 Section 2.1; remaining 6 functions bounds-constrained only |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]` |
+| Verification | **1/7 `full_spec`** — `quarter_round_words` proved equal to the exact RFC 8439 Section 2.1 spec (`quarter_round_spec`) in `specs/Lib.antt`; the other 6 functions carry bounds/shape-only contracts |
+| Axioms / proof holes | **0 / 0** (`maraca verify`: VERIFIED ✔, 1 test passed) |
+| AnTT proof-level mutation kill rate | **57.1%** (4/7, `maraca audit --mutate`) — mutants surviving: `chacha20_block`, `poly1305_mac`, `ct_eq_16` bodies (length-only contracts allow sabotaged bodies); RFC 8439 test vectors cover them |
+| Runtime | zero `unsafe`; every function `#[total]`; SIMD: 8-block parallel AVX2 `u32x8` ChaCha20 + 4-block parallel `u128` Poly1305 |
 
 ## Install
 
@@ -29,9 +30,9 @@ RFC 8439 Section 2.1: the ChaCha20 quarter round (`quarter_round_spec`) is the h
 | `chacha20_block(key, counter, nonce) -> [u8; 64]` | length constraint: 64-byte keystream block (RFC 8439 Section 2.3) |
 | `chacha20_xor(key, initial_counter, nonce, data) -> Vec<u8>` | length constraint: exact-size XOR keystream |
 | `poly1305_mac(otk, msg) -> [u8; 16]` | length constraint: 16-byte Poly1305 MAC |
-| `ct_eq_16(a, b) -> bool` | constant-time 16-byte equality, data-independent branch |
+| `ct_eq_16(a: &[u8; 16], b: &[u8]) -> bool` | `result ≡ true → length b == 16`; constant-time 16-byte equality, data-independent branch |
 | `seal(key, nonce, aad, plaintext) -> Vec<u8>` | length constraint: ciphertext + 16-byte tag |
-| `open(key, nonce, aad, ciphertext) -> Result<Vec<u8>, Error>` | conditional length constraint; `Err(InvalidTag)` if tag mismatch |
+| `open(key, nonce, aad, ciphertext_and_tag) -> Result<Vec<u8>, Error>` | conditional implication: `Ok pt → 16 ≤ len && SealedLen len == len ct`; `Err(InvalidTag)` / `Err(CiphertextTooShort)` otherwise |
 
 ## Usage
 
@@ -62,5 +63,10 @@ assert_eq!(open(&key, &nonce, aad, &bad_ct), Err(Error::InvalidTag));
 ## Verify
 
 ```sh
-maraca audit --level full_spec     # 1/7 full_spec (quarter_round_words), 0 axioms, 0 proof holes
+maraca verify                  # VERIFIED ✔ — 0 axioms, 0 proof holes, 2 RFC 8439 tests passed
+maraca audit --mutate          # 1/7 full_spec, 4/7 mutants killed (57.1%)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

@@ -7,7 +7,7 @@ Formally verified (**8/8 `full_spec`**) O(log N) binary buddy physical page-fram
 | Version | `0.2.0` (`maraca.toml`) |
 | Verification | **100% `full_spec` (8/8)** — `0` axioms, `0` proof holes |
 | Policy | `full_spec` (`require_proved = true`) |
-| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca audit --mutate`) |
 | Dependencies | None (zero-dep) |
 
 ## Installation
@@ -49,11 +49,11 @@ assert_eq!(ba.free_pages(), 1024);
 ## Verify Locally
 
 ```bash
-maraca shake --mutate  # 100% proof-level mutation kill rate (9/9)
-maraca audit           # 100% full_spec (8/8), 0 axioms, 0 proof holes
+maraca audit --mutate  # 100% proof-level mutation kill rate (9/9), 0 axioms, 0 proof holes
+maraca verify          # 8/8 full_spec, VERIFIED ✔, tests passed
 maraca bench           # run microbenchmarks
 ```
 
 ## License
 
-Apache-2.0
+Apache-2.0 — see [LICENSE](LICENSE).
