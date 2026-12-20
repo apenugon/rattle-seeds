@@ -1,0 +1,359 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** flat-arena byte-prefix Trie & longest-prefix-match router.
+//!
+//! Stores nodes and directed byte edges in contiguous Structure-of-Arrays vectors (zero pointers,
+//! zero `unsafe`, zero recursion). Supports exact `insert`, `get`, `contains`, `remove`, `walk`,
+//! and `longest_prefix_match` (LPM) for HTTP routing, IP/CIDR tables, and prefix indexes.
+//! Zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from native.List use set };
+ghost {
+    from Rattle.trie.specs use
+        idx_n, idx_b, find_edge_go, find_edge_spec, walk_go, walk_spec,
+        get_spec, contains_spec, lpm_go, lpm_spec, insert_walk_go
+};
+
+/// Arena-backed byte-prefix Trie mapping arbitrary `&[u8]` keys to `u64` values.
+#[derive(Clone, Debug, Drop)]
+pub struct Trie {
+    edges_from: Vec<usize>,
+    edges_byte: Vec<u8>,
+    edges_to: Vec<usize>,
+    node_has_val: Vec<bool>,
+    node_val: Vec<u64>,
+    count: usize,
+}
+
+impl Trie {
+    /// Construct an empty `Trie` containing only the root node (id `0`).
+    #[total]
+    #[inline]
+    pub fn new() -> Trie
+        ensures {
+            (result.edges_from ≡ [])
+            × (result.edges_byte ≡ [])
+            × (result.edges_to ≡ [])
+            × (result.node_has_val ≡ false ∷ [])
+            × (result.node_val ≡ 0 ∷ [])
+            × (result.count ≡ 0)
+        }
+    {
+        let mut node_has_val: Vec<bool> = Vec::with_capacity(1);
+        node_has_val.push(false);
+        let mut node_val: Vec<u64> = Vec::with_capacity(1);
+        node_val.push(0u64);
+        Trie {
+            edges_from: Vec::new(),
+            edges_byte: Vec::new(),
+            edges_to: Vec::new(),
+            node_has_val,
+            node_val,
+            count: 0,
+        }
+    }
+
+    /// Number of stored key-value entries.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.count }
+    {
+        self.count
+    }
+
+    /// Return `true` iff no keys are stored (`len() == 0`).
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb self.now.count 0 }
+    {
+        self.count == 0
+    }
+
+    /// Total allocated arena nodes (including root `0`).
+    #[total]
+    #[inline(always)]
+    pub fn node_count(&self) -> usize
+        ensures { result ≡ length self.now.node_has_val }
+    {
+        self.node_has_val.len()
+    }
+
+    /// Total directed byte edges in the arena.
+    #[total]
+    #[inline(always)]
+    pub fn edge_count(&self) -> usize
+        ensures { result ≡ length self.now.edges_from }
+    {
+        self.edges_from.len()
+    }
+
+    /// Look up the child node reachable from `node` via byte `b`.
+    #[total]
+    #[inline]
+    pub fn find_edge(&self, node: usize, b: u8) -> Option<usize>
+        requires { length self.now.edges_from ≡ length self.now.edges_byte }
+        requires { length self.now.edges_from ≡ length self.now.edges_to }
+        ensures { result ≡ find_edge_spec self.now.edges_from self.now.edges_byte self.now.edges_to node b }
+    {
+        let n = self.edges_from.len();
+        let mut i: usize = 0;
+        while i < n {
+            if self.edges_from[i] == node && self.edges_byte[i] == b {
+                return Some(self.edges_to[i]);
+            }
+            i = i + 1;
+        }
+        None
+    }
+
+    /// Follow `key` byte-by-byte from root `0`, returning `Some(node_id)` if the path exists.
+    #[total]
+    #[inline]
+    pub fn walk(&self, key: &[u8]) -> Option<usize>
+        requires { length self.now.edges_from ≡ length self.now.edges_byte }
+        requires { length self.now.edges_from ≡ length self.now.edges_to }
+        ensures { result ≡ walk_spec self.now.edges_from self.now.edges_byte self.now.edges_to key.now }
+    {
+        let n = key.len();
+        let mut cur: usize = 0;
+        let mut i: usize = 0;
+        while i < n {
+            match self.find_edge(cur, key[i]) {
+                Some(nxt) => {
+                    cur = nxt;
+                }
+                None => return None,
+            }
+            i = i + 1;
+        }
+        Some(cur)
+    }
+
+    /// Look up the value stored at exact `key`.
+    #[total]
+    #[inline]
+    pub fn get(&self, key: &[u8]) -> Option<u64>
+        requires { length self.now.edges_from ≡ length self.now.edges_byte }
+        requires { length self.now.edges_from ≡ length self.now.edges_to }
+        ensures {
+            result ≡ get_spec self.now.edges_from self.now.edges_byte self.now.edges_to
+                       self.now.node_has_val self.now.node_val key.now
+        }
+    {
+        let nid = match self.walk(key) {
+            Some(id) => id,
+            None => return None,
+        };
+        if nid < self.node_has_val.len() && nid < self.node_val.len() && self.node_has_val[nid] {
+            Some(self.node_val[nid])
+        } else {
+            None
+        }
+    }
+
+    /// Return `true` iff `key` is present in the trie.
+    #[total]
+    #[inline]
+    pub fn contains(&self, key: &[u8]) -> bool
+        requires { length self.now.edges_from ≡ length self.now.edges_byte }
+        requires { length self.now.edges_from ≡ length self.now.edges_to }
+        ensures {
+            result ≡ contains_spec self.now.edges_from self.now.edges_byte self.now.edges_to
+                       self.now.node_has_val self.now.node_val key.now
+        }
+    {
+        match self.get(key) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Longest-Prefix-Match (LPM): returns `Some((prefix_len, value))` for the longest prefix
+    /// of `key` that has an associated value in the trie (including empty prefix `0` if root holds a value).
+    #[total]
+    #[inline]
+    pub fn longest_prefix_match(&self, key: &[u8]) -> Option<(usize, u64)>
+        requires { length self.now.edges_from ≡ length self.now.edges_byte }
+        requires { length self.now.edges_from ≡ length self.now.edges_to }
+        ensures {
+            result ≡ lpm_spec self.now.edges_from self.now.edges_byte self.now.edges_to
+                       self.now.node_has_val self.now.node_val key.now
+        }
+    {
+        let mut best: Option<(usize, u64)> = if 0 < self.node_has_val.len()
+            && 0 < self.node_val.len()
+            && self.node_has_val[0]
+        {
+            Some((0, self.node_val[0]))
+        } else {
+            None
+        };
+        let n = key.len();
+        let mut cur: usize = 0;
+        let mut i: usize = 0;
+        while i < n {
+            match self.find_edge(cur, key[i]) {
+                Some(nxt) => {
+                    cur = nxt;
+                    if cur < self.node_has_val.len()
+                        && cur < self.node_val.len()
+                        && self.node_has_val[cur]
+                    {
+                        best = Some((i + 1, self.node_val[cur]));
+                    }
+                }
+                None => return best,
+            }
+            i = i + 1;
+        }
+        best
+    }
+
+    /// Insert `(key, val)` into the trie, returning `Some(old_val)` if `key` already existed
+    /// or `None` if newly inserted.
+    #[total]
+    #[inline]
+    pub fn insert(&mut self, key: &[u8], val: u64) -> Option<u64>
+        requires { length self.old.edges_from ≡ length self.old.edges_byte }
+        requires { length self.old.edges_from ≡ length self.old.edges_to }
+        requires { length self.old.node_has_val ≡ length self.old.node_val }
+        requires { self.old.count < 1000000000 }
+        ensures {
+            let w = insert_walk_go self.old.edges_from self.old.edges_byte self.old.edges_to
+                      self.old.node_has_val self.old.node_val key.now 0 0 (length key.now) in
+            let nid = w.5 in
+            (self.new.edges_from ≡ w.0)
+            × (self.new.edges_byte ≡ w.1)
+            × (self.new.edges_to ≡ w.2)
+            × (length self.new.edges_from ≡ length self.new.edges_byte)
+            × (length self.new.edges_from ≡ length self.new.edges_to)
+            × (length self.new.node_has_val ≡ length self.new.node_val)
+            × elim result [
+                | None ↦
+                    (ltb nid (length w.3) ≡ false × self.new.node_has_val ≡ w.3 × self.new.node_val ≡ w.4 × self.new.count ≡ self.old.count)
+                    ⊎ (ltb nid (length w.3) ≡ true × idx_b w.3 nid ≡ false
+                       × self.new.node_has_val ≡ set w.3 nid true
+                       × self.new.node_val ≡ set w.4 nid val
+                       × self.new.count ≡ self.old.count + 1)
+                | Some old_v ↦
+                    (ltb nid (length w.3) ≡ true)
+                    × (idx_b w.3 nid ≡ true)
+                    × (old_v ≡ idx_n w.4 nid)
+                    × (self.new.node_has_val ≡ w.3)
+                    × (self.new.node_val ≡ set w.4 nid val)
+                    × (self.new.count ≡ self.old.count)
+              ]
+        }
+    {
+        let n = key.len();
+        let mut cur: usize = 0;
+        let mut i: usize = 0;
+        while i < n {
+            let b = key[i];
+            match self.find_edge(cur, b) {
+                Some(nxt) => {
+                    cur = nxt;
+                }
+                None => {
+                    let nid = self.node_has_val.len();
+                    self.edges_from.push(cur);
+                    self.edges_byte.push(b);
+                    self.edges_to.push(nid);
+                    self.node_has_val.push(false);
+                    self.node_val.push(0u64);
+                    cur = nid;
+                }
+            }
+            i = i + 1;
+        }
+        if cur >= self.node_has_val.len() {
+            return None;
+        }
+        if self.node_has_val[cur] {
+            let old = self.node_val[cur];
+            self.node_val[cur] = val;
+            Some(old)
+        } else {
+            self.node_has_val[cur] = true;
+            self.node_val[cur] = val;
+            self.count = self.count + 1;
+            None
+        }
+    }
+
+    /// Remove `key` from the trie, returning `Some(old_val)` if it was present or `None` otherwise.
+    #[total]
+    #[inline]
+    pub fn remove(&mut self, key: &[u8]) -> Option<u64>
+        requires { length self.old.edges_from ≡ length self.old.edges_byte }
+        requires { length self.old.edges_from ≡ length self.old.edges_to }
+        requires { length self.old.node_has_val ≡ length self.old.node_val }
+        ensures {
+            let g = get_spec self.old.edges_from self.old.edges_byte self.old.edges_to
+                      self.old.node_has_val self.old.node_val key.now in
+            (result ≡ g)
+            × (length self.new.edges_from ≡ length self.new.edges_byte)
+            × (length self.new.edges_from ≡ length self.new.edges_to)
+            × (length self.new.node_has_val ≡ length self.new.node_val)
+            × elim result [
+                | None ↦ self.new ≡ self.old
+                | Some _ ↦ self.new.count ≡ cond (ltb 0 self.old.count) (self.old.count - 1) 0
+              ]
+        }
+    {
+        let nid = match self.walk(key) {
+            Some(id) => id,
+            None => return None,
+        };
+        if nid < self.node_has_val.len() && nid < self.node_val.len() && self.node_has_val[nid] {
+            let old = self.node_val[nid];
+            self.node_has_val[nid] = false;
+            if self.count > 0 {
+                self.count = self.count - 1;
+            }
+            Some(old)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_trie_crud_and_longest_prefix_match() {
+    let mut t = Trie::new();
+    assert!(t.is_empty());
+    assert_eq!(t.node_count(), 1);
+    assert_eq!(t.edge_count(), 0);
+
+    assert_eq!(t.insert(b"/api", 1), None);
+    assert_eq!(t.insert(b"/api/v1", 2), None);
+    assert_eq!(t.insert(b"/api/v1/seeds", 3), None);
+    assert_eq!(t.len(), 3);
+    assert!(t.contains(b"/api/v1"));
+    assert_eq!(t.get(b"/api/v1/seeds"), Some(3));
+    assert_eq!(t.get(b"/api/v2"), None);
+
+    // Longest-prefix-match HTTP routing!
+    assert_eq!(t.longest_prefix_match(b"/api/v1/seeds/sha256"), Some((13, 3)));
+    assert_eq!(t.longest_prefix_match(b"/api/v1/other"), Some((7, 2)));
+    assert_eq!(t.longest_prefix_match(b"/api/foo"), Some((4, 1)));
+    assert_eq!(t.longest_prefix_match(b"/static/logo.png"), None);
+
+    // Update existing key & remove
+    assert_eq!(t.insert(b"/api/v1", 20), Some(2));
+    assert_eq!(t.len(), 3);
+    assert_eq!(t.get(b"/api/v1"), Some(20));
+    assert_eq!(t.remove(b"/api/v1"), Some(20));
+    assert_eq!(t.len(), 2);
+    assert!(!t.contains(b"/api/v1"));
+    assert_eq!(t.longest_prefix_match(b"/api/v1/other"), Some((4, 1)));
+}

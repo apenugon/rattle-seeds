@@ -3,4 +3,183 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.virtqueue.crate.needs use
+    impl-SplitVirtqueue-new-loop-i-preserved-goal,
+    impl-SplitVirtqueue-new-returns-goal,
+    impl-SplitVirtqueue-add_chain-loop-k-preserved-goal,
+    impl-SplitVirtqueue-add_chain-returns-goal,
+    impl-SplitVirtqueue-walk_chain-loop-vi-init-goal,
+    impl-SplitVirtqueue-walk_chain-loop-vi-preserved-goal,
+    impl-SplitVirtqueue-walk_chain-returns-then-ci-len-goal,
+    impl-SplitVirtqueue-walk_chain-returns-then-deref-ne0-goal,
+    impl-SplitVirtqueue-walk_chain-returns-then-fl-eq0-goal,
+    impl-SplitVirtqueue-walk_chain-loop-rem-preserved-goal,
+    impl-SplitVirtqueue-walk_chain-returns-goal,
+    impl-SplitVirtqueue-free_chain-returns-then-ci-len-goal,
+    impl-SplitVirtqueue-free_chain-returns-then-deref-eq0-goal,
+    impl-SplitVirtqueue-free_chain-returns-then-fl-eq0-goal,
+    impl-SplitVirtqueue-free_chain-loop-rem-preserved-goal,
+    impl-SplitVirtqueue-free_chain-returns-goal
+from Rattle.virtqueue.specs use
+    NO_DESC_SPEC, VRING_NEXT_SPEC, idx_nat, sat_inc_u16, init_next_go,
+    walk_idx_go, free_chain_go
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, replicate, set
+from std.Bool use cond, not
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+len_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+get_elem_set_eq : (xs : List ℕ) (i v : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ some v
+get_elem_set_eq [] _ _ h = absurd (grind only h)
+get_elem_set_eq (_ ∷ _) zero _ _ = refl
+get_elem_set_eq (_ ∷ xs) (suc i) v h = get_elem_set_eq xs i v (grind only h)
+
+rep_zero_snoc : (n : ℕ) → replicate {A = ℕ} n 0 ++ (0 ∷ []) ≡ replicate {A = ℕ} (n + 1) 0
+unfolding native.List.replicate
+rep_zero_snoc zero = refl
+rep_zero_snoc (suc n) = grind only (rep_zero_snoc n)
+
+len_rep : (n : ℕ) → length (replicate {A = ℕ} n 0) ≡ n
+unfolding native.List.replicate
+len_rep zero = refl
+len_rep (suc n) = grind only (len_rep n)
+
+walk_idx_out_shift : (qs : ℕ) (flags nexts vis : List ℕ) (cur : ℕ) (o1 o2 : List ℕ) (rem : ℕ)
+  → length o1 ≡ length o2
+  → let r1 = walk_idx_go qs flags nexts vis cur o1 rem in
+    let r2 = walk_idx_go qs flags nexts vis cur o2 rem in
+    (r1.0 ≡ r2.0) × (length r1.1 ≡ length r2.1)
+unfolding walk_idx_go
+walk_idx_out_shift _ _ _ _ _ _ _ zero h = (refl, h)
+walk_idx_out_shift qs flags nexts vis cur o1 o2 (suc rem) h =
+  let hl1 = len_append o1 (cur ∷ []) in
+  let hl2 = len_append o2 (cur ∷ []) in
+  let ih = walk_idx_out_shift qs flags nexts (set vis cur 1) (idx_nat nexts cur) (o1 ++ (cur ∷ [])) (o2 ++ (cur ∷ [])) rem (grind only (h, hl1, hl2)) in
+  grind only (h, hl1, hl2, ih)
+
+init_next_step : (n i rem : ℕ) → 0 < rem
+  → init_next_go n i rem ≡ cond (ltb (i + 1) n) (i + 1) NO_DESC_SPEC ∷ init_next_go n (i + 1) (rem - 1)
+unfolding init_next_go
+init_next_step _ _ zero h = absurd (grind only h)
+init_next_step _ _ (suc _) _ = grind
+
+walk_idx_step : (qs : ℕ) (flags nexts vis : List ℕ) (cur : ℕ) (out : List ℕ) (rem : ℕ) → 0 < rem
+  → walk_idx_go qs flags nexts vis cur out rem ≡
+      cond (leb qs cur) (1, out)
+        (cond (leb (length vis) cur) (1, out)
+          (cond (leb (length flags) cur) (1, out)
+            (cond (not (eqb (idx_nat vis cur) 0)) (2, out)
+              (let nvis = set vis cur 1 in
+               let nout = out ++ (cur ∷ []) in
+               let fl = idx_nat flags cur in
+               let nx = idx_nat nexts cur in
+               cond (eqb (bit_and fl VRING_NEXT_SPEC) 0)
+                 (0, nout)
+                 (walk_idx_go qs flags nexts nvis nx nout (rem - 1))))))
+unfolding walk_idx_go
+walk_idx_step _ _ _ _ _ _ zero h = absurd (grind only h)
+walk_idx_step _ _ _ _ _ _ (suc _) _ = grind
+
+free_chain_step : (qs : ℕ) (flags nexts allocs : List ℕ) (fh nf cur freed rem : ℕ) → 0 < rem
+  → free_chain_go qs flags nexts allocs fh nf cur freed rem ≡
+      cond (leb qs cur) (1, freed, allocs, fh, nf)
+        (cond (leb (length flags) cur) (1, freed, allocs, fh, nf)
+          (cond (leb (length allocs) cur) (1, freed, allocs, fh, nf)
+            (cond (eqb (idx_nat allocs cur) 0) (3, freed, allocs, fh, nf)
+              (let fl = idx_nat flags cur in
+               let nx = idx_nat nexts cur in
+               let nalloc = set allocs cur 0 in
+               let nflags = set flags cur 0 in
+               let nnexts = set nexts cur fh in
+               let nnf = sat_inc_u16 nf in
+               let nfreed = freed + 1 in
+               cond (eqb (bit_and fl VRING_NEXT_SPEC) 0)
+                 (0, nfreed, nalloc, cur, nnf)
+                 (free_chain_go qs nflags nnexts nalloc cur nnf nx nfreed (rem - 1))))))
+unfolding free_chain_go
+free_chain_step _ _ _ _ _ _ _ _ zero h = absurd (grind only h)
+free_chain_step _ _ _ _ _ _ _ _ (suc _) _ = grind
+
+pub impl-SplitVirtqueue-new-loop-i-preserved : impl-SplitVirtqueue-new-loop-i-preserved-goal {𝓁}
+impl-SplitVirtqueue-new-loop-i-preserved known =
+  grind (init_next_step, len_append, list_append_assoc)
+
+pub impl-SplitVirtqueue-new-returns : impl-SplitVirtqueue-new-returns-goal {𝓁}
+unfolding init_next_go
+impl-SplitVirtqueue-new-returns known = grind (list_append_nil)
+
+pub impl-SplitVirtqueue-add_chain-loop-k-preserved : impl-SplitVirtqueue-add_chain-loop-k-preserved-goal {𝓁}
+impl-SplitVirtqueue-add_chain-loop-k-preserved known = grind (len_set)
+
+pub impl-SplitVirtqueue-add_chain-returns : impl-SplitVirtqueue-add_chain-returns-goal {𝓁}
+impl-SplitVirtqueue-add_chain-returns known = grind (get_elem_set_eq)
+
+pub impl-SplitVirtqueue-walk_chain-loop-vi-init : impl-SplitVirtqueue-walk_chain-loop-vi-init-goal {𝓁}
+unfolding native.List.replicate
+impl-SplitVirtqueue-walk_chain-loop-vi-init known = grind
+
+pub impl-SplitVirtqueue-walk_chain-loop-vi-preserved : impl-SplitVirtqueue-walk_chain-loop-vi-preserved-goal {𝓁}
+impl-SplitVirtqueue-walk_chain-loop-vi-preserved known = grind (rep_zero_snoc, len_rep)
+
+pub impl-SplitVirtqueue-walk_chain-returns-then-ci-len : impl-SplitVirtqueue-walk_chain-returns-then-ci-len-goal {𝓁}
+impl-SplitVirtqueue-walk_chain-returns-then-ci-len known = grind (walk_idx_step)
+
+pub impl-SplitVirtqueue-walk_chain-returns-then-deref-ne0 : impl-SplitVirtqueue-walk_chain-returns-then-deref-ne0-goal {𝓁}
+impl-SplitVirtqueue-walk_chain-returns-then-deref-ne0 known = grind (walk_idx_step)
+
+pub impl-SplitVirtqueue-walk_chain-returns-then-fl-eq0 : impl-SplitVirtqueue-walk_chain-returns-then-fl-eq0-goal {𝓁}
+impl-SplitVirtqueue-walk_chain-returns-then-fl-eq0 known =
+  let hs = walk_idx_step known.qs.result known.args.self.now.desc_flags known.args.self.now.desc_next known.loop-rem.visited known.loop-rem.cur (replicate (length known.loop-rem.out) 0) known.loop-rem.rem (grind) in
+  grind (hs, len_append, len_rep)
+
+pub impl-SplitVirtqueue-walk_chain-loop-rem-preserved : impl-SplitVirtqueue-walk_chain-loop-rem-preserved-goal {𝓁}
+impl-SplitVirtqueue-walk_chain-loop-rem-preserved known =
+  let hs = walk_idx_step known.qs.result known.args.self.now.desc_flags known.args.self.now.desc_next known.loop-rem.visited known.loop-rem.cur (replicate (length known.loop-rem.out) 0) known.loop-rem.rem (grind) in
+  let hsh = walk_idx_out_shift known.qs.result known.args.self.now.desc_flags known.args.self.now.desc_next (set known.loop-rem.visited known.ci.result 1) known.element-value-4.value
+              (replicate (length known.loop-rem.out) 0 ++ (known.loop-rem.cur ∷ []))
+              (replicate (length known.loop-rem.out + 1) 0)
+              (known.loop-rem.rem - 1) (grind (len_append, len_rep)) in
+  grind (hs, hsh, len_set, len_append)
+
+pub impl-SplitVirtqueue-walk_chain-returns : impl-SplitVirtqueue-walk_chain-returns-goal {𝓁}
+unfolding walk_idx_go
+impl-SplitVirtqueue-walk_chain-returns known = grind
+
+pub impl-SplitVirtqueue-free_chain-returns-then-ci-len : impl-SplitVirtqueue-free_chain-returns-then-ci-len-goal {𝓁}
+impl-SplitVirtqueue-free_chain-returns-then-ci-len known = grind (free_chain_step)
+
+pub impl-SplitVirtqueue-free_chain-returns-then-deref-eq0 : impl-SplitVirtqueue-free_chain-returns-then-deref-eq0-goal {𝓁}
+impl-SplitVirtqueue-free_chain-returns-then-deref-eq0 known = grind (free_chain_step)
+
+pub impl-SplitVirtqueue-free_chain-returns-then-fl-eq0 : impl-SplitVirtqueue-free_chain-returns-then-fl-eq0-goal {𝓁}
+impl-SplitVirtqueue-free_chain-returns-then-fl-eq0 known = grind (free_chain_step)
+
+pub impl-SplitVirtqueue-free_chain-loop-rem-preserved : impl-SplitVirtqueue-free_chain-loop-rem-preserved-goal {𝓁}
+impl-SplitVirtqueue-free_chain-loop-rem-preserved known =
+  let hs = free_chain_step known.qs.result known.loop-rem.self-desc_flags known.loop-rem.self-desc_next known.loop-rem.self-desc_allocated known.loop-rem.self-free_head known.loop-rem.self-num_free known.loop-rem.cur known.loop-rem.freed known.loop-rem.rem (grind) in
+  grind (hs, len_set)
+
+pub impl-SplitVirtqueue-free_chain-returns : impl-SplitVirtqueue-free_chain-returns-goal {𝓁}
+unfolding free_chain_go
+impl-SplitVirtqueue-free_chain-returns known = grind

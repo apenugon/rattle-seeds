@@ -1,0 +1,145 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.trie.crate.needs use
+    impl-Trie-find_edge-returns-then-deref-b-goal,
+    impl-Trie-find_edge-loop-i-preserved-goal,
+    impl-Trie-find_edge-returns-goal,
+    impl-Trie-walk-returns-in-None-goal,
+    impl-Trie-walk-loop-i-preserved-goal,
+    impl-Trie-walk-returns-goal,
+    impl-Trie-longest_prefix_match-returns-in-None-goal,
+    impl-Trie-longest_prefix_match-loop-i-preserved-goal,
+    impl-Trie-longest_prefix_match-returns-goal,
+    impl-Trie-insert-loop-i-preserved-goal,
+    impl-Trie-insert-returns-then-cur-len-goal,
+    impl-Trie-insert-returns-goal
+from Rattle.trie.specs use
+    idx_n, idx_b, find_edge_go, find_edge_spec, walk_go, lpm_go, insert_walk_go
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use Bool, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+len_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+find_edge_step : (ef eb et : List ℕ) (node b i rem : ℕ) → 0 < rem
+  → find_edge_go ef eb et node b i rem ≡
+      cond (eqb (idx_n ef i) node && eqb (idx_n eb i) b)
+        (some (idx_n et i))
+        (find_edge_go ef eb et node b (i + 1) (rem - 1))
+unfolding find_edge_go
+find_edge_step _ _ _ _ _ _ zero h = absurd (grind only h)
+find_edge_step _ _ _ _ _ _ (suc _) _ = grind
+
+walk_step : (ef eb et key : List ℕ) (cur i rem : ℕ) → 0 < rem
+  → walk_go ef eb et key cur i rem ≡
+      elim (find_edge_spec ef eb et cur (idx_n key i)) [
+        | none ↦ none
+        | some nxt ↦ walk_go ef eb et key nxt (i + 1) (rem - 1)
+      ]
+unfolding walk_go
+walk_step _ _ _ _ _ _ zero h = absurd (grind only h)
+walk_step _ _ _ _ _ _ (suc _) _ = grind
+
+lpm_step : (ef eb et : List ℕ) (hv : List Bool) (vs key : List ℕ) (cur : ℕ) (best : Option (ℕ × ℕ)) (i rem : ℕ) → 0 < rem
+  → lpm_go ef eb et hv vs key cur best i rem ≡
+      elim (find_edge_spec ef eb et cur (idx_n key i)) [
+        | none ↦ best
+        | some nxt ↦
+            let nb = cond (ltb nxt (length hv) && ltb nxt (length vs) && idx_b hv nxt)
+                       (some (i + 1, idx_n vs nxt))
+                       best in
+            lpm_go ef eb et hv vs key nxt nb (i + 1) (rem - 1)
+      ]
+unfolding lpm_go
+lpm_step _ _ _ _ _ _ _ _ _ zero h = absurd (grind only h)
+lpm_step _ _ _ _ _ _ _ _ _ (suc _) _ = grind
+
+insert_step : (ef eb et : List ℕ) (hv : List Bool) (vs key : List ℕ) (cur i rem : ℕ) → 0 < rem
+  → insert_walk_go ef eb et hv vs key cur i rem ≡
+      let b = idx_n key i in
+      elim (find_edge_spec ef eb et cur b) [
+        | some nxt ↦ insert_walk_go ef eb et hv vs key nxt (i + 1) (rem - 1)
+        | none ↦
+            let nid = length hv in
+            insert_walk_go
+              (ef ++ (cur ∷ []))
+              (eb ++ (b ∷ []))
+              (et ++ (nid ∷ []))
+              (hv ++ (false ∷ []))
+              (vs ++ (0 ∷ []))
+              key nid (i + 1) (rem - 1)
+      ]
+unfolding insert_walk_go
+insert_step _ _ _ _ _ _ _ _ zero h = absurd (grind only h)
+insert_step _ _ _ _ _ _ _ _ (suc _) _ = grind
+
+pub impl-Trie-find_edge-returns-then-deref-b : impl-Trie-find_edge-returns-then-deref-b-goal {𝓁}
+impl-Trie-find_edge-returns-then-deref-b known =
+  let hs = find_edge_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.node known.args.b known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-find_edge-loop-i-preserved : impl-Trie-find_edge-loop-i-preserved-goal {𝓁}
+impl-Trie-find_edge-loop-i-preserved known =
+  let hs = find_edge_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.node known.args.b known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-find_edge-returns : impl-Trie-find_edge-returns-goal {𝓁}
+unfolding find_edge_go
+impl-Trie-find_edge-returns known = grind
+
+pub impl-Trie-walk-returns-in-None : impl-Trie-walk-returns-in-None-goal {𝓁}
+impl-Trie-walk-returns-in-None known =
+  let hs = walk_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.key.now known.loop-i.cur known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-walk-loop-i-preserved : impl-Trie-walk-loop-i-preserved-goal {𝓁}
+impl-Trie-walk-loop-i-preserved known =
+  let hs = walk_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.key.now known.loop-i.cur known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-walk-returns : impl-Trie-walk-returns-goal {𝓁}
+unfolding walk_go
+impl-Trie-walk-returns known = grind
+
+pub impl-Trie-longest_prefix_match-returns-in-None : impl-Trie-longest_prefix_match-returns-in-None-goal {𝓁}
+impl-Trie-longest_prefix_match-returns-in-None known =
+  let hs = lpm_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.self.now.node_has_val known.args.self.now.node_val known.args.key.now known.loop-i.cur known.loop-i.best known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-longest_prefix_match-loop-i-preserved : impl-Trie-longest_prefix_match-loop-i-preserved-goal {𝓁}
+impl-Trie-longest_prefix_match-loop-i-preserved known =
+  let hs = lpm_step known.args.self.now.edges_from known.args.self.now.edges_byte known.args.self.now.edges_to known.args.self.now.node_has_val known.args.self.now.node_val known.args.key.now known.loop-i.cur known.loop-i.best known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-Trie-longest_prefix_match-returns : impl-Trie-longest_prefix_match-returns-goal {𝓁}
+unfolding lpm_go
+impl-Trie-longest_prefix_match-returns known = grind
+
+pub impl-Trie-insert-loop-i-preserved : impl-Trie-insert-loop-i-preserved-goal {𝓁}
+impl-Trie-insert-loop-i-preserved known =
+  let hs = insert_step known.loop-i.self-edges_from known.loop-i.self-edges_byte known.loop-i.self-edges_to known.loop-i.self-node_has_val known.loop-i.self-node_val known.args.key.now known.loop-i.cur known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs, len_append)
+
+pub impl-Trie-insert-returns-then-cur-len : impl-Trie-insert-returns-then-cur-len-goal {𝓁}
+unfolding insert_walk_go
+impl-Trie-insert-returns-then-cur-len known = grind
+
+pub impl-Trie-insert-returns : impl-Trie-insert-returns-goal {𝓁}
+unfolding insert_walk_go
+impl-Trie-insert-returns known = grind (len_set)

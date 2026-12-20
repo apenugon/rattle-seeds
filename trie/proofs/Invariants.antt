@@ -1,0 +1,56 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.trie.crate.given use
+    impl-Trie-find_edge-given,
+    impl-Trie-walk-given,
+    impl-Trie-longest_prefix_match-given,
+    impl-Trie-insert-given
+from Rattle.trie.specs use
+    find_edge_go, walk_go, lpm_go, insert_walk_go
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-Trie-find_edge : impl-Trie-find_edge-given {𝓁, _}
+impl-Trie-find_edge = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (find_edge_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.node now.args.b now.i (now.n - now.i)
+        ≡ find_edge_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.node now.args.b 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-Trie-walk : impl-Trie-walk-given {𝓁, _}
+impl-Trie-walk = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (walk_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.key.now now.cur now.i (now.n - now.i)
+        ≡ walk_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.key.now 0 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-Trie-longest_prefix_match : impl-Trie-longest_prefix_match-given {𝓁, _}
+impl-Trie-longest_prefix_match = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (lpm_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.self.now.node_has_val now.args.self.now.node_val now.args.key.now now.cur now.best now.i (now.n - now.i)
+        ≡ lpm_go now.args.self.now.edges_from now.args.self.now.edges_byte now.args.self.now.edges_to now.args.self.now.node_has_val now.args.self.now.node_val now.args.key.now 0 now.best-initial 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-Trie-insert : impl-Trie-insert-given {𝓁, _}
+impl-Trie-insert = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.self.old.edges_from ≡ length now.self.old.edges_byte)
+    × (length now.self.old.edges_from ≡ length now.self.old.edges_to)
+    × (length now.self.old.node_has_val ≡ length now.self.old.node_val)
+    × (now.self.old.count ≡ now.args.self.old.count)
+    × (insert_walk_go now.self.old.edges_from now.self.old.edges_byte now.self.old.edges_to now.self.old.node_has_val now.self.old.node_val now.args.key.now now.cur now.i (now.n - now.i)
+        ≡ insert_walk_go now.args.self.old.edges_from now.args.self.old.edges_byte now.args.self.old.edges_to now.args.self.old.node_has_val now.args.self.old.node_val now.args.key.now 0 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}

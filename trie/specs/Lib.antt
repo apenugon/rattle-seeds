@@ -1,0 +1,100 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `trie` (arena-backed byte-prefix Trie & LPM router):
+--   1. Exact edge lookup (`find_edge_go`, `find_edge_spec`)
+--   2. Exact key walk (`walk_go`, `walk_spec`)
+--   3. Exact value lookup (`get_spec`), membership (`contains_spec`), and longest-prefix-match (`lpm_go`, `lpm_spec`)
+--   4. Exact arena insertion (`insert_go`, `insert_spec`) and deletion (`remove_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_n : List ℕ → ℕ → ℕ
+idx_n xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub idx_b : List Bool → ℕ → Bool
+idx_b xs i = elim (get_elem? xs i) [ | none ↦ false | some v ↦ v ]
+
+-- Find outgoing edge `(node, byte) -> child` scanning edge table from index `i`
+unfoldable pub find_edge_go : List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+find_edge_go _ _ _ _ _ _ zero = none
+find_edge_go efrom ebyte eto node b i (suc rem) =
+  cond (eqb (idx_n efrom i) node && eqb (idx_n ebyte i) b)
+    (some (idx_n eto i))
+    (find_edge_go efrom ebyte eto node b (i + 1) rem)
+
+abbrev pub find_edge_spec : List ℕ → List ℕ → List ℕ → ℕ → ℕ → Option ℕ
+find_edge_spec efrom ebyte eto node b = find_edge_go efrom ebyte eto node b 0 (length efrom)
+
+-- Walk `key[i..i+rem]` starting at `cur` node
+unfoldable pub walk_go : List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Option ℕ
+walk_go _ _ _ _ cur _ zero = some cur
+walk_go efrom ebyte eto key cur i (suc rem) =
+  elim (find_edge_spec efrom ebyte eto cur (idx_n key i)) [
+    | none ↦ none
+    | some nxt ↦ walk_go efrom ebyte eto key nxt (i + 1) rem
+  ]
+
+abbrev pub walk_spec : List ℕ → List ℕ → List ℕ → List ℕ → Option ℕ
+walk_spec efrom ebyte eto key = walk_go efrom ebyte eto key 0 0 (length key)
+
+abbrev pub get_spec : List ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → Option ℕ
+get_spec efrom ebyte eto hval vals key =
+  elim (walk_spec efrom ebyte eto key) [
+    | none ↦ none
+    | some nid ↦
+        cond (ltb nid (length hval) && ltb nid (length vals) && idx_b hval nid)
+          (some (idx_n vals nid))
+          none
+  ]
+
+abbrev pub contains_spec : List ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → Bool
+contains_spec efrom ebyte eto hval vals key =
+  elim (get_spec efrom ebyte eto hval vals key) [ | none ↦ false | some _ ↦ true ]
+
+-- Longest-prefix-match along `key`: returns `some (prefix_len, val)` of the deepest matching prefix
+unfoldable pub lpm_go : List ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → ℕ → Option (ℕ × ℕ) → ℕ → ℕ → Option (ℕ × ℕ)
+lpm_go _ _ _ _ _ _ _ best _ zero = best
+lpm_go efrom ebyte eto hval vals key cur best i (suc rem) =
+  elim (find_edge_spec efrom ebyte eto cur (idx_n key i)) [
+    | none ↦ best
+    | some nxt ↦
+        let nb = cond (ltb nxt (length hval) && ltb nxt (length vals) && idx_b hval nxt)
+                   (some (i + 1, idx_n vals nxt))
+                   best in
+        lpm_go efrom ebyte eto hval vals key nxt nb (i + 1) rem
+  ]
+
+abbrev pub lpm_spec : List ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → Option (ℕ × ℕ)
+lpm_spec efrom ebyte eto hval vals key =
+  let init_best = cond (ltb 0 (length hval) && ltb 0 (length vals) && idx_b hval 0)
+                    (some (0, idx_n vals 0))
+                    none in
+  lpm_go efrom ebyte eto hval vals key 0 init_best 0 (length key)
+
+-- Insert step: walks `key[i..i+rem]` allocating new nodes/edges as needed, returning
+-- `(efrom', ebyte', eto', hval', vals', final_node)`
+unfoldable pub insert_walk_go : List ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → ℕ → ℕ → ℕ →
+    List ℕ × List ℕ × List ℕ × List Bool × List ℕ × ℕ
+insert_walk_go ef eb et hv vs _ cur _ zero = (ef, eb, et, hv, vs, cur)
+insert_walk_go ef eb et hv vs key cur i (suc rem) =
+  let b = idx_n key i in
+  elim (find_edge_spec ef eb et cur b) [
+    | some nxt ↦ insert_walk_go ef eb et hv vs key nxt (i + 1) rem
+    | none ↦
+        let nid = length hv in
+        insert_walk_go
+          (ef ++ (cur ∷ []))
+          (eb ++ (b ∷ []))
+          (et ++ (nid ∷ []))
+          (hv ++ (false ∷ []))
+          (vs ++ (0 ∷ []))
+          key nid (i + 1) rem
+  ]

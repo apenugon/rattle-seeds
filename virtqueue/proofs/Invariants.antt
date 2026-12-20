@@ -1,0 +1,84 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.virtqueue.crate.given use
+    impl-SplitVirtqueue-new-given,
+    impl-SplitVirtqueue-add_chain-given,
+    impl-SplitVirtqueue-walk_chain-given,
+    impl-SplitVirtqueue-free_chain-given
+from Rattle.virtqueue.specs use
+    init_next_go, walk_idx_go, free_chain_go
+from native.List use length, replicate
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub impl-SplitVirtqueue-new : impl-SplitVirtqueue-new-given {𝓁, _}
+impl-SplitVirtqueue-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.desc_addr ≡ now.i)
+    × (length now.desc_len ≡ now.i)
+    × (length now.desc_flags ≡ now.i)
+    × (length now.desc_next ≡ now.i)
+    × (length now.avail_ring ≡ now.i)
+    × (length now.used_ring_id ≡ now.i)
+    × (length now.used_ring_len ≡ now.i)
+    × (length now.desc_allocated ≡ now.i)
+    × (now.desc_next ++ init_next_go now.n now.i (now.n - now.i) ≡ init_next_go now.n 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-SplitVirtqueue-add_chain : impl-SplitVirtqueue-add_chain-given {𝓁, _}
+impl-SplitVirtqueue-add_chain = record {
+  loop-k = λ now.
+    (now.k ≤ now.count)
+    × (now.self.old.qsize ≡ now.args.self.old.qsize)
+    × (now.self.old.avail_idx ≡ now.args.self.old.avail_idx)
+    × (now.self.old.avail_ring ≡ now.args.self.old.avail_ring)
+    × (now.self.old.num_free + now.k ≡ now.args.self.old.num_free)
+    × (length now.self.old.desc_addr ≡ length now.args.self.old.desc_addr)
+    × (length now.self.old.desc_len ≡ length now.args.self.old.desc_len)
+    × (length now.self.old.desc_flags ≡ length now.args.self.old.desc_flags)
+    × (length now.self.old.desc_next ≡ length now.args.self.old.desc_next)
+    × (length now.self.old.desc_allocated ≡ length now.args.self.old.desc_allocated)
+    × (0 < now.k → now.head < now.orig_qsize)
+    × (0 < now.k → now.prev < now.orig_qsize);
+  loop-k-measure = λ now. now.count - now.k;
+}
+
+abbrev pub impl-SplitVirtqueue-walk_chain : impl-SplitVirtqueue-walk_chain-given {𝓁, _}
+impl-SplitVirtqueue-walk_chain = record {
+  loop-vi = λ now.
+    (now.vi ≤ now.qs)
+    × (now.visited ≡ replicate now.vi 0)
+    × (length now.visited ≡ now.vi);
+  loop-vi-measure = λ now. now.qs - now.vi;
+  loop-rem = λ now.
+    (now.rem ≤ now.qs)
+    × (length now.visited ≡ now.qs)
+    × (length now.out + now.rem ≡ now.qs)
+    × (let w0 = walk_idx_go now.qs now.args.self.now.desc_flags now.args.self.now.desc_next (replicate now.qs 0) now.args.head [] now.qs in
+       let wc = walk_idx_go now.qs now.args.self.now.desc_flags now.args.self.now.desc_next now.visited now.cur (replicate (length now.out) 0) now.rem in
+       (wc.0 ≡ w0.0) × (length wc.1 ≡ length w0.1));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub impl-SplitVirtqueue-free_chain : impl-SplitVirtqueue-free_chain-given {𝓁, _}
+impl-SplitVirtqueue-free_chain = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.qs)
+    × (now.freed + now.rem ≡ now.qs)
+    × (now.self.old.qsize ≡ now.args.self.old.qsize)
+    × (length now.self.old.desc_flags ≡ length now.args.self.old.desc_flags)
+    × (length now.self.old.desc_addr ≡ length now.args.self.old.desc_addr)
+    × (length now.self.old.desc_len ≡ length now.args.self.old.desc_len)
+    × (length now.self.old.desc_next ≡ length now.args.self.old.desc_next)
+    × (length now.self.old.desc_allocated ≡ length now.args.self.old.desc_allocated)
+    × (free_chain_go now.qs now.self.old.desc_flags now.self.old.desc_next now.self.old.desc_allocated now.self.old.free_head now.self.old.num_free now.cur now.freed now.rem
+        ≡ free_chain_go now.qs now.args.self.old.desc_flags now.args.self.old.desc_next now.args.self.old.desc_allocated now.args.self.old.free_head now.args.self.old.num_free now.args.head 0 now.qs);
+  loop-rem-measure = λ now. now.rem;
+}

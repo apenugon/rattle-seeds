@@ -1,11 +1,134 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use bit_and, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+-- Complete mathematical VirtIO 1.2 Split Virtqueue specification (`virtqueue v0.2.0`):
+--   1. Exact `ValidQueueSize` / `ValidDescIdx` / `valid_qsize_bool`
+--   2. Exact `alloc_desc_ok`, `free_desc_tag`, `push_used_ok`, `pop_used_ok`
+--   3. Exact cycle-safe descriptor chain walker (`walk_chain_go`, `walk_chain_spec`)
+--   4. Exact `free_chain_go` (descriptor chain reclamation count & error tag)
+--   5. Exact `add_chain` pre-validation & state transition specification
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, replicate, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub NO_DESC_SPEC : ℕ
+NO_DESC_SPEC = 65535
+
+abbrev pub U16_MOD : ℕ
+U16_MOD = 65536
+
+abbrev pub VRING_NEXT_SPEC : ℕ
+VRING_NEXT_SPEC = 1
 
 abbrev pub ValidQueueSize : ℕ → Type 0
 ValidQueueSize n = (2 ≤ n) × (n ≤ 4096) × (bit_and n (n - 1) ≡ 0)
 
+abbrev pub valid_qsize_b : ℕ → Bool
+valid_qsize_b n = leb 2 n && leb n 4096 && eqb (bit_and n (n - 1)) 0
+
 abbrev pub ValidDescIdx : ℕ → ℕ → Type 0
-ValidDescIdx qsize idx = idx < qsize
+ValidDescIdx qsize i = i < qsize
+
+abbrev pub idx_nat : List ℕ → ℕ → ℕ
+idx_nat xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub sat_inc_u16 : ℕ → ℕ
+sat_inc_u16 x = cond (ltb x 65535) (x + 1) 65535
+
+abbrev pub alloc_desc_ok : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+alloc_desc_ok qsize num_free free_head desc_len alloc_len =
+  ltb 0 num_free
+  && not (eqb free_head NO_DESC_SPEC)
+  && ltb free_head qsize
+  && ltb free_head desc_len
+  && ltb free_head alloc_len
+
+-- free_desc status tag: 0=Ok, 1=InvalidDescIndex, 2=DoubleFree
+abbrev pub free_desc_tag : ℕ → ℕ → ℕ → List ℕ → ℕ
+free_desc_tag qsize id desc_len allocs =
+  cond (leb qsize id) 1
+    (cond (leb desc_len id) 1
+      (cond (leb (length allocs) id) 1
+        (cond (eqb (idx_nat allocs id) 0) 2 0)))
+
+abbrev pub push_used_ok : ℕ → ℕ → ℕ → ℕ → Bool
+push_used_ok qsize head_id uid_len ulen_len =
+  ltb head_id qsize && ltb 0 qsize && leb qsize uid_len && leb qsize ulen_len
+
+abbrev pub pop_used_ok : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+pop_used_ok qsize last_used used_idx uid_len ulen_len =
+  not (eqb last_used used_idx) && ltb 0 qsize && leb qsize uid_len && leb qsize ulen_len
+
+-- Walk chain spec parameterized by descriptor `(flags, next)` table (represented as parallel nat lists of flags & nexts)
+-- Returns `(tag, visited_indices)` where tag: 0=Ok, 1=InvalidDescIndex, 2=CycleDetected
+unfoldable pub walk_idx_go : ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ → ℕ → ℕ × List ℕ
+walk_idx_go _ _ _ _ _ out zero = (2, out)
+walk_idx_go qs flags nexts vis cur out (suc rem) =
+  cond (leb qs cur) (1, out)
+    (cond (leb (length vis) cur) (1, out)
+      (cond (leb (length flags) cur) (1, out)
+        (cond (not (eqb (idx_nat vis cur) 0)) (2, out)
+          (let nvis = set vis cur 1 in
+           let nout = out ++ (cur ∷ []) in
+           let fl = idx_nat flags cur in
+           let nx = idx_nat nexts cur in
+           cond (eqb (bit_and fl VRING_NEXT_SPEC) 0)
+             (0, nout)
+             (walk_idx_go qs flags nexts nvis nx nout rem)))))
+
+abbrev pub walk_idx_spec : ℕ → List ℕ → List ℕ → ℕ → ℕ × List ℕ
+walk_idx_spec qs flags nexts head =
+  cond (leb qs head) (1, [])
+    (cond (eqb qs 0) (1, [])
+      (cond (ltb (length flags) qs) (1, [])
+        (walk_idx_go qs flags nexts (replicate qs 0) head [] qs)))
+
+-- Free chain spec: returns `(tag, freed_count, final_allocs, final_free_head, final_num_free)`
+-- tag: 0=Ok, 1=InvalidDescIndex, 2=CycleDetected, 3=DoubleFree
+unfoldable pub free_chain_go : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × List ℕ × ℕ × ℕ
+free_chain_go _ _ _ allocs fh nf _ freed zero = (2, freed, allocs, fh, nf)
+free_chain_go qs flags nexts allocs fh nf cur freed (suc rem) =
+  cond (leb qs cur) (1, freed, allocs, fh, nf)
+    (cond (leb (length flags) cur) (1, freed, allocs, fh, nf)
+      (cond (leb (length allocs) cur) (1, freed, allocs, fh, nf)
+        (cond (eqb (idx_nat allocs cur) 0) (3, freed, allocs, fh, nf)
+          (let fl = idx_nat flags cur in
+           let nx = idx_nat nexts cur in
+           let nalloc = set allocs cur 0 in
+           let nflags = set flags cur 0 in
+           let nnexts = set nexts cur fh in
+           let nnf = sat_inc_u16 nf in
+           let nfreed = freed + 1 in
+           cond (eqb (bit_and fl VRING_NEXT_SPEC) 0)
+             (0, nfreed, nalloc, cur, nnf)
+             (free_chain_go qs nflags nnexts nalloc cur nnf nx nfreed rem)))))
+
+abbrev pub free_chain_spec : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × List ℕ × ℕ × ℕ
+free_chain_spec qs flags nexts allocs fh nf head =
+  cond (eqb qs 0) (1, 0, allocs, fh, nf)
+    (cond (ltb (length flags) qs) (1, 0, allocs, fh, nf)
+      (free_chain_go qs flags nexts allocs fh nf head 0 qs))
+
+unfoldable pub init_next_go : ℕ → ℕ → ℕ → List ℕ
+init_next_go _ _ zero = []
+init_next_go n i (suc rem) =
+  cond (ltb (i + 1) n) (i + 1) NO_DESC_SPEC ∷ init_next_go n (i + 1) rem
+
+abbrev pub add_chain_ready : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+add_chain_ready count qsize num_free avail_len d_addr_len d_len_len d_flags_len d_next_len alloc_len =
+  ltb 0 count
+  && leb count num_free
+  && leb 2 qsize
+  && leb qsize avail_len
+  && leb qsize d_addr_len
+  && leb qsize d_len_len
+  && leb qsize d_flags_len
+  && leb qsize d_next_len
+  && leb qsize alloc_len
