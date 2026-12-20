@@ -5,12 +5,84 @@ from RattleGenerated.Prelude use ThisTarget
 
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Rattle.memchr.crate.given {𝓁} use count_byte-given
-from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+from Rattle.memchr.crate.given {𝓁} use
+  memchr-given, memrchr-given, memchr2-given, memchr3-given, count_byte-given, memmem-given
+from Rattle.memchr.specs use byte_at, is_one_of2, is_one_of3, count_occ, SubstringAt
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bits use test_bit
+from native.List use length, take
+from std.Bool use true, false
+from std.Path use ◌≡◌
+
+abbrev pub memchr : memchr-given
+memchr = record {
+  loop-c = λ now.
+    (j : ℕ) → j < now.c * 128 → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+  loop-c-2 = λ now.
+    (j : ℕ) → j < now.base32 + now.c * 32 → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+  loop-p = λ now.
+    (j : ℕ) → j < now.p → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+}
+
+abbrev pub memrchr : memrchr-given
+memrchr = record {
+  loop-k = λ now.
+    (j : ℕ) → now.len - now.k * 128 ≤ j → j < now.len → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+  loop-k-2 = λ now.
+    (j : ℕ) → now.rem128 - now.k * 32 ≤ j → j < now.len → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+  loop-k-3 = λ now.
+    (j : ℕ) → now.rem32 - now.k ≤ j → j < now.len → ¬ (byte_at now.args.haystack.now j ≡ now.args.needle);
+}
+
+abbrev pub memchr2 : memchr2-given
+memchr2 = record {
+  loop-c = λ now.
+    (j : ℕ) → j < now.c * 128 → is_one_of2 (byte_at now.args.haystack.now j) now.args.n1 now.args.n2 ≡ false;
+  loop-c-2 = λ now.
+    (j : ℕ) → j < now.base32 + now.c * 32 → is_one_of2 (byte_at now.args.haystack.now j) now.args.n1 now.args.n2 ≡ false;
+  loop-p = λ now.
+    (j : ℕ) → j < now.p → is_one_of2 (byte_at now.args.haystack.now j) now.args.n1 now.args.n2 ≡ false;
+}
+
+abbrev pub memchr3 : memchr3-given
+memchr3 = record {
+  loop-c = λ now.
+    (j : ℕ) → j < now.c * 32 → is_one_of3 (byte_at now.args.haystack.now j) now.args.n1 now.args.n2 now.args.n3 ≡ false;
+  loop-p = λ now.
+    (j : ℕ) → j < now.p → is_one_of3 (byte_at now.args.haystack.now j) now.args.n1 now.args.n2 now.args.n3 ≡ false;
+}
 
 abbrev pub count_byte : count_byte-given
 count_byte = record {
-  loop-c = λ now. now.acc ≤ now.c * 128;
-  loop-c-2 = λ now. now.acc ≤ now.base + now.c * 32;
-  loop-p = λ now. now.acc ≤ now.p;
+  loop-c = λ now.
+    (now.acc ≤ now.c * 128)
+    × (now.acc ≡ count_occ now.args.needle (take (now.c * 128) now.args.haystack.now));
+  loop-c-2 = λ now.
+    (now.acc ≤ now.base + now.c * 32)
+    × (now.acc ≡ count_occ now.args.needle (take (now.base + now.c * 32) now.args.haystack.now));
+  loop-p = λ now.
+    (now.acc ≤ now.p)
+    × (now.acc ≡ count_occ now.args.needle (take now.p now.args.haystack.now));
+}
+
+abbrev pub memmem : memmem-given
+memmem = record {
+  loop-c = λ now.
+    (j : ℕ) → j < now.c * 32 → ¬ (SubstringAt now.args.haystack.now now.args.needle.now j);
+  loop-iter = λ now.
+    (now.mask < 2 ^ 32)
+    × ((b : ℕ) → b < now.iter → test_bit now.mask b ≡ false)
+    × ((b : ℕ) → b < 32 → test_bit now.mask b ≡ false → ¬ (SubstringAt now.args.haystack.now now.args.needle.now (now.pos + b)))
+    × ((b : ℕ) → b < 32 → test_bit now.mask b ≡ true →
+         (byte_at now.args.haystack.now (now.pos + b) ≡ now.first)
+         × (byte_at now.args.haystack.now (now.pos + b + now.last_off) ≡ now.last));
+  loop-k = λ now.
+    (now.matched ≡ true)
+    × ((m : ℕ) → m < now.k → byte_at now.args.haystack.now (now.cand + m) ≡ byte_at now.args.needle.now m);
+  loop-pos = λ now.
+    (j : ℕ) → j < now.pos → ¬ (SubstringAt now.args.haystack.now now.args.needle.now j);
+  loop-k-then-haystack-last = λ now.
+    (now.matched ≡ true)
+    × ((m : ℕ) → m < now.k → byte_at now.args.haystack.now (now.pos + m) ≡ byte_at now.args.needle.now m);
+  loop-k-then-haystack-last-measure = λ now. now.nlen - now.k;
 }

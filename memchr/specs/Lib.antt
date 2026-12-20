@@ -1,13 +1,44 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ
+-- Complete mathematical specification for `memchr` v0.2.0:
+--   1. Exact first-occurrence specs for `memchr`, `memchr2`, `memchr3`
+--   2. Exact last-occurrence spec for `memrchr`
+--   3. Exact occurrence count `count_occ` for `count_byte`
+--   4. Exact first-substring-occurrence spec for `memmem`
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use get_elem?, length, take, drop
+from std.Bool use Bool, cond, true, false, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
 from std.Path use ◌≡◌
 
--- Byte `b` is one of two target bytes (`b == n1` or `b == n2`).
+-- Total byte access helper (returns 0 out-of-bounds).
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at xs i = elim (get_elem? xs i) [ | none ↦ 0 | some b ↦ b ]
+
+-- Boolean predicates for 2-byte and 3-byte membership.
+abbrev pub is_one_of2 : ℕ → ℕ → ℕ → Bool
+is_one_of2 b n1 n2 = eqb b n1 || eqb b n2
+
+abbrev pub is_one_of3 : ℕ → ℕ → ℕ → ℕ → Bool
+is_one_of3 b n1 n2 n3 = eqb b n1 || eqb b n2 || eqb b n3
+
+-- Legacy propositional aliases retained for compatibility.
 abbrev pub IsOneOf2 : ℕ → ℕ → ℕ → Type 0
 IsOneOf2 b n1 n2 = (¬ (b ≡ n1)) → b ≡ n2
 
--- Byte `b` is one of three target bytes (`b == n1`, `n2`, or `n3`).
 abbrev pub IsOneOf3 : ℕ → ℕ → ℕ → ℕ → Type 0
 IsOneOf3 b n1 n2 n3 = (¬ (b ≡ n1)) → (¬ (b ≡ n2)) → b ≡ n3
+
+-- Exact count of occurrences of `needle` in byte list `xs`.
+unfoldable pub count_occ : ℕ → List ℕ → ℕ
+count_occ needle [] = 0
+count_occ needle (x ∷ xs) = cond (eqb x needle) 1 0 + count_occ needle xs
+
+-- Substring match predicate at offset `pos`.
+abbrev pub SubstringAt : List ℕ → List ℕ → ℕ → Type 0
+SubstringAt hay needle pos =
+  (pos + length needle ≤ length hay) × (take (length needle) (drop pos hay) ≡ needle)

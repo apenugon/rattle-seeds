@@ -1,4 +1,1168 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Numbers.Simd use test_bit-bitmask
+from Rattle.core.specs.Numbers.Bits use LeadingZeros, TrailingZeros, count_ones
+from Rattle.core.specs.Numbers.Simd use bitmask, bools, get_or, replicate
+from Rattle.memchr.crate.needs use
+  memchr-returns-then-m0-ne0-goal,
+  memchr-loop-c-preserved-goal,
+  memchr-returns-then-m-ne0-goal,
+  memchr-loop-c-2-preserved-goal,
+  memrchr-returns-then-m3-ne0-goal,
+  memrchr-loop-k-preserved-goal,
+  memrchr-returns-then-m-ne0-goal,
+  memrchr-loop-k-2-preserved-goal,
+  memchr2-returns-then-m0-ne0-goal,
+  memchr2-loop-c-preserved-goal,
+  memchr2-returns-then-m-ne0-goal,
+  memchr2-loop-c-2-preserved-goal,
+  memchr3-returns-then-m-ne0-goal,
+  memchr3-loop-c-preserved-goal,
+  count_byte-returns-then-len-eq0-goal,
+  count_byte-loop-c-init-goal,
+  count_byte-loop-c-preserved-goal,
+  count_byte-loop-c-2-preserved-goal,
+  count_byte-loop-p-preserved-goal,
+  count_byte-returns-goal,
+  memmem-returns-then-nlen-eq1-goal,
+  memmem-loop-iter-init-goal,
+  memmem-loop-k-init-goal,
+  memmem-in_bounds-haystack-goal,
+  memmem-returns-then-matched-goal,
+  memmem-loop-iter-preserved-goal,
+  memmem-loop-c-preserved-goal,
+  memmem-returns-then-matched-2-goal,
+  memmem-loop-pos-preserved-goal
+from Rattle.memchr.specs use byte_at, is_one_of2, is_one_of3, count_occ, SubstringAt
+from Prim.Native.Nat use bit_and, bit_or, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+  bin_ind, bit_and_step, bit_and-zero, bit_and-two-pow-sub-one, log2_self-le, lt-log2_self,
+  test_bit, test_bit_def, test_bit-bit_and, test_bit-bit_or,
+  test_bit-mod-two-pow, test_bit_of_lt-two-pow, test_bit-suc, test_bit-zero,
+  two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos, zero-test_bit
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, le-div_iff_mul-le, pow-suc
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Control-Flow & List Helpers ──────────────────────────────────────────────
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt {P} a b f g = split_lt_go {P = P} a b (ltb a b) refl f g
+
+split_eq_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (eqb a b ≡ c) → ((a ≡ b) → P) → ((¬ (a ≡ b)) → P) → P
+split_eq_go a b true hc f g = f (grind_qf)
+split_eq_go a b false hc f g = g (grind_qf)
+
+split_eq : {P : Type 0} → (a b : ℕ) → ((a ≡ b) → P) → ((¬ (a ≡ b)) → P) → P
+split_eq {P} a b f g = split_eq_go {P = P} a b (eqb a b) refl f g
+
+take_zero : (xs : List ℕ) → take 0 xs ≡ []
+take_zero [] = grind_qf
+take_zero (x ∷ xs) = grind_qf
+
+take_all_eq : (xs : List ℕ) → (n : ℕ) → (n ≡ length xs) → take n xs ≡ xs
+take_all_eq [] zero h = grind_qf
+take_all_eq [] (suc n) h = grind_qf
+take_all_eq (x ∷ xs) zero h = grind_qf
+take_all_eq (x ∷ xs) (suc n) h =
+  let ih = take_all_eq xs n (grind_qf) in
+  grind_qf
+
+take_chunk_add : (xs : List ℕ) → (n m : ℕ)
+  → take (n + m) xs ≡ take n xs ++ take m (drop n xs)
+take_chunk_add [] zero m = grind_qf
+take_chunk_add [] (suc n) m =
+  let ih = take_chunk_add [] n m in
+  grind_qf
+take_chunk_add (x ∷ xs) zero m = grind_qf
+take_chunk_add (x ∷ xs) (suc n) m =
+  let ih = take_chunk_add xs n m in
+  grind_qf
+
+take_succ_at : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → take (n + 1) xs ≡ take n xs ++ (b ∷ [])
+take_succ_at [] n b h = grind_qf
+take_succ_at (x ∷ xs) zero b h = grind_qf
+take_succ_at (x ∷ xs) (suc n) b h =
+  let ih = take_succ_at xs n b (grind_qf) in
+  grind_qf
+
+get_elem_drop : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → get_elem? (drop n xs) k ≡ get_elem? xs (n + k)
+get_elem_drop zero xs k = grind_qf
+get_elem_drop (suc n) [] k = grind_qf
+get_elem_drop (suc n) (x ∷ xs) k =
+  let ih = get_elem_drop n xs k in
+  grind_qf
+
+get_elem_take : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → (k < n) → get_elem? (take n xs) k ≡ get_elem? xs k
+get_elem_take zero xs k hk = grind_qf
+get_elem_take (suc n) [] k hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) zero hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) (suc k) hk = get_elem_take n xs k (grind_qf)
+
+len_take : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+len_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i h = grind_qf
+elem_of_lt (x ∷ xs) zero h = grind_qf
+elem_of_lt (x ∷ xs) (suc i) h = elem_of_lt xs i (grind_qf)
+
+get_or_of_oob_bool : (ms : List Bool) → (i : ℕ) → (length ms ≤ i) → get_or ms i false ≡ false
+get_or_of_oob_bool [] i h = grind_qf
+get_or_of_oob_bool (m ∷ ms) zero h = grind_qf
+get_or_of_oob_bool (m ∷ ms) (suc i) h = get_or_of_oob_bool ms i (grind_qf)
+
+get_or_of_elem_bool : (ms : List Bool) → (i : ℕ) → (v : Bool)
+  → (get_elem? ms i ≡ some v) → get_or ms i false ≡ v
+get_or_of_elem_bool [] i v h = grind_qf
+get_or_of_elem_bool (m ∷ ms) zero v h = grind_qf
+get_or_of_elem_bool (m ∷ ms) (suc i) v h = get_or_of_elem_bool ms i v (grind_qf)
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (k : ℕ) → (a : A) → (b : B)
+  → (get_elem? xs k ≡ some a) → (get_elem? ys k ≡ some b)
+  → get_elem? (zip_with f xs ys) k ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc k) a b hx hy =
+  get_elem_zip_with_eq f xs ys k a b (grind_qf) (grind_qf)
+
+get_elem_replicate : (n x k : ℕ) → (k < n) → get_elem? (replicate n x) k ≡ some x
+get_elem_replicate n x k hk =
+  let h = at_replicate n k x hk in
+  grind_qf
+
+list_eq_ext : (xs ys : List ℕ) → (length xs ≡ length ys)
+  → ((i : ℕ) → i < length xs → byte_at xs i ≡ byte_at ys i)
+  → xs ≡ ys
+list_eq_ext [] [] hlen heq = grind_qf
+list_eq_ext [] (y ∷ ys) hlen heq = grind_qf
+list_eq_ext (x ∷ xs) [] hlen heq = grind_qf
+list_eq_ext (x ∷ xs) (y ∷ ys) hlen heq =
+  let h0 = heq 0 (grind_qf) in
+  let ih = list_eq_ext xs ys (grind_qf) (λ i hi. heq (suc i) (grind_qf)) in
+  grind_qf
+
+-- ── Core Bitmask / TZCNT / LZCNT / POPCNT / Kernighan Theorems ───────────────
+
+-- If bitmask `m = bitmask mask` (`length mask = 32`), `m == 0` means every lane is `false`.
+bitmask_eq0_false : (mask : List Bool) → (m : ℕ) → (m ≡ bitmask mask) → (m ≡ 0)
+  → (j : ℕ) → get_or mask j false ≡ false
+bitmask_eq0_false mask m hm hz j =
+  let h1 = test_bit-bitmask mask j in
+  let h2 = zero-test_bit j in
+  grind_qf
+
+-- Helper: `2 ^ p ≤ n < 2 ^ suc p` implies `test_bit n p ≡ true`.
+test_bit_log2 : (n : ℕ) → (0 < n) → test_bit n (log2 n) ≡ true
+test_bit_log2 n hpos =
+  let p = log2 n in
+  let hlo = log2_self-le n hpos in
+  let hhi = lt-log2_self n in
+  let hs = pow-suc 2 p in
+  let hp = two-pow-pos p in
+  let hge1 = (le-div_iff_mul-le {k = 2 ^ p} {x = 1} {y = n} hp).1 (grind_qf) in
+  let hlt2 = (div-lt_iff_lt-mul {k = 2 ^ p} {x = n} {y = 2} hp).1 (grind_qf) in
+  let hdef = test_bit_def n p in
+  grind_qf
+
+-- OR of 4 bitmasks being 0 implies all 4 are 0.
+bitor_eq0_left_right : (a b : ℕ) → (bit_or a b ≡ 0) → (a ≡ 0) × (b ≡ 0)
+bitor_eq0_left_right a b h =
+  let ha : (i : ℕ) → test_bit a i ≡ false = λ i.
+    let h1 = test_bit-bit_or a b i in
+    let h2 = zero-test_bit i in
+    grind_qf
+  in
+  let hb : (i : ℕ) → test_bit b i ≡ false = λ i.
+    let h1 = test_bit-bit_or a b i in
+    let h2 = zero-test_bit i in
+    grind_qf
+  in
+  let a0 : a ≡ 0 =
+    split_eq a 0 (λ h0. h0) (λ hne.
+      let ht = test_bit_log2 a (grind_qf) in
+      let hf = ha (log2 a) in
+      grind_qf)
+  in
+  let b0 : b ≡ 0 =
+    split_eq b 0 (λ h0. h0) (λ hne.
+      let ht = test_bit_log2 b (grind_qf) in
+      let hf = hb (log2 b) in
+      grind_qf)
+  in
+  (a0, b0)
+
+-- TZCNT theorem: for nonzero `m = bitmask mask` (`length mask = 32`),
+-- `tz < 32`, `get_or mask tz false ≡ true`, and `∀ j < tz, get_or mask j false ≡ false`.
+bitmask_tz_props : (mask : List Bool) → (m tz : ℕ)
+  → (length mask ≡ 32) → (m ≡ bitmask mask) → (¬ (m ≡ 0)) → TrailingZeros 64 m tz
+  → (tz < 32)
+    × (get_or mask tz false ≡ true)
+    × ((j : ℕ) → j < tz → get_or mask j false ≡ false)
+bitmask_tz_props mask m tz hlen hm hne htz =
+  let hset = htz.below_one (grind_qf) in
+  let ht_tz = test_bit_def m tz in
+  let hbm_tz = test_bit-bitmask mask tz in
+  let hoob = get_or_of_oob_bool mask tz in
+  let hlt32 : tz < 32 = split_lt tz 32 (λ h. h) (λ hge. let ho = hoob (grind_qf) in grind_qf) in
+  let hprev : (j : ℕ) → j < tz → get_or mask j false ≡ false = λ j hj.
+    let hmod = test_bit-mod-two-pow tz m j in
+    let hz = htz.zeros in
+    let hzt = zero-test_bit j in
+    let hbm = test_bit-bitmask mask j in
+    grind_qf
+  in
+  (hlt32, grind_qf, hprev)
+
+-- LZCNT theorem: for nonzero `m = bitmask mask` (`length mask = 32`),
+-- `p = 63 - lz < 32`, `get_or mask p false ≡ true`, and `∀ j, p < j → get_or mask j false ≡ false`.
+bitmask_lz_props : (mask : List Bool) → (m lz : ℕ)
+  → (length mask ≡ 32) → (m ≡ bitmask mask) → (¬ (m ≡ 0)) → LeadingZeros 64 m lz
+  → (lz ≤ 63)
+    × (63 - lz < 32)
+    × (get_or mask (63 - lz) false ≡ true)
+    × ((j : ℕ) → 63 - lz < j → get_or mask j false ≡ false)
+bitmask_lz_props mask m lz hlen hm hne hlz =
+  let hab = hlz.above_one (grind_qf) in
+  let p = log2 m in
+  let hhi = lt-log2_self m in
+  let ht_p = test_bit_log2 m (grind_qf) in
+  let hbm_p = test_bit-bitmask mask p in
+  let hlt32 : p < 32 = split_lt p 32 (λ h. h) (λ hge. let ho = get_or_of_oob_bool mask p (grind_qf) in grind_qf) in
+  let hhigh : (j : ℕ) → p < j → get_or mask j false ≡ false = λ j hj.
+    let hlt = test_bit_of_lt-two-pow (suc p) m j hhi (grind_qf) in
+    let hbm = test_bit-bitmask mask j in
+    grind_qf
+  in
+  (grind_qf, grind_qf, grind_qf, λ j hj. hhigh j (grind_qf))
+
+-- POPCNT theorem: `count_ones 32 (bitmask mask)` equals exact count of `true` lanes in `mask`!
+count_occ_append : (needle : ℕ) → (xs ys : List ℕ)
+  → count_occ needle (xs ++ ys) ≡ count_occ needle xs + count_occ needle ys
+unfolding count_occ
+count_occ_append needle [] ys = grind_qf
+count_occ_append needle (x ∷ xs) ys =
+  let ih = count_occ_append needle xs ys in
+  grind_qf
+
+count_occ_take_step : (needle : ℕ) → (xs : List ℕ) → (n : ℕ) → (n < length xs)
+  → count_occ needle (take (n + 1) xs) ≡ count_occ needle (take n xs) + cond (eqb (byte_at xs n) needle) 1 0
+unfolding count_occ
+count_occ_take_step needle xs n hn =
+  let b = get_or xs n 0 in
+  let eb = elem_of_lt xs n hn in
+  let ht = take_succ_at xs n b eb in
+  let ha = count_occ_append needle (take n xs) (b ∷ []) in
+  grind_qf
+
+count_ones_eq_occ_go : (needle : ℕ) → (chunk : List ℕ) → (mask : List Bool) → (m w : ℕ)
+  → (w ≤ length chunk) → (m ≡ bitmask mask)
+  → ((i : ℕ) → i < w → get_or mask i false ≡ eqb (byte_at chunk i) needle)
+  → count_ones w m ≡ count_occ needle (take w chunk)
+unfolding count_occ
+count_ones_eq_occ_go needle chunk mask m zero hw hm hlane =
+  let t0 = take_zero chunk in
+  grind_qf
+count_ones_eq_occ_go needle chunk mask m (suc w) hw hm hlane =
+  let ih = count_ones_eq_occ_go needle chunk mask m w (grind_qf) hm (λ i hi. hlane i (grind_qf)) in
+  let hstep = count_occ_take_step needle chunk w (grind_qf) in
+  let htb = test_bit_def m w in
+  let hbm = test_bit-bitmask mask w in
+  let hl = hlane w (grind_qf) in
+  grind_qf
+
+-- `bit_and a b ≤ b` proved by binary induction on `b`.
+bit_and_le_right : (a b : ℕ) → bit_and a b ≤ b
+bit_and_le_right a b =
+  bin_ind (λ y. (x : ℕ) → bit_and x y ≤ y)
+    (λ x. let z = bit_and-zero x in grind_qf)
+    (λ y ih x.
+      let s = bit_and_step x y in
+      let h = ih (x / 2) in
+      grind_qf)
+    b a
+
+-- Helper: if `m % (2 * d) == 0` with `d > 0`, then `(m / 2) / d == m / (2 * d)` and `(m / 2) % d == 0`.
+half_div_mod_exact : (m d : ℕ) → (0 < d) → (m % (2 * d) ≡ 0)
+  → ((m / 2) / d ≡ m / (2 * d)) × ((m / 2) % d ≡ 0)
+half_div_mod_exact m d hd hz =
+  let q = m / (2 * d) in
+  let hm = div-add-mod m (2 * d) in
+  let hge = (le-div_iff_mul-le {k = d} {x = q} {y = m / 2} hd).1 (grind_qf) in
+  let hlt = (div-lt_iff_lt-mul {k = d} {x = m / 2} {y = q + 1} hd).1 (grind_qf) in
+  let hdm = div-add-mod (m / 2) d in
+  (grind_qf, grind_qf)
+
+-- Brian Kernighan `m & (m - 1)` core induction on `tz`:
+-- Clears lowest set bit `tz` and preserves every bit `> tz`!
+kernighan_bits : (tz m j : ℕ) → (0 < m) → (m % 2 ^ tz ≡ 0) → (m / 2 ^ tz % 2 ≡ 1)
+  → (j ≤ tz → test_bit (bit_and m (m - 1)) j ≡ false)
+    × (tz < j → test_bit (bit_and m (m - 1)) j ≡ test_bit m j)
+kernighan_bits zero m zero hpos hz hodd =
+  let ha = test_bit-bit_and m (m - 1) 0 in
+  let h0 = test_bit-zero (m - 1) in
+  (λ _. grind_qf, λ hlt. grind_qf)
+kernighan_bits zero m (suc k) hpos hz hodd =
+  let ha = test_bit-bit_and m (m - 1) (suc k) in
+  let hs1 = test_bit-suc m k in
+  let hs2 = test_bit-suc (m - 1) k in
+  (λ hle. grind_qf, λ _. grind_qf)
+kernighan_bits (suc tz) m zero hpos hz hodd =
+  let hp = pow-suc 2 tz in
+  let ha = test_bit-bit_and m (m - 1) 0 in
+  let h0 = test_bit-zero m in
+  (λ _. grind_qf, λ hlt. grind_qf)
+kernighan_bits (suc tz) m (suc k) hpos hz hodd =
+  let hp = pow-suc 2 tz in
+  let hdp = two-pow-pos tz in
+  let hhalf = half_div_mod_exact m (2 ^ tz) hdp (grind_qf) in
+  let ha = test_bit-bit_and m (m - 1) (suc k) in
+  let hs1 = test_bit-suc m k in
+  let hs2 = test_bit-suc (m - 1) k in
+  let ih = kernighan_bits tz (m / 2) k (grind_qf) (grind_qf) (grind_qf) in
+  let has = test_bit-bit_and (m / 2) (m / 2 - 1) k in
+  (λ hle. let h = ih.0 (grind_qf) in grind_qf, λ hlt. let h = ih.1 (grind_qf) in grind_qf)
+
+kernighan_clear : (m tz : ℕ) → (¬ (m ≡ 0)) → TrailingZeros 64 m tz
+  → (bit_and m (m - 1) < m)
+    × ((j : ℕ) → j ≤ tz → test_bit (bit_and m (m - 1)) j ≡ false)
+    × ((j : ℕ) → tz < j → test_bit (bit_and m (m - 1)) j ≡ test_bit m j)
+kernighan_clear m tz hne htz =
+  let hset = htz.below_one (grind_qf) in
+  let hz = htz.zeros in
+  let hle = bit_and_le_right m (m - 1) in
+  ( grind_qf
+  , λ j hj. (kernighan_bits tz m j (grind_qf) hz hset.1).0 hj
+  , λ j hj. (kernighan_bits tz m j (grind_qf) hz hset.1).1 hj
+  )
+
+-- ── Lane-to-Haystack Mapping Helpers for `u8x32` SIMD ────────────────────────
+
+chunk32_eq1_lane : (hay chunk v : List ℕ) → (mask : List Bool) → (off needle k : ℕ)
+  → (off + 32 ≤ length hay) → (chunk ≡ take 32 (drop off hay))
+  → (v ≡ replicate 32 needle) → (mask ≡ zip_with eqb chunk v) → (k < 32)
+  → get_or mask k false ≡ eqb (byte_at hay (off + k)) needle
+chunk32_eq1_lane hay chunk v mask off needle k hoff hch hv hmask hk =
+  let lt = len_take 32 (drop off hay) (let ld = len_drop off hay in grind_qf) in
+  let b = get_or chunk k 0 in
+  let eb = elem_of_lt chunk k (grind_qf) in
+  let gt = get_elem_take 32 (drop off hay) k hk in
+  let gd = get_elem_drop off hay k in
+  let er = get_elem_replicate 32 needle k hk in
+  let ez = get_elem_zip_with_eq eqb chunk v k b needle eb (grind_qf) in
+  let go = get_or_of_elem_bool mask k (eqb b needle) (grind_qf) in
+  grind_qf
+
+chunk32_eq2_lane : (hay chunk v1 v2 : List ℕ) → (m1 m2 mask : List Bool) → (off n1 n2 k : ℕ)
+  → (off + 32 ≤ length hay) → (chunk ≡ take 32 (drop off hay))
+  → (v1 ≡ replicate 32 n1) → (v2 ≡ replicate 32 n2)
+  → (m1 ≡ zip_with eqb chunk v1) → (m2 ≡ zip_with eqb chunk v2)
+  → (mask ≡ zip_with (λ a b. a || b) m1 m2) → (k < 32)
+  → get_or mask k false ≡ is_one_of2 (byte_at hay (off + k)) n1 n2
+chunk32_eq2_lane hay chunk v1 v2 m1 m2 mask off n1 n2 k hoff hch hv1 hv2 hm1 hm2 hmask hk =
+  let lt = len_take 32 (drop off hay) (let ld = len_drop off hay in grind_qf) in
+  let b = get_or chunk k 0 in
+  let eb = elem_of_lt chunk k (grind_qf) in
+  let gt = get_elem_take 32 (drop off hay) k hk in
+  let gd = get_elem_drop off hay k in
+  let er1 = get_elem_replicate 32 n1 k hk in
+  let er2 = get_elem_replicate 32 n2 k hk in
+  let ez1 = get_elem_zip_with_eq eqb chunk v1 k b n1 eb (grind_qf) in
+  let ez2 = get_elem_zip_with_eq eqb chunk v2 k b n2 eb (grind_qf) in
+  let ez = get_elem_zip_with_eq (λ a b. a || b) m1 m2 k (eqb b n1) (eqb b n2) (grind_qf) (grind_qf) in
+  let go = get_or_of_elem_bool mask k (eqb b n1 || eqb b n2) (grind_qf) in
+  grind_qf
+
+chunk32_eq3_lane : (hay chunk v1 v2 v3 : List ℕ) → (m1 m2 m3 m12 mask : List Bool) → (off n1 n2 n3 k : ℕ)
+  → (off + 32 ≤ length hay) → (chunk ≡ take 32 (drop off hay))
+  → (v1 ≡ replicate 32 n1) → (v2 ≡ replicate 32 n2) → (v3 ≡ replicate 32 n3)
+  → (m1 ≡ zip_with eqb chunk v1) → (m2 ≡ zip_with eqb chunk v2) → (m3 ≡ zip_with eqb chunk v3)
+  → (m12 ≡ zip_with (λ a b. a || b) m1 m2) → (mask ≡ zip_with (λ a b. a || b) m12 m3) → (k < 32)
+  → get_or mask k false ≡ is_one_of3 (byte_at hay (off + k)) n1 n2 n3
+chunk32_eq3_lane hay chunk v1 v2 v3 m1 m2 m3 m12 mask off n1 n2 n3 k hoff hch hv1 hv2 hv3 hm1 hm2 hm3 hm12 hmask hk =
+  let lt = len_take 32 (drop off hay) (let ld = len_drop off hay in grind_qf) in
+  let b = get_or chunk k 0 in
+  let eb = elem_of_lt chunk k (grind_qf) in
+  let gt = get_elem_take 32 (drop off hay) k hk in
+  let gd = get_elem_drop off hay k in
+  let er1 = get_elem_replicate 32 n1 k hk in
+  let er2 = get_elem_replicate 32 n2 k hk in
+  let er3 = get_elem_replicate 32 n3 k hk in
+  let ez1 = get_elem_zip_with_eq eqb chunk v1 k b n1 eb (grind_qf) in
+  let ez2 = get_elem_zip_with_eq eqb chunk v2 k b n2 eb (grind_qf) in
+  let ez3 = get_elem_zip_with_eq eqb chunk v3 k b n3 eb (grind_qf) in
+  let ez12 = get_elem_zip_with_eq (λ a b. a || b) m1 m2 k (eqb b n1) (eqb b n2) (grind_qf) (grind_qf) in
+  let ez = get_elem_zip_with_eq (λ a b. a || b) m12 m3 k (eqb b n1 || eqb b n2) (eqb b n3) (grind_qf) (grind_qf) in
+  let go = get_or_of_elem_bool mask k ((eqb b n1 || eqb b n2) || eqb b n3) (grind_qf) in
+  grind_qf
+
+-- Drop-chain helper for 4x32 split_at chains (`c0`, `c1`, `c2`, `c3`).
+drop_add : (m n : ℕ) → (xs : List ℕ) → drop m (drop n xs) ≡ drop (n + m) xs
+drop_add m zero xs = grind_qf
+drop_add m (suc n) [] = grind_qf
+drop_add m (suc n) (x ∷ xs) =
+  let ih = drop_add m n xs in
+  grind_qf
+
+take_take_eq : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → take n (take n xs) ≡ take n xs
+take_take_eq n xs h =
+  let lt = len_take n xs h in
+  take_all_eq (take n xs) n (grind_qf)
+
+-- ── `memchr` Proofs ──────────────────────────────────────────────────────────
+
+pub memchr-returns-then-m0-ne0 : memchr-returns-then-m0-ne0-goal {𝓁}
+memchr-returns-then-m0-ne0 known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let d1 = drop_add 32 pos hay in
+  let d2 = drop_add 32 (pos + 32) hay in
+  let d3 = drop_add 32 (pos + 64) hay in
+  let ld0 = len_drop pos hay in
+  let ld1 = len_drop (pos + 32) hay in
+  let ld2 = len_drop (pos + 64) hay in
+  let ld3 = len_drop (pos + 96) hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (pos + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (pos + 96) hay) (grind_qf) in
+  let l0 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq.result) k false ≡ eqb (byte_at hay (pos + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice.result known.splat-vn.result (bools known.simd_eq.result) pos known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l1 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-2.result) k false ≡ eqb (byte_at hay (pos + 32 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-2.result known.splat-vn.result (bools known.simd_eq-2.result) (pos + 32) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l2 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-3.result) k false ≡ eqb (byte_at hay (pos + 64 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-3.result known.splat-vn.result (bools known.simd_eq-3.result) (pos + 64) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l3 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-4.result) k false ≡ eqb (byte_at hay (pos + 96 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-4.result known.splat-vn.result (bools known.simd_eq-4.result) (pos + 96) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  elim known.if-m0-ne0-then-m0-ne0.branch [
+    | inl w0 ↦
+        let hp = bitmask_tz_props (bools known.simd_eq.result) known.to_bitmask-m0.result w0.trailing_zeros.result (grind_qf) (grind_qf) (grind_qf) w0.trailing_zeros.ensures.value in
+        let hl = l0 w0.trailing_zeros.result hp.0 in
+        ( grind_qf, grind_qf
+        , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge. let h1 = hp.2 (j - pos) (grind_qf) in let h2 = l0 (j - pos) (grind_qf) in grind_qf)
+        )
+    | inr wn0 ↦
+        let z0 = bitmask_eq0_false (bools known.simd_eq.result) known.to_bitmask-m0.result (grind_qf) (grind_qf) in
+        elim wn0.if-m1-ne0.branch [
+          | inl w1 ↦
+              let hp = bitmask_tz_props (bools known.simd_eq-2.result) known.to_bitmask-m1.result w1.trailing_zeros-then-m1-ne0.result (grind_qf) (grind_qf) (grind_qf) w1.trailing_zeros-then-m1-ne0.ensures.value in
+              let hl = l1 w1.trailing_zeros-then-m1-ne0.result hp.0 in
+              ( grind_qf, grind_qf
+              , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                  split_lt j (pos + 32)
+                    (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                    (λ h0g. let a = hp.2 (j - (pos + 32)) (grind_qf) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf))
+              )
+          | inr wn1 ↦
+              let z1 = bitmask_eq0_false (bools known.simd_eq-2.result) known.to_bitmask-m1.result (grind_qf) (grind_qf) in
+              elim wn1.if-m2-ne0.branch [
+                | inl w2 ↦
+                    let hp = bitmask_tz_props (bools known.simd_eq-3.result) known.to_bitmask-m2.result w2.trailing_zeros-then-m2-ne0.result (grind_qf) (grind_qf) (grind_qf) w2.trailing_zeros-then-m2-ne0.ensures.value in
+                    let hl = l2 w2.trailing_zeros-then-m2-ne0.result hp.0 in
+                    ( grind_qf, grind_qf
+                    , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                        split_lt j (pos + 32)
+                          (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                          (λ h0g. split_lt j (pos + 64)
+                            (λ h1. let a = z1 (j - (pos + 32)) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf)
+                            (λ h1g. let a = hp.2 (j - (pos + 64)) (grind_qf) in let b = l2 (j - (pos + 64)) (grind_qf) in grind_qf)))
+                    )
+                | inr wn2 ↦
+                    let z2 = bitmask_eq0_false (bools known.simd_eq-3.result) known.to_bitmask-m2.result (grind_qf) (grind_qf) in
+                    let hne3 : ¬ (known.to_bitmask-m3.result ≡ 0) =
+                      split_eq known.to_bitmask-m3.result 0 (λ h3z. grind_qf) (λ h3ne. h3ne)
+                    in
+                    let hp = bitmask_tz_props (bools known.simd_eq-4.result) known.to_bitmask-m3.result wn2.trailing_zeros-else-m2-ne0.result (grind_qf) (grind_qf) hne3 wn2.trailing_zeros-else-m2-ne0.ensures.value in
+                    let hl = l3 wn2.trailing_zeros-else-m2-ne0.result hp.0 in
+                    ( grind_qf, grind_qf
+                    , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                        split_lt j (pos + 32)
+                          (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                          (λ h0g. split_lt j (pos + 64)
+                            (λ h1. let a = z1 (j - (pos + 32)) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf)
+                            (λ h1g. split_lt j (pos + 96)
+                              (λ h2. let a = z2 (j - (pos + 64)) in let b = l2 (j - (pos + 64)) (grind_qf) in grind_qf)
+                              (λ h2g. let a = hp.2 (j - (pos + 96)) (grind_qf) in let b = l3 (j - (pos + 96)) (grind_qf) in grind_qf))))
+                    )
+              ]
+        ]
+  ]
+
+pub memchr-loop-c-preserved : memchr-loop-c-preserved-goal {𝓁}
+memchr-loop-c-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let o1 = bitor_eq0_left_right (bit_or (bit_or known.to_bitmask-m0.result known.to_bitmask-m1.result) known.to_bitmask-m2.result) known.to_bitmask-m3.result (grind_qf) in
+  let o2 = bitor_eq0_left_right (bit_or known.to_bitmask-m0.result known.to_bitmask-m1.result) known.to_bitmask-m2.result o1.0 in
+  let o3 = bitor_eq0_left_right known.to_bitmask-m0.result known.to_bitmask-m1.result o2.0 in
+  let d1 = drop_add 32 pos hay in
+  let d2 = drop_add 32 (pos + 32) hay in
+  let d3 = drop_add 32 (pos + 64) hay in
+  let ld0 = len_drop pos hay in let ld1 = len_drop (pos + 32) hay in let ld2 = len_drop (pos + 64) hay in let ld3 = len_drop (pos + 96) hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (pos + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (pos + 96) hay) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c.invariant j (grind_qf))
+    (λ hge. split_lt j (pos + 32)
+      (λ h0. let z = bitmask_eq0_false (bools known.simd_eq.result) known.to_bitmask-m0.result (grind_qf) o3.0 (j - pos) in
+             let l = chunk32_eq1_lane hay known.from_slice.result known.splat-vn.result (bools known.simd_eq.result) pos known.args.needle (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+      (λ h0g. split_lt j (pos + 64)
+        (λ h1. let z = bitmask_eq0_false (bools known.simd_eq-2.result) known.to_bitmask-m1.result (grind_qf) o3.1 (j - (pos + 32)) in
+               let l = chunk32_eq1_lane hay known.from_slice-2.result known.splat-vn.result (bools known.simd_eq-2.result) (pos + 32) known.args.needle (j - (pos + 32)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+        (λ h1g. split_lt j (pos + 96)
+          (λ h2. let z = bitmask_eq0_false (bools known.simd_eq-3.result) known.to_bitmask-m2.result (grind_qf) o2.1 (j - (pos + 64)) in
+                 let l = chunk32_eq1_lane hay known.from_slice-3.result known.splat-vn.result (bools known.simd_eq-3.result) (pos + 64) known.args.needle (j - (pos + 64)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+          (λ h2g. let z = bitmask_eq0_false (bools known.simd_eq-4.result) known.to_bitmask-m3.result (grind_qf) o1.1 (j - (pos + 96)) in
+                  let l = chunk32_eq1_lane hay known.from_slice-4.result known.splat-vn.result (bools known.simd_eq-4.result) (pos + 96) known.args.needle (j - (pos + 96)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf))))
+
+pub memchr-returns-then-m-ne0 : memchr-returns-then-m-ne0-goal {𝓁}
+memchr-returns-then-m-ne0 known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let hp = bitmask_tz_props (bools known.simd_eq-5.result) known.to_bitmask-m.result known.trailing_zeros-then-m-ne0.result (grind_qf) (grind_qf) (grind_qf) known.trailing_zeros-then-m-ne0.ensures.value in
+  let hl = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) pos known.args.needle known.trailing_zeros-then-m-ne0.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) hp.0 in
+  ( grind_qf, grind_qf
+  , λ j hj. split_lt j pos
+      (λ hlt. known.loop-c-2.invariant j (grind_qf))
+      (λ hge. let a = hp.2 (j - pos) (grind_qf) in
+              let b = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) pos known.args.needle (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+  )
+
+pub memchr-loop-c-2-preserved : memchr-loop-c-2-preserved-goal {𝓁}
+memchr-loop-c-2-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c-2.invariant j (grind_qf))
+    (λ hge. let z = bitmask_eq0_false (bools known.simd_eq-5.result) known.to_bitmask-m.result (grind_qf) (grind_qf) (j - pos) in
+            let l = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) pos known.args.needle (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+
+-- ── `memrchr` Proofs ─────────────────────────────────────────────────────────
+
+pub memrchr-returns-then-m3-ne0 : memrchr-returns-then-m3-ne0-goal {𝓁}
+memrchr-returns-then-m3-ne0 known =
+  let hay = known.args.haystack.now in
+  let st = known.start.result in
+  let d1 = drop_add 32 st hay in
+  let d2 = drop_add 32 (st + 32) hay in
+  let d3 = drop_add 32 (st + 64) hay in
+  let ld0 = len_drop st hay in let ld1 = len_drop (st + 32) hay in let ld2 = len_drop (st + 64) hay in let ld3 = len_drop (st + 96) hay in
+  let t0 = take_take_eq 32 (drop st hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (st + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (st + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (st + 96) hay) (grind_qf) in
+  let l3 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq.result) k false ≡ eqb (byte_at hay (st + 96 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice.result known.splat-vn.result (bools known.simd_eq.result) (st + 96) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l2 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-2.result) k false ≡ eqb (byte_at hay (st + 64 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-2.result known.splat-vn.result (bools known.simd_eq-2.result) (st + 64) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l1 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-3.result) k false ≡ eqb (byte_at hay (st + 32 + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-3.result known.splat-vn.result (bools known.simd_eq-3.result) (st + 32) known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l0 : (k : ℕ) → k < 32 → get_or (bools known.simd_eq-4.result) k false ≡ eqb (byte_at hay (st + k)) known.args.needle = λ k hk.
+    chunk32_eq1_lane hay known.from_slice-4.result known.splat-vn.result (bools known.simd_eq-4.result) st known.args.needle k (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  elim known.if-m3-ne0-then-m3-ne0.branch [
+    | inl w3 ↦
+        let hp = bitmask_lz_props (bools known.simd_eq.result) known.to_bitmask-m3.result w3.leading_zeros.result (grind_qf) (grind_qf) (grind_qf) w3.leading_zeros.ensures.value in
+        let hl = l3 (63 - w3.leading_zeros.result) hp.1 in
+        ( grind_qf, grind_qf
+        , λ j hgt hlt. split_lt j (st + 128)
+            (λ hin. let a = hp.3 (j - (st + 96)) (grind_qf) in let b = l3 (j - (st + 96)) (grind_qf) in grind_qf)
+            (λ hout. known.loop-k.invariant j (grind_qf) (grind_qf))
+        )
+    | inr wn3 ↦
+        let z3 = bitmask_eq0_false (bools known.simd_eq.result) known.to_bitmask-m3.result (grind_qf) (grind_qf) in
+        elim wn3.if-m2-ne0.branch [
+          | inl w2 ↦
+              let hp = bitmask_lz_props (bools known.simd_eq-2.result) known.to_bitmask-m2.result w2.leading_zeros-then-m2-ne0.result (grind_qf) (grind_qf) (grind_qf) w2.leading_zeros-then-m2-ne0.ensures.value in
+              let hl = l2 (63 - w2.leading_zeros-then-m2-ne0.result) hp.1 in
+              ( grind_qf, grind_qf
+              , λ j hgt hlt. split_lt j (st + 96)
+                  (λ h2. let a = hp.3 (j - (st + 64)) (grind_qf) in let b = l2 (j - (st + 64)) (grind_qf) in grind_qf)
+                  (λ h2g. split_lt j (st + 128)
+                    (λ h3. let a = z3 (j - (st + 96)) in let b = l3 (j - (st + 96)) (grind_qf) in grind_qf)
+                    (λ hout. known.loop-k.invariant j (grind_qf) (grind_qf)))
+              )
+          | inr wn2 ↦
+              let z2 = bitmask_eq0_false (bools known.simd_eq-2.result) known.to_bitmask-m2.result (grind_qf) (grind_qf) in
+              elim wn2.if-m1-ne0.branch [
+                | inl w1 ↦
+                    let hp = bitmask_lz_props (bools known.simd_eq-3.result) known.to_bitmask-m1.result w1.leading_zeros-then-m1-ne0.result (grind_qf) (grind_qf) (grind_qf) w1.leading_zeros-then-m1-ne0.ensures.value in
+                    let hl = l1 (63 - w1.leading_zeros-then-m1-ne0.result) hp.1 in
+                    ( grind_qf, grind_qf
+                    , λ j hgt hlt. split_lt j (st + 64)
+                        (λ h1. let a = hp.3 (j - (st + 32)) (grind_qf) in let b = l1 (j - (st + 32)) (grind_qf) in grind_qf)
+                        (λ h1g. split_lt j (st + 96)
+                          (λ h2. let a = z2 (j - (st + 64)) in let b = l2 (j - (st + 64)) (grind_qf) in grind_qf)
+                          (λ h2g. split_lt j (st + 128)
+                            (λ h3. let a = z3 (j - (st + 96)) in let b = l3 (j - (st + 96)) (grind_qf) in grind_qf)
+                            (λ hout. known.loop-k.invariant j (grind_qf) (grind_qf))))
+                    )
+                | inr wn1 ↦
+                    let z1 = bitmask_eq0_false (bools known.simd_eq-3.result) known.to_bitmask-m1.result (grind_qf) (grind_qf) in
+                    let hne0 : ¬ (known.to_bitmask-m0.result ≡ 0) =
+                      split_eq known.to_bitmask-m0.result 0 (λ h0z. grind_qf) (λ h0ne. h0ne)
+                    in
+                    let hp = bitmask_lz_props (bools known.simd_eq-4.result) known.to_bitmask-m0.result wn1.leading_zeros-else-m1-ne0.result (grind_qf) (grind_qf) hne0 wn1.leading_zeros-else-m1-ne0.ensures.value in
+                    let hl = l0 (63 - wn1.leading_zeros-else-m1-ne0.result) hp.1 in
+                    ( grind_qf, grind_qf
+                    , λ j hgt hlt. split_lt j (st + 32)
+                        (λ h0. let a = hp.3 (j - st) (grind_qf) in let b = l0 (j - st) (grind_qf) in grind_qf)
+                        (λ h0g. split_lt j (st + 64)
+                          (λ h1. let a = z1 (j - (st + 32)) in let b = l1 (j - (st + 32)) (grind_qf) in grind_qf)
+                          (λ h1g. split_lt j (st + 96)
+                            (λ h2. let a = z2 (j - (st + 64)) in let b = l2 (j - (st + 64)) (grind_qf) in grind_qf)
+                            (λ h2g. split_lt j (st + 128)
+                              (λ h3. let a = z3 (j - (st + 96)) in let b = l3 (j - (st + 96)) (grind_qf) in grind_qf)
+                              (λ hout. known.loop-k.invariant j (grind_qf) (grind_qf)))))
+                    )
+              ]
+        ]
+  ]
+
+pub memrchr-loop-k-preserved : memrchr-loop-k-preserved-goal {𝓁}
+memrchr-loop-k-preserved known =
+  let hay = known.args.haystack.now in
+  let st = known.start.result in
+  let o1 = bitor_eq0_left_right (bit_or (bit_or known.to_bitmask-m3.result known.to_bitmask-m2.result) known.to_bitmask-m1.result) known.to_bitmask-m0.result (grind_qf) in
+  let o2 = bitor_eq0_left_right (bit_or known.to_bitmask-m3.result known.to_bitmask-m2.result) known.to_bitmask-m1.result o1.0 in
+  let o3 = bitor_eq0_left_right known.to_bitmask-m3.result known.to_bitmask-m2.result o2.0 in
+  let d1 = drop_add 32 st hay in let d2 = drop_add 32 (st + 32) hay in let d3 = drop_add 32 (st + 64) hay in
+  let ld0 = len_drop st hay in let ld1 = len_drop (st + 32) hay in let ld2 = len_drop (st + 64) hay in let ld3 = len_drop (st + 96) hay in
+  let t0 = take_take_eq 32 (drop st hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (st + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (st + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (st + 96) hay) (grind_qf) in
+  λ j hge hlt. split_lt j (st + 32)
+    (λ h0. let z = bitmask_eq0_false (bools known.simd_eq-4.result) known.to_bitmask-m0.result (grind_qf) o1.1 (j - st) in
+           let l = chunk32_eq1_lane hay known.from_slice-4.result known.splat-vn.result (bools known.simd_eq-4.result) st known.args.needle (j - st) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+    (λ h0g. split_lt j (st + 64)
+      (λ h1. let z = bitmask_eq0_false (bools known.simd_eq-3.result) known.to_bitmask-m1.result (grind_qf) o2.1 (j - (st + 32)) in
+             let l = chunk32_eq1_lane hay known.from_slice-3.result known.splat-vn.result (bools known.simd_eq-3.result) (st + 32) known.args.needle (j - (st + 32)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+      (λ h1g. split_lt j (st + 96)
+        (λ h2. let z = bitmask_eq0_false (bools known.simd_eq-2.result) known.to_bitmask-m2.result (grind_qf) o3.1 (j - (st + 64)) in
+               let l = chunk32_eq1_lane hay known.from_slice-2.result known.splat-vn.result (bools known.simd_eq-2.result) (st + 64) known.args.needle (j - (st + 64)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+        (λ h2g. split_lt j (st + 128)
+          (λ h3. let z = bitmask_eq0_false (bools known.simd_eq.result) known.to_bitmask-m3.result (grind_qf) o3.0 (j - (st + 96)) in
+                 let l = chunk32_eq1_lane hay known.from_slice.result known.splat-vn.result (bools known.simd_eq.result) (st + 96) known.args.needle (j - (st + 96)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+          (λ hout. known.loop-k.invariant j (grind_qf) (grind_qf)))))
+
+pub memrchr-returns-then-m-ne0 : memrchr-returns-then-m-ne0-goal {𝓁}
+memrchr-returns-then-m-ne0 known =
+  let hay = known.args.haystack.now in
+  let st = known.start.result in
+  let ld = len_drop st hay in
+  let t0 = take_take_eq 32 (drop st hay) (grind_qf) in
+  let hp = bitmask_lz_props (bools known.simd_eq-5.result) known.to_bitmask-m.result known.leading_zeros-then-m-ne0.result (grind_qf) (grind_qf) (grind_qf) known.leading_zeros-then-m-ne0.ensures.value in
+  let hl = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) st known.args.needle (63 - known.leading_zeros-then-m-ne0.result) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hp.1 in
+  ( grind_qf, grind_qf
+  , λ j hgt hlt. split_lt j (st + 32)
+      (λ hin. let a = hp.3 (j - st) (grind_qf) in
+              let b = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) st known.args.needle (j - st) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+      (λ hout. known.loop-k-2.invariant j (grind_qf) (grind_qf))
+  )
+
+pub memrchr-loop-k-2-preserved : memrchr-loop-k-2-preserved-goal {𝓁}
+memrchr-loop-k-2-preserved known =
+  let hay = known.args.haystack.now in
+  let st = known.start.result in
+  let ld = len_drop st hay in
+  let t0 = take_take_eq 32 (drop st hay) (grind_qf) in
+  λ j hge hlt. split_lt j (st + 32)
+    (λ hin. let z = bitmask_eq0_false (bools known.simd_eq-5.result) known.to_bitmask-m.result (grind_qf) (grind_qf) (j - st) in
+            let l = chunk32_eq1_lane hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) st known.args.needle (j - st) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+    (λ hout. known.loop-k-2.invariant j (grind_qf) (grind_qf))
+
+-- ── `memchr2` & `memchr3` Proofs ─────────────────────────────────────────────
+
+pub memchr2-returns-then-m0-ne0 : memchr2-returns-then-m0-ne0-goal {𝓁}
+memchr2-returns-then-m0-ne0 known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let d1 = drop_add 32 pos hay in let d2 = drop_add 32 (pos + 32) hay in let d3 = drop_add 32 (pos + 64) hay in
+  let ld0 = len_drop pos hay in let ld1 = len_drop (pos + 32) hay in let ld2 = len_drop (pos + 64) hay in let ld3 = len_drop (pos + 96) hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (pos + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (pos + 96) hay) (grind_qf) in
+  let l0 : (k : ℕ) → k < 32 → get_or (bools known.bitor.result) k false ≡ is_one_of2 (byte_at hay (pos + k)) known.args.n1 known.args.n2 = λ k hk.
+    chunk32_eq2_lane hay known.from_slice-x0.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq.result) (bools known.simd_eq-2.result) (bools known.bitor.result) pos known.args.n1 known.args.n2 k (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l1 : (k : ℕ) → k < 32 → get_or (bools known.bitor-2.result) k false ≡ is_one_of2 (byte_at hay (pos + 32 + k)) known.args.n1 known.args.n2 = λ k hk.
+    chunk32_eq2_lane hay known.from_slice-x1.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-3.result) (bools known.simd_eq-4.result) (bools known.bitor-2.result) (pos + 32) known.args.n1 known.args.n2 k (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l2 : (k : ℕ) → k < 32 → get_or (bools known.bitor-3.result) k false ≡ is_one_of2 (byte_at hay (pos + 64 + k)) known.args.n1 known.args.n2 = λ k hk.
+    chunk32_eq2_lane hay known.from_slice-x2.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-5.result) (bools known.simd_eq-6.result) (bools known.bitor-3.result) (pos + 64) known.args.n1 known.args.n2 k (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  let l3 : (k : ℕ) → k < 32 → get_or (bools known.bitor-4.result) k false ≡ is_one_of2 (byte_at hay (pos + 96 + k)) known.args.n1 known.args.n2 = λ k hk.
+    chunk32_eq2_lane hay known.from_slice-x3.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-7.result) (bools known.simd_eq-8.result) (bools known.bitor-4.result) (pos + 96) known.args.n1 known.args.n2 k (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hk
+  in
+  elim known.if-m0-ne0-then-m0-ne0.branch [
+    | inl w0 ↦
+        let hp = bitmask_tz_props (bools known.bitor.result) known.to_bitmask-m0.result w0.trailing_zeros.result (grind_qf) (grind_qf) (grind_qf) w0.trailing_zeros.ensures.value in
+        let hl = l0 w0.trailing_zeros.result hp.0 in
+        ( grind_qf, grind_qf
+        , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge. let a = hp.2 (j - pos) (grind_qf) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+        )
+    | inr wn0 ↦
+        let z0 = bitmask_eq0_false (bools known.bitor.result) known.to_bitmask-m0.result (grind_qf) (grind_qf) in
+        elim wn0.if-m1-ne0.branch [
+          | inl w1 ↦
+              let hp = bitmask_tz_props (bools known.bitor-2.result) known.to_bitmask-m1.result w1.trailing_zeros-then-m1-ne0.result (grind_qf) (grind_qf) (grind_qf) w1.trailing_zeros-then-m1-ne0.ensures.value in
+              let hl = l1 w1.trailing_zeros-then-m1-ne0.result hp.0 in
+              ( grind_qf, grind_qf
+              , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                  split_lt j (pos + 32)
+                    (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                    (λ h0g. let a = hp.2 (j - (pos + 32)) (grind_qf) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf))
+              )
+          | inr wn1 ↦
+              let z1 = bitmask_eq0_false (bools known.bitor-2.result) known.to_bitmask-m1.result (grind_qf) (grind_qf) in
+              elim wn1.if-m2-ne0.branch [
+                | inl w2 ↦
+                    let hp = bitmask_tz_props (bools known.bitor-3.result) known.to_bitmask-m2.result w2.trailing_zeros-then-m2-ne0.result (grind_qf) (grind_qf) (grind_qf) w2.trailing_zeros-then-m2-ne0.ensures.value in
+                    let hl = l2 w2.trailing_zeros-then-m2-ne0.result hp.0 in
+                    ( grind_qf, grind_qf
+                    , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                        split_lt j (pos + 32)
+                          (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                          (λ h0g. split_lt j (pos + 64)
+                            (λ h1. let a = z1 (j - (pos + 32)) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf)
+                            (λ h1g. let a = hp.2 (j - (pos + 64)) (grind_qf) in let b = l2 (j - (pos + 64)) (grind_qf) in grind_qf)))
+                    )
+                | inr wn2 ↦
+                    let z2 = bitmask_eq0_false (bools known.bitor-3.result) known.to_bitmask-m2.result (grind_qf) (grind_qf) in
+                    let hne3 : ¬ (known.to_bitmask-m3.result ≡ 0) =
+                      split_eq known.to_bitmask-m3.result 0 (λ h3z. grind_qf) (λ h3ne. h3ne)
+                    in
+                    let hp = bitmask_tz_props (bools known.bitor-4.result) known.to_bitmask-m3.result wn2.trailing_zeros-else-m2-ne0.result (grind_qf) (grind_qf) hne3 wn2.trailing_zeros-else-m2-ne0.ensures.value in
+                    let hl = l3 wn2.trailing_zeros-else-m2-ne0.result hp.0 in
+                    ( grind_qf, grind_qf
+                    , λ j hj. split_lt j pos (λ hlt. known.loop-c.invariant j (grind_qf)) (λ hge.
+                        split_lt j (pos + 32)
+                          (λ h0. let a = z0 (j - pos) in let b = l0 (j - pos) (grind_qf) in grind_qf)
+                          (λ h0g. split_lt j (pos + 64)
+                            (λ h1. let a = z1 (j - (pos + 32)) in let b = l1 (j - (pos + 32)) (grind_qf) in grind_qf)
+                            (λ h1g. split_lt j (pos + 96)
+                              (λ h2. let a = z2 (j - (pos + 64)) in let b = l2 (j - (pos + 64)) (grind_qf) in grind_qf)
+                              (λ h2g. let a = hp.2 (j - (pos + 96)) (grind_qf) in let b = l3 (j - (pos + 96)) (grind_qf) in grind_qf))))
+                    )
+              ]
+        ]
+  ]
+
+pub memchr2-loop-c-preserved : memchr2-loop-c-preserved-goal {𝓁}
+memchr2-loop-c-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let o1 = bitor_eq0_left_right (bit_or (bit_or known.to_bitmask-m0.result known.to_bitmask-m1.result) known.to_bitmask-m2.result) known.to_bitmask-m3.result (grind_qf) in
+  let o2 = bitor_eq0_left_right (bit_or known.to_bitmask-m0.result known.to_bitmask-m1.result) known.to_bitmask-m2.result o1.0 in
+  let o3 = bitor_eq0_left_right known.to_bitmask-m0.result known.to_bitmask-m1.result o2.0 in
+  let d1 = drop_add 32 pos hay in let d2 = drop_add 32 (pos + 32) hay in let d3 = drop_add 32 (pos + 64) hay in
+  let ld0 = len_drop pos hay in let ld1 = len_drop (pos + 32) hay in let ld2 = len_drop (pos + 64) hay in let ld3 = len_drop (pos + 96) hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (pos + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (pos + 96) hay) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c.invariant j (grind_qf))
+    (λ hge. split_lt j (pos + 32)
+      (λ h0. let z = bitmask_eq0_false (bools known.bitor.result) known.to_bitmask-m0.result (grind_qf) o3.0 (j - pos) in
+             let l = chunk32_eq2_lane hay known.from_slice-x0.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq.result) (bools known.simd_eq-2.result) (bools known.bitor.result) pos known.args.n1 known.args.n2 (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+      (λ h0g. split_lt j (pos + 64)
+        (λ h1. let z = bitmask_eq0_false (bools known.bitor-2.result) known.to_bitmask-m1.result (grind_qf) o3.1 (j - (pos + 32)) in
+               let l = chunk32_eq2_lane hay known.from_slice-x1.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-3.result) (bools known.simd_eq-4.result) (bools known.bitor-2.result) (pos + 32) known.args.n1 known.args.n2 (j - (pos + 32)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+        (λ h1g. split_lt j (pos + 96)
+          (λ h2. let z = bitmask_eq0_false (bools known.bitor-3.result) known.to_bitmask-m2.result (grind_qf) o2.1 (j - (pos + 64)) in
+                 let l = chunk32_eq2_lane hay known.from_slice-x2.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-5.result) (bools known.simd_eq-6.result) (bools known.bitor-3.result) (pos + 64) known.args.n1 known.args.n2 (j - (pos + 64)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+          (λ h2g. let z = bitmask_eq0_false (bools known.bitor-4.result) known.to_bitmask-m3.result (grind_qf) o1.1 (j - (pos + 96)) in
+                  let l = chunk32_eq2_lane hay known.from_slice-x3.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-7.result) (bools known.simd_eq-8.result) (bools known.bitor-4.result) (pos + 96) known.args.n1 known.args.n2 (j - (pos + 96)) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf))))
+
+pub memchr2-returns-then-m-ne0 : memchr2-returns-then-m-ne0-goal {𝓁}
+memchr2-returns-then-m-ne0 known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let hp = bitmask_tz_props (bools known.bitor-5.result) known.to_bitmask-m.result known.trailing_zeros-then-m-ne0.result (grind_qf) (grind_qf) (grind_qf) known.trailing_zeros-then-m-ne0.ensures.value in
+  let hl = chunk32_eq2_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-9.result) (bools known.simd_eq-10.result) (bools known.bitor-5.result) pos known.args.n1 known.args.n2 known.trailing_zeros-then-m-ne0.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hp.0 in
+  ( grind_qf, grind_qf
+  , λ j hj. split_lt j pos
+      (λ hlt. known.loop-c-2.invariant j (grind_qf))
+      (λ hge. let a = hp.2 (j - pos) (grind_qf) in
+              let b = chunk32_eq2_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-9.result) (bools known.simd_eq-10.result) (bools known.bitor-5.result) pos known.args.n1 known.args.n2 (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+  )
+
+pub memchr2-loop-c-2-preserved : memchr2-loop-c-2-preserved-goal {𝓁}
+memchr2-loop-c-2-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c-2.invariant j (grind_qf))
+    (λ hge. let z = bitmask_eq0_false (bools known.bitor-5.result) known.to_bitmask-m.result (grind_qf) (grind_qf) (j - pos) in
+            let l = chunk32_eq2_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result (bools known.simd_eq-9.result) (bools known.simd_eq-10.result) (bools known.bitor-5.result) pos known.args.n1 known.args.n2 (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+
+pub memchr3-returns-then-m-ne0 : memchr3-returns-then-m-ne0-goal {𝓁}
+memchr3-returns-then-m-ne0 known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let hp = bitmask_tz_props (bools known.bitor-2.result) known.to_bitmask-m.result known.trailing_zeros.result (grind_qf) (grind_qf) (grind_qf) known.trailing_zeros.ensures.value in
+  let hl = chunk32_eq3_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result known.splat-v3.result (bools known.simd_eq.result) (bools known.simd_eq-2.result) (bools known.simd_eq-3.result) (bools known.bitor.result) (bools known.bitor-2.result) pos known.args.n1 known.args.n2 known.args.n3 known.trailing_zeros.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) hp.0 in
+  ( grind_qf, grind_qf
+  , λ j hj. split_lt j pos
+      (λ hlt. known.loop-c.invariant j (grind_qf))
+      (λ hge. let a = hp.2 (j - pos) (grind_qf) in
+              let b = chunk32_eq3_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result known.splat-v3.result (bools known.simd_eq.result) (bools known.simd_eq-2.result) (bools known.simd_eq-3.result) (bools known.bitor.result) (bools known.bitor-2.result) pos known.args.n1 known.args.n2 known.args.n3 (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+  )
+
+pub memchr3-loop-c-preserved : memchr3-loop-c-preserved-goal {𝓁}
+memchr3-loop-c-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c.invariant j (grind_qf))
+    (λ hge. let z = bitmask_eq0_false (bools known.bitor-2.result) known.to_bitmask-m.result (grind_qf) (grind_qf) (j - pos) in
+            let l = chunk32_eq3_lane hay known.from_slice-x.result known.splat-v1.result known.splat-v2.result known.splat-v3.result (bools known.simd_eq.result) (bools known.simd_eq-2.result) (bools known.simd_eq-3.result) (bools known.bitor.result) (bools known.bitor-2.result) pos known.args.n1 known.args.n2 known.args.n3 (j - pos) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+
+-- ── `count_byte` Proofs ──────────────────────────────────────────────────────
+
+pub count_byte-returns-then-len-eq0 : count_byte-returns-then-len-eq0-goal {𝓁}
+unfolding count_occ
+count_byte-returns-then-len-eq0 known =
+  let h0 = take_all_eq known.args.haystack.now 0 (grind_qf) in
+  let t0 = take_zero known.args.haystack.now in
+  grind_qf
+
+pub count_byte-loop-c-init : count_byte-loop-c-init-goal {𝓁}
+unfolding count_occ
+count_byte-loop-c-init known =
+  let t0 = take_zero known.args.haystack.now in
+  grind_qf
+
+chunk32_popcnt : (hay chunk v : List ℕ) → (mask : List Bool) → (off needle m : ℕ)
+  → (off + 32 ≤ length hay) → (chunk ≡ take 32 (drop off hay))
+  → (v ≡ replicate 32 needle) → (mask ≡ zip_with eqb chunk v) → (m ≡ bitmask mask)
+  → count_ones 32 m ≡ count_occ needle (take 32 (drop off hay))
+chunk32_popcnt hay chunk v mask off needle m hoff hch hv hmask hm =
+  let lt = len_take 32 (drop off hay) (let ld = len_drop off hay in grind_qf) in
+  let hl : (i : ℕ) → i < 32 → get_or mask i false ≡ eqb (byte_at chunk i) needle = λ i hi.
+    let h1 = chunk32_eq1_lane hay chunk v mask off needle i hoff hch hv hmask hi in
+    let gt = get_elem_take 32 (drop off hay) i hi in
+    let gd = get_elem_drop off hay i in
+    grind_qf
+  in
+  let hco = count_ones_eq_occ_go needle chunk mask m 32 (grind_qf) hm hl in
+  let hall = take_all_eq chunk 32 (grind_qf) in
+  grind_qf
+
+pub count_byte-loop-c-preserved : count_byte-loop-c-preserved-goal {𝓁}
+count_byte-loop-c-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let d1 = drop_add 32 pos hay in let d2 = drop_add 32 (pos + 32) hay in let d3 = drop_add 32 (pos + 64) hay in
+  let ld0 = len_drop pos hay in let ld1 = len_drop (pos + 32) hay in let ld2 = len_drop (pos + 64) hay in let ld3 = len_drop (pos + 96) hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t1 = take_take_eq 32 (drop (pos + 32) hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) hay) (grind_qf) in
+  let t3 = take_take_eq 32 (drop (pos + 96) hay) (grind_qf) in
+  let p0 = chunk32_popcnt hay known.from_slice.result known.splat-vn.result (bools known.simd_eq.result) pos known.args.needle known.to_bitmask.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p1 = chunk32_popcnt hay known.from_slice-2.result known.splat-vn.result (bools known.simd_eq-2.result) (pos + 32) known.args.needle known.to_bitmask-2.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p2 = chunk32_popcnt hay known.from_slice-3.result known.splat-vn.result (bools known.simd_eq-3.result) (pos + 64) known.args.needle known.to_bitmask-3.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p3 = chunk32_popcnt hay known.from_slice-4.result known.splat-vn.result (bools known.simd_eq-4.result) (pos + 96) known.args.needle known.to_bitmask-4.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let c0 = take_chunk_add hay pos 32 in
+  let c1 = take_chunk_add hay (pos + 32) 32 in
+  let c2 = take_chunk_add hay (pos + 64) 32 in
+  let c3 = take_chunk_add hay (pos + 96) 32 in
+  let a0 = count_occ_append known.args.needle (take pos hay) (take 32 (drop pos hay)) in
+  let a1 = count_occ_append known.args.needle (take (pos + 32) hay) (take 32 (drop (pos + 32) hay)) in
+  let a2 = count_occ_append known.args.needle (take (pos + 64) hay) (take 32 (drop (pos + 64) hay)) in
+  let a3 = count_occ_append known.args.needle (take (pos + 96) hay) (take 32 (drop (pos + 96) hay)) in
+  (grind_qf, grind_qf)
+
+pub count_byte-loop-c-2-preserved : count_byte-loop-c-2-preserved-goal {𝓁}
+count_byte-loop-c-2-preserved known =
+  let hay = known.args.haystack.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos hay in
+  let t0 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let p0 = chunk32_popcnt hay known.from_slice-5.result known.splat-vn.result (bools known.simd_eq-5.result) pos known.args.needle known.to_bitmask-5.result (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let c0 = take_chunk_add hay pos 32 in
+  let a0 = count_occ_append known.args.needle (take pos hay) (take 32 (drop pos hay)) in
+  (grind_qf, grind_qf)
+
+pub count_byte-loop-p-preserved : count_byte-loop-p-preserved-goal {𝓁}
+count_byte-loop-p-preserved known =
+  let hs = count_occ_take_step known.args.needle known.args.haystack.now known.loop-p.p (grind_qf) in
+  (grind_qf, grind_qf)
+
+pub count_byte-returns : count_byte-returns-goal {𝓁}
+count_byte-returns known =
+  let hall = take_all_eq known.args.haystack.now known.loop-p.p (grind_qf) in
+  grind_qf
+
+-- ── `memmem` Proofs ──────────────────────────────────────────────────────────
+
+sub_at_byte : (hay needle : List ℕ) → (pos k : ℕ)
+  → SubstringAt hay needle pos → (k < length needle)
+  → byte_at hay (pos + k) ≡ byte_at needle k
+sub_at_byte hay needle pos k hsub hk =
+  let gt = get_elem_take (length needle) (drop pos hay) k hk in
+  let gd = get_elem_drop pos hay k in
+  grind_qf
+
+sub_at_of_bytes : (hay needle : List ℕ) → (pos : ℕ)
+  → (pos + length needle ≤ length hay)
+  → ((k : ℕ) → k < length needle → byte_at hay (pos + k) ≡ byte_at needle k)
+  → SubstringAt hay needle pos
+sub_at_of_bytes hay needle pos hlen hbytes =
+  let ld = len_drop pos hay in
+  let lt = len_take (length needle) (drop pos hay) (grind_qf) in
+  let heq = list_eq_ext (take (length needle) (drop pos hay)) needle (grind_qf) (λ k hk.
+    let gt = get_elem_take (length needle) (drop pos hay) k (grind_qf) in
+    let gd = get_elem_drop pos hay k in
+    let hb = hbytes k (grind_qf) in
+    grind_qf)
+  in
+  (hlen, heq)
+
+memmem_len1_lift : (hay needle : List ℕ) → (b : ℕ) → (r : Option ℕ)
+  → (length needle ≡ 1) → (get_elem? needle 0 ≡ some b)
+  → (elim r [
+      | none ↦ (i : ℕ) → i < length hay → ¬ (byte_at hay i ≡ b)
+      | some idx ↦ (idx < length hay) × (byte_at hay idx ≡ b) × ((j : ℕ) → j < idx → ¬ (byte_at hay j ≡ b))
+    ])
+  → (elim r [
+      | none ↦ (i : ℕ) → ¬ (SubstringAt hay needle i)
+      | some idx ↦ SubstringAt hay needle idx × ((j : ℕ) → j < idx → ¬ (SubstringAt hay needle j))
+    ])
+memmem_len1_lift hay needle b none hlen hb hr = λ i hsub.
+  let h0 = sub_at_byte hay needle i 0 hsub (grind_qf) in
+  let hno = hr i (grind_qf) in
+  grind_qf
+memmem_len1_lift hay needle b (some idx) hlen hb hr =
+  let hok = sub_at_of_bytes hay needle idx (grind_qf) (λ k hk. grind_qf) in
+  ( hok
+  , λ j hj hsub.
+      let h0 = sub_at_byte hay needle j 0 hsub (grind_qf) in
+      let hno = hr.2 j hj in
+      grind_qf
+  )
+
+pub memmem-returns-then-nlen-eq1 : memmem-returns-then-nlen-eq1-goal {𝓁}
+memmem-returns-then-nlen-eq1 known =
+  memmem_len1_lift known.args.haystack.now known.args.needle.now known.element-needle.value known.memchr.result (grind_qf) (grind_qf) known.memchr.ensures.value
+
+pub memmem-loop-iter-init : memmem-loop-iter-init-goal {𝓁}
+memmem-loop-iter-init known =
+  let hay = known.args.haystack.now in
+  let needle = known.args.needle.now in
+  let pos = known.pos.result in
+  let loff = known.last_off.result in
+  let ld1 = len_drop pos hay in
+  let ld2 = len_drop (pos + loff) hay in
+  let t1 = take_take_eq 32 (drop pos hay) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + loff) hay) (grind_qf) in
+  let hlane : (b : ℕ) → b < 32 →
+      test_bit known.to_bitmask-mask.result b ≡
+        (eqb (byte_at hay (pos + b)) known.element-needle.value && eqb (byte_at hay (pos + b + loff)) known.element-needle-2.value) = λ b hb.
+    let hbm = test_bit-bitmask (bools known.bitand.result) b in
+    let h1 = chunk32_eq1_lane hay known.from_slice.result known.splat-v_first.result (bools known.simd_eq.result) pos known.element-needle.value b (grind_qf) (grind_qf) (grind_qf) (grind_qf) hb in
+    let h2 = chunk32_eq1_lane hay known.from_slice-2.result known.splat-v_last.result (bools known.simd_eq-2.result) (pos + loff) known.element-needle-2.value b (grind_qf) (grind_qf) (grind_qf) (grind_qf) hb in
+    let b1 = eqb (byte_at hay (pos + b)) known.element-needle.value in
+    let b2 = eqb (byte_at hay (pos + b + loff)) known.element-needle-2.value in
+    let e1 = get_elem_zip_with_eq eqb known.from_slice.result known.splat-v_first.result b (byte_at hay (pos + b)) known.element-needle.value (let gt = get_elem_take 32 (drop pos hay) b hb in let gd = get_elem_drop pos hay b in grind_qf) (let r = get_elem_replicate 32 known.element-needle.value b hb in grind_qf) in
+    let e2 = get_elem_zip_with_eq eqb known.from_slice-2.result known.splat-v_last.result b (byte_at hay (pos + b + loff)) known.element-needle-2.value (let gt = get_elem_take 32 (drop (pos + loff) hay) b hb in let gd = get_elem_drop (pos + loff) hay b in grind_qf) (let r = get_elem_replicate 32 known.element-needle-2.value b hb in grind_qf) in
+    let ea = get_elem_zip_with_eq (λ x y. x && y) (bools known.simd_eq.result) (bools known.simd_eq-2.result) b b1 b2 (grind_qf) (grind_qf) in
+    let go = get_or_of_elem_bool (bools known.bitand.result) b (b1 && b2) (grind_qf) in
+    grind_qf
+  in
+  ( grind_qf
+  , λ b hb. grind_qf
+  , λ b hb hfalse hsub.
+      let hl = hlane b hb in
+      let hf0 = sub_at_byte hay needle (pos + b) 0 hsub (grind_qf) in
+      let hfl = sub_at_byte hay needle (pos + b) loff hsub (grind_qf) in
+      grind_qf
+  , λ b hb htrue.
+      let hl = hlane b hb in
+      grind_qf
+  )
+
+pub memmem-loop-k-init : memmem-loop-k-init-goal {𝓁}
+memmem-loop-k-init known =
+  let tz = known.trailing_zeros.result in
+  let hset = known.trailing_zeros.ensures.value.below_one (grind_qf) in
+  let htb = test_bit_def known.loop-iter.mask tz in
+  let hlt32 : tz < 32 = split_lt tz 32 (λ h. h) (λ hge.
+    let ho = test_bit_of_lt-two-pow 32 known.loop-iter.mask tz known.loop-iter.invariant.0 hge in grind_qf)
+  in
+  let hfl = known.loop-iter.invariant.3 tz hlt32 (grind_qf) in
+  (grind_qf, λ m hm. grind_qf)
+
+pub memmem-in_bounds-haystack : memmem-in_bounds-haystack-goal {𝓁}
+memmem-in_bounds-haystack known =
+  let tz = known.trailing_zeros.result in
+  let hset = known.trailing_zeros.ensures.value.below_one (grind_qf) in
+  let htb = test_bit_def known.loop-iter.mask tz in
+  let hlt32 : tz < 32 = split_lt tz 32 (λ h. h) (λ hge.
+    let ho = test_bit_of_lt-two-pow 32 known.loop-iter.mask tz known.loop-iter.invariant.0 hge in grind_qf)
+  in
+  grind_qf
+
+pub memmem-returns-then-matched : memmem-returns-then-matched-goal {𝓁}
+memmem-returns-then-matched known =
+  let tz = known.trailing_zeros.result in
+  let hset = known.trailing_zeros.ensures.value.below_one (grind_qf) in
+  let htb = test_bit_def known.loop-iter.mask tz in
+  let hlt32 : tz < 32 = split_lt tz 32 (λ h. h) (λ hge.
+    let ho = test_bit_of_lt-two-pow 32 known.loop-iter.mask tz known.loop-iter.invariant.0 hge in grind_qf)
+  in
+  let hsub : SubstringAt known.args.haystack.now known.args.needle.now known.cand.result =
+    elim known.after-loop-k.branch [
+      | inl wbrk ↦ grind_qf
+      | inr wdone ↦
+          sub_at_of_bytes known.args.haystack.now known.args.needle.now known.cand.result (grind_qf) (λ m hm. known.loop-k.invariant.1 m (grind_qf))
+    ]
+  in
+  ( hsub
+  , λ j hj. split_lt j known.pos.result
+      (λ hlt. known.loop-c.invariant j (grind_qf))
+      (λ hge.
+        let b = j - known.pos.result in
+        let hmod = test_bit-mod-two-pow tz known.loop-iter.mask b in
+        let hz = known.trailing_zeros.ensures.value.zeros in
+        let hzt = zero-test_bit b in
+        let hno = known.loop-iter.invariant.2 b (grind_qf) (grind_qf) in
+        λ hsub. hno (grind_qf))
+  )
+
+pub memmem-loop-iter-preserved : memmem-loop-iter-preserved-goal {𝓁}
+memmem-loop-iter-preserved known =
+  let tz = known.trailing_zeros.result in
+  let hset = known.trailing_zeros.ensures.value.below_one (grind_qf) in
+  let htb = test_bit_def known.loop-iter.mask tz in
+  let hlt32 : tz < 32 = split_lt tz 32 (λ h. h) (λ hge.
+    let ho = test_bit_of_lt-two-pow 32 known.loop-iter.mask tz known.loop-iter.invariant.0 hge in grind_qf)
+  in
+  let hk = kernighan_clear known.loop-iter.mask tz (grind_qf) known.trailing_zeros.ensures.value in
+  let hge_iter : known.loop-iter.iter ≤ tz = split_lt tz known.loop-iter.iter
+    (λ hlt. let hf = known.loop-iter.invariant.1 tz hlt in grind_qf)
+    (λ hge. hge)
+  in
+  let hnot_cand : ¬ (SubstringAt known.args.haystack.now known.args.needle.now known.cand.result) = λ hsub.
+    elim known.after-loop-k.branch [
+      | inl wbrk ↦
+          let hb = sub_at_byte known.args.haystack.now known.args.needle.now known.cand.result known.loop-k.k hsub (grind_qf) in
+          grind_qf
+      | inr wdone ↦ grind_qf
+    ]
+  in
+  ( grind_qf
+  , λ b hb. let h = hk.1 b (grind_qf) in grind_qf
+  , λ b hb hfalse. split_eq b tz
+      (λ heq. grind_qf)
+      (λ hne. split_lt b tz
+        (λ hlt. let hmod = test_bit-mod-two-pow tz known.loop-iter.mask b in
+                let hz = known.trailing_zeros.ensures.value.zeros in
+                let hzt = zero-test_bit b in
+                known.loop-iter.invariant.2 b hb (grind_qf))
+        (λ hgt. let hp = hk.2 b (grind_qf) in
+                known.loop-iter.invariant.2 b hb (grind_qf)))
+  , λ b hb htrue. split_lt tz b
+      (λ hgt. let hp = hk.2 b hgt in known.loop-iter.invariant.3 b hb (grind_qf))
+      (λ hle. let hf = hk.1 b hle in grind_qf)
+  )
+
+pub memmem-loop-c-preserved : memmem-loop-c-preserved-goal {𝓁}
+memmem-loop-c-preserved known =
+  λ j hj. split_lt j known.pos.result
+    (λ hlt. known.loop-c.invariant j (grind_qf))
+    (λ hge hsub.
+      let b = j - known.pos.result in
+      elim known.after-loop-iter.branch [
+        | inl wbrk ↦
+            let hzt = zero-test_bit b in
+            let hno = known.loop-iter.invariant.2 b (grind_qf) (grind_qf) in
+            hno (grind_qf)
+        | inr wdone ↦
+            let hf = known.loop-iter.invariant.1 b (grind_qf) in
+            let hno = known.loop-iter.invariant.2 b (grind_qf) hf in
+            hno (grind_qf)
+      ])
+
+pub memmem-returns-then-matched-2 : memmem-returns-then-matched-2-goal {𝓁}
+memmem-returns-then-matched-2 known =
+  let hsub : SubstringAt known.args.haystack.now known.args.needle.now known.loop-pos.pos =
+    elim known.after-loop-k-then-haystack-last.branch [
+      | inl wbrk ↦ grind_qf
+      | inr wdone ↦
+          sub_at_of_bytes known.args.haystack.now known.args.needle.now known.loop-pos.pos (grind_qf) (λ m hm. known.loop-k-then-haystack-last.invariant.1 m (grind_qf))
+    ]
+  in
+  (hsub, λ j hj. known.loop-pos.invariant j hj)
+
+pub memmem-loop-pos-preserved : memmem-loop-pos-preserved-goal {𝓁}
+memmem-loop-pos-preserved known =
+  λ j hj. split_lt j known.loop-pos.pos
+    (λ hlt. known.loop-pos.invariant j hlt)
+    (λ hge hsub.
+      let hb0 = sub_at_byte known.args.haystack.now known.args.needle.now j 0 hsub (grind_qf) in
+      let hbl = sub_at_byte known.args.haystack.now known.args.needle.now j known.last_off.result hsub (grind_qf) in
+      elim known.after-if-haystack-first.branch [
+        | inl wmatch ↦
+            elim wmatch.after-loop-k-then-haystack-last.branch [
+              | inl wbrk ↦
+                  let hbk = sub_at_byte known.args.haystack.now known.args.needle.now j wmatch.loop-k-then-haystack-last.k hsub (grind_qf) in
+                  grind_qf
+              | inr wdone ↦ grind_qf
+            ]
+        | inr wmiss ↦ grind_qf
+      ])
