@@ -1,0 +1,57 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌≡◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌++◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.blake3.crate.given use
+    chunk_output-given,
+    root_output-given,
+    hash_xof-given
+from Rattle.blake3.specs use
+    blake3_compress_spec, words_to_bytes64_spec, chunk_loop_spec,
+    merkle_merge_spec, merkle_chunks_spec, merkle_finalize_spec,
+    root_output_spec, xof_stream_spec, blake3_xof_spec
+from native.List use drop, length, take
+
+abbrev pub chunk_output : chunk_output-given {𝓁, _}
+chunk_output = record {
+  loop-step = λ now.
+    (now.pos ≤ length now.args.chunk.now)
+    × (chunk_loop_spec (16 - now.step) now.cv now.args.chunk.now now.args.chunk_counter now.args.flags now.pos
+        ≡ chunk_loop_spec 16 now.args.key_words.now now.args.chunk.now now.args.chunk_counter now.args.flags 0);
+}
+
+abbrev pub root_output : root_output-given {𝓁, _}
+root_output = record {
+  loop-c = λ now.
+    merkle_chunks_spec (now.full_chunks - now.c) now.args.key_words.now now.args.input.now now.args.flags now.c now.cv_stack
+      ≡ merkle_chunks_spec now.full_chunks now.args.key_words.now now.args.input.now now.args.flags 0 [];
+  loop-mstep = λ now.
+    let res = merkle_merge_spec (64 - now.mstep) now.args.key_words.now now.cv_stack now.new_cv now.total_chunks now.args.flags in
+    merkle_chunks_spec (now.full_chunks - now.c - 1) now.args.key_words.now now.args.input.now now.args.flags (now.c + 1) (res.0 ++ (res.1 ∷ []))
+      ≡ merkle_chunks_spec now.full_chunks now.args.key_words.now now.args.input.now now.args.flags 0 [];
+  loop-fstep = λ now.
+    merkle_finalize_spec (64 - now.fstep) now.args.key_words.now now.cv_stack
+      (now.out.input_cv, now.out.block_words, now.out.counter, now.out.block_len, now.out.flags)
+      now.args.flags
+      ≡ root_output_spec now.args.key_words.now now.args.input.now now.args.flags;
+}
+
+abbrev pub hash_xof : hash_xof-given {𝓁, _}
+hash_xof = record {
+  loop-ctr = λ now.
+    (now.ctr < now.blocks → length now.res ≡ now.ctr * 64)
+    × (now.ctr ≡ now.blocks → length now.res ≡ now.args.out_len)
+    × (length now.res ≤ now.args.out_len)
+    × (now.res ++ xof_stream_spec (now.blocks - now.ctr)
+        (now.root.input_cv, now.root.block_words, now.root.counter, now.root.block_len, now.root.flags)
+        now.ctr (now.args.out_len - length now.res)
+        ≡ blake3_xof_spec now.args.input.now now.args.out_len);
+  loop-k = λ now.
+    (length now.res ≡ now.ctr * 64 + now.k)
+    × (now.res ++ take (now.take_n - now.k) (drop now.k now.blk)
+        ++ xof_stream_spec (now.blocks - now.ctr - 1)
+          (now.root.input_cv, now.root.block_words, now.root.counter, now.root.block_len, now.root.flags)
+          (now.ctr + 1) (now.args.out_len - now.ctr * 64 - now.take_n)
+        ≡ blake3_xof_spec now.args.input.now now.args.out_len);
+}

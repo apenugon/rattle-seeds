@@ -1,0 +1,109 @@
+#![targets("x86_64-linux")]
+
+use blake3::{compress, hash, hash_xof, keyed_hash};
+use std::time::Instant;
+
+const ITERS_COMPRESS: u64 = 100000;
+const ITERS_32B: u64 = 100000;
+const ITERS_1KB: u64 = 10000;
+const ITERS_4KB: u64 = 2000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_compress() {
+    let cv: [u32; 8] = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ];
+    let blk: [u32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_COMPRESS {
+        let out = compress(&cv, &blk, i, 64, 11);
+        acc = acc.wrapping_add(out[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("blake3_compress", ns, ITERS_COMPRESS);
+}
+
+#[unconfined]
+fn bench_hash_32b() {
+    let mut msg = [0u8; 32];
+    for i in 0usize..32usize {
+        msg[i] = (i as u8).wrapping_mul(17);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_32B {
+        msg[0] = (i & 0xff) as u8;
+        let d = hash(&msg);
+        acc = acc.wrapping_add(d[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("blake3_32b", ns, ITERS_32B);
+}
+
+#[unconfined]
+fn bench_hash_1kb() {
+    let mut msg = [0u8; 1024];
+    for i in 0usize..1024usize {
+        msg[i] = (i % 251) as u8;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        msg[0] = (i & 0xff) as u8;
+        let d = hash(&msg);
+        acc = acc.wrapping_add(d[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("blake3_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_hash_4kb_merkle() {
+    let mut msg = [0u8; 4096];
+    for i in 0usize..4096usize {
+        msg[i] = (i % 251) as u8;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_4KB {
+        msg[0] = (i & 0xff) as u8;
+        let d = hash(&msg);
+        acc = acc.wrapping_add(d[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("blake3_4kb_merkle", ns, ITERS_4KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_compress();
+    bench_hash_32b();
+    bench_hash_1kb();
+    bench_hash_4kb_merkle();
+}

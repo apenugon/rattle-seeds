@@ -1,16 +1,20 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Complete mathematical BLAKE3 specification in AnTT (Jakober & Wilcox-O'Hearn):
+-- Complete end-to-end mathematical BLAKE3 specification in AnTT (O'Connor et al.):
 -- IV, MSG_PERMUTATION, quarter-round G, column+diagonal round, 7-round
--- compression with feed-forward, little-endian word serialization, and
--- exact constant-time 32-byte equality.
+-- compression with feed-forward, little-endian word/byte serialization,
+-- multi-block chunk compression, arbitrary-length Merkle-tree stack folding,
+-- `hash`, `keyed_hash`, `derive_key` (KDF), `hash_xof` (XOF), and exact
+-- constant-time 32-byte equality.
 
-from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use rotate_right
-from native.List use get_elem?, length
-from std.Bool use Bool, true, false
-from std.List use List, [], ◌∷◌, ◌++◌
+from Rattle.core.specs.Sequences.Slice use between
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -18,6 +22,9 @@ mod specs where
 
 abbrev pub idx : List ℕ → ℕ → ℕ
 idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub idx_cv : List (List ℕ) → ℕ → List ℕ
+idx_cv xs i = elim (get_elem? xs i) [ | none ↦ [] | some v ↦ v ]
 
 abbrev pub add32 : ℕ → ℕ → ℕ
 add32 a b = (a + b) % 2 ^ 32
@@ -27,6 +34,56 @@ abbrev pub blake3_iv : List ℕ
 blake3_iv =
   0x6A09E667 ∷ 0xBB67AE85 ∷ 0x3C6EF372 ∷ 0xA54FF53A ∷
   0x510E527F ∷ 0x9B05688C ∷ 0x1F83D9AB ∷ 0x5BE0CD19 ∷ []
+
+-- Little-endian 32-bit word assembly from a byte list (0-padded past end).
+abbrev pub le32_word : List ℕ → ℕ → ℕ
+le32_word bs off =
+  bit_or
+    (bit_or
+      (bit_or (idx bs off) ((idx bs (off + 1) * 2 ^ 8) % 2 ^ 32))
+      ((idx bs (off + 2) * 2 ^ 16) % 2 ^ 32))
+    ((idx bs (off + 3) * 2 ^ 24) % 2 ^ 32)
+
+-- Load 8 little-endian 32-bit words from a 32-byte key/digest.
+abbrev pub words_from_le32_spec : List ℕ → List ℕ
+words_from_le32_spec bs =
+  le32_word bs 0 ∷ le32_word bs 4 ∷ le32_word bs 8 ∷ le32_word bs 12 ∷
+  le32_word bs 16 ∷ le32_word bs 20 ∷ le32_word bs 24 ∷ le32_word bs 28 ∷ []
+
+-- Load 16 little-endian 32-bit words from a <=64-byte block (0-padded).
+unfoldable pub load_block_words_spec : List ℕ → List ℕ
+load_block_words_spec bs =
+  le32_word bs 0 ∷ le32_word bs 4 ∷ le32_word bs 8 ∷ le32_word bs 12 ∷
+  le32_word bs 16 ∷ le32_word bs 20 ∷ le32_word bs 24 ∷ le32_word bs 28 ∷
+  le32_word bs 32 ∷ le32_word bs 36 ∷ le32_word bs 40 ∷ le32_word bs 44 ∷
+  le32_word bs 48 ∷ le32_word bs 52 ∷ le32_word bs 56 ∷ le32_word bs 60 ∷ []
+
+unfoldable pub first8_spec : List ℕ → List ℕ
+first8_spec w =
+  idx w 0 ∷ idx w 1 ∷ idx w 2 ∷ idx w 3 ∷
+  idx w 4 ∷ idx w 5 ∷ idx w 6 ∷ idx w 7 ∷ []
+
+abbrev pub word_le_bytes : ℕ → List ℕ
+word_le_bytes w =
+  (w % 256) ∷ ((w / 2 ^ 8) % 256) ∷ ((w / 2 ^ 16) % 256) ∷ ((w / 2 ^ 24) % 256) ∷ []
+
+abbrev pub cv_to_bytes_spec : List ℕ → List ℕ
+cv_to_bytes_spec cv =
+  word_le_bytes (idx cv 0) ++ word_le_bytes (idx cv 1) ++
+  word_le_bytes (idx cv 2) ++ word_le_bytes (idx cv 3) ++
+  word_le_bytes (idx cv 4) ++ word_le_bytes (idx cv 5) ++
+  word_le_bytes (idx cv 6) ++ word_le_bytes (idx cv 7)
+
+unfoldable pub words_to_bytes64_spec : List ℕ → List ℕ
+words_to_bytes64_spec ws =
+  word_le_bytes (idx ws 0) ++ word_le_bytes (idx ws 1) ++
+  word_le_bytes (idx ws 2) ++ word_le_bytes (idx ws 3) ++
+  word_le_bytes (idx ws 4) ++ word_le_bytes (idx ws 5) ++
+  word_le_bytes (idx ws 6) ++ word_le_bytes (idx ws 7) ++
+  word_le_bytes (idx ws 8) ++ word_le_bytes (idx ws 9) ++
+  word_le_bytes (idx ws 10) ++ word_le_bytes (idx ws 11) ++
+  word_le_bytes (idx ws 12) ++ word_le_bytes (idx ws 13) ++
+  word_le_bytes (idx ws 14) ++ word_le_bytes (idx ws 15)
 
 -- Official BLAKE3 quarter-round G(a, b, c, d, mx, my) -> [a', b', c', d'].
 unfoldable pub g_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
@@ -86,7 +143,7 @@ feed_forward_spec s cv =
   bit_xor (idx s 15) (idx cv 7) ∷ []
 
 -- Complete 7-round BLAKE3 compression function specification.
-abbrev pub blake3_compress_spec : List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ
+unfoldable pub blake3_compress_spec : List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ
 blake3_compress_spec cv m counter block_len flags =
   let s0 =
     idx cv 0 ∷ idx cv 1 ∷ idx cv 2 ∷ idx cv 3 ∷
@@ -107,6 +164,123 @@ blake3_compress_spec cv m counter block_len flags =
   let s6 = round_spec s5 m5 in
   let s7 = round_spec s6 m6 in
   feed_forward_spec s7 cv
+
+-- Output node tuple: (input_cv, block_words, counter, block_len, flags).
+abbrev pub OutputNode : Type 0
+OutputNode = List ℕ × List ℕ × ℕ × ℕ × ℕ
+
+unfoldable pub output_cv_spec : OutputNode → List ℕ
+output_cv_spec o = first8_spec (blake3_compress_spec o.0 o.1 o.2 o.3 o.4)
+
+unfoldable pub parent_output_spec : List ℕ → List ℕ → List ℕ → ℕ → OutputNode
+parent_output_spec kw left right flags =
+  (kw,
+   idx left 0 ∷ idx left 1 ∷ idx left 2 ∷ idx left 3 ∷
+   idx left 4 ∷ idx left 5 ∷ idx left 6 ∷ idx left 7 ∷
+   idx right 0 ∷ idx right 1 ∷ idx right 2 ∷ idx right 3 ∷
+   idx right 4 ∷ idx right 5 ∷ idx right 6 ∷ idx right 7 ∷ [],
+   0, 64, bit_or flags 4)
+
+-- Chunk compression loop (up to 16 iterations of 64-byte full blocks).
+unfoldable pub chunk_loop_spec : ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ
+chunk_loop_spec zero cv _ _ _ pos = (cv, pos)
+chunk_loop_spec (suc fuel) cv chunk ctr flags pos =
+  cond (ltb (pos + 64) (length chunk))
+    (let fl = cond (eqb pos 0) (bit_or flags 1) flags in
+     let blk = between chunk pos (pos + 64) in
+     let out_w = blake3_compress_spec cv (load_block_words_spec blk) ctr 64 fl in
+     chunk_loop_spec fuel (first8_spec out_w) chunk ctr flags (pos + 64))
+    (cv, pos)
+
+unfoldable pub chunk_output_spec : List ℕ → List ℕ → ℕ → ℕ → OutputNode
+chunk_output_spec kw chunk ctr flags =
+  let st = chunk_loop_spec 16 kw chunk ctr flags 0 in
+  let cv = st.0 in
+  let pos = st.1 in
+  let rem = length chunk - pos in
+  let last_len = cond (leb rem 64) rem 64 in
+  let last_blk = between chunk pos (pos + last_len) in
+  let last_fl = cond (eqb pos 0) (bit_or (bit_or flags 1) 2) (bit_or flags 2) in
+  (cv, load_block_words_spec last_blk, ctr, last_len, last_fl)
+
+-- Inner Merkle stack-folding merge loop after adding a full 1024-byte chunk.
+unfoldable pub merkle_merge_spec : ℕ → List ℕ → List (List ℕ) → List ℕ → ℕ → ℕ → List (List ℕ) × List ℕ
+merkle_merge_spec zero _ stk cv _ _ = (stk, cv)
+merkle_merge_spec (suc fuel) kw stk cv total_chunks flags =
+  cond (eqb (bit_and total_chunks 1) 0)
+    (cond (eqb (length stk) 0)
+      (stk, cv)
+      (let left = idx_cv stk (length stk - 1) in
+       let stk1 = take (length stk - 1) stk in
+       let merged = output_cv_spec (parent_output_spec kw left cv flags) in
+       merkle_merge_spec fuel kw stk1 merged (total_chunks / 2) flags))
+    (stk, cv)
+
+-- Full-chunk Merkle absorption loop over chunks `c .. c + rem - 1`.
+unfoldable pub merkle_chunks_spec : ℕ → List ℕ → List ℕ → ℕ → ℕ → List (List ℕ) → List (List ℕ)
+merkle_chunks_spec zero _ _ _ _ stk = stk
+merkle_chunks_spec (suc rem) kw input flags c stk =
+  let start = c * 1024 in
+  let chunk_slice = between input start (start + 1024) in
+  let new_cv = output_cv_spec (chunk_output_spec kw chunk_slice c flags) in
+  let res = merkle_merge_spec 64 kw stk new_cv (c + 1) flags in
+  merkle_chunks_spec rem kw input flags (c + 1) (res.0 ++ (res.1 ∷ []))
+
+-- Final Merkle tree collapse combining remaining stack entries right-to-left.
+unfoldable pub merkle_finalize_spec : ℕ → List ℕ → List (List ℕ) → OutputNode → ℕ → OutputNode
+merkle_finalize_spec zero _ _ out _ = out
+merkle_finalize_spec (suc fuel) kw stk out flags =
+  cond (eqb (length stk) 0)
+    out
+    (let left = idx_cv stk (length stk - 1) in
+     let stk1 = take (length stk - 1) stk in
+     let right_cv = output_cv_spec out in
+     merkle_finalize_spec fuel kw stk1 (parent_output_spec kw left right_cv flags) flags)
+
+-- Complete arbitrary-length BLAKE3 Merkle-tree root node specification.
+abbrev pub root_output_spec : List ℕ → List ℕ → ℕ → OutputNode
+root_output_spec kw input flags =
+  let n = length input in
+  cond (leb n 1024)
+    (chunk_output_spec kw input 0 flags)
+    (let full_chunks = (n - 1) / 1024 in
+     let stk = merkle_chunks_spec full_chunks kw input flags 0 [] in
+     let last_start = full_chunks * 1024 in
+     let last_slice = between input last_start n in
+     let last_out = chunk_output_spec kw last_slice full_chunks flags in
+     merkle_finalize_spec 64 kw stk last_out flags)
+
+abbrev pub root_hash32_spec : OutputNode → List ℕ
+root_hash32_spec o =
+  cv_to_bytes_spec (first8_spec (blake3_compress_spec o.0 o.1 0 o.3 (bit_or o.4 8)))
+
+-- End-to-end official BLAKE3 `hash`, `keyed_hash`, `derive_key`, and `hash_xof` specs.
+abbrev pub blake3_hash_spec : List ℕ → List ℕ
+blake3_hash_spec input = root_hash32_spec (root_output_spec blake3_iv input 0)
+
+abbrev pub blake3_keyed_hash_spec : List ℕ → List ℕ → List ℕ
+blake3_keyed_hash_spec key input =
+  root_hash32_spec (root_output_spec (words_from_le32_spec key) input 16)
+
+abbrev pub blake3_derive_key_spec : List ℕ → List ℕ → List ℕ
+blake3_derive_key_spec ctx key_material =
+  let ctx_key = root_hash32_spec (root_output_spec blake3_iv ctx 32) in
+  root_hash32_spec (root_output_spec (words_from_le32_spec ctx_key) key_material 64)
+
+unfoldable pub xof_stream_spec : ℕ → OutputNode → ℕ → ℕ → List ℕ
+xof_stream_spec zero _ _ _ = []
+xof_stream_spec (suc rem_blocks) o ctr rem_bytes =
+  let blk = words_to_bytes64_spec (blake3_compress_spec o.0 o.1 ctr o.3 (bit_or o.4 8)) in
+  let take_n = cond (ltb rem_bytes 64) rem_bytes 64 in
+  take take_n blk ++ xof_stream_spec rem_blocks o (ctr + 1) (rem_bytes - take_n)
+
+abbrev pub blake3_xof_spec : List ℕ → ℕ → List ℕ
+blake3_xof_spec input out_len =
+  cond (eqb out_len 0)
+    []
+    (let r = root_output_spec blake3_iv input 0 in
+     let blocks = (out_len - 1) / 64 + 1 in
+     xof_stream_spec blocks r 0 out_len)
 
 -- BLAKE3 compression outputs exactly 16 32-bit words (64 bytes).
 abbrev pub CompressWords : ℕ → Type 0

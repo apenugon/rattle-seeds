@@ -14,7 +14,7 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.blake3.specs use CompressWords, Digest32, XofLen, g_spec, permute_spec, round_spec, blake3_compress_spec, BytesEq32 };
+ghost { from Rattle.blake3.specs use CompressWords, Digest32, XofLen, g_spec, permute_spec, round_spec, blake3_compress_spec, BytesEq32, le32_word, words_from_le32_spec, load_block_words_spec, first8_spec, cv_to_bytes_spec, words_to_bytes64_spec, output_cv_spec, parent_output_spec, chunk_output_spec, root_output_spec, root_hash32_spec, blake3_hash_spec, blake3_keyed_hash_spec, blake3_derive_key_spec, blake3_xof_spec };
 
 const IV: [u32; 8] = [
     0x6A09E667,
@@ -111,52 +111,109 @@ pub fn permute_msg(m: &[u32; 16]) -> [u32; 16]
 
 #[total]
 #[inline(always)]
-fn load_block_words(bytes: &[u8]) -> [u32; 16] {
-    let mut words = [0u32; 16];
+fn read_le32(bytes: &[u8], off: usize) -> u32
+    requires { off ≤ 60 }
+    ensures { result ≡ le32_word bytes.now off }
+{
     let n = bytes.len();
-    for i in 0usize..16usize {
-        let base = i * 4;
-        let b0 = if base < n { bytes[base] as u32 } else { 0 };
-        let b1 = if base + 1 < n { bytes[base + 1] as u32 } else { 0 };
-        let b2 = if base + 2 < n { bytes[base + 2] as u32 } else { 0 };
-        let b3 = if base + 3 < n { bytes[base + 3] as u32 } else { 0 };
-        words[i] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-    }
-    words
+    let b0 = if off < n { bytes[off] as u32 } else { 0 };
+    let b1 = if off + 1 < n { bytes[off + 1] as u32 } else { 0 };
+    let b2 = if off + 2 < n { bytes[off + 2] as u32 } else { 0 };
+    let b3 = if off + 3 < n { bytes[off + 3] as u32 } else { 0 };
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
 #[total]
 #[inline(always)]
-fn words_from_le_32(bytes: &[u8; 32]) -> [u32; 8] {
-    let mut words = [0u32; 8];
-    for i in 0usize..8usize {
-        let base = i * 4;
-        words[i] = (bytes[base] as u32)
-            | ((bytes[base + 1] as u32) << 8)
-            | ((bytes[base + 2] as u32) << 16)
-            | ((bytes[base + 3] as u32) << 24);
-    }
-    words
+fn load_block_words(bytes: &[u8]) -> [u32; 16]
+    ensures { result ≡ load_block_words_spec bytes.now }
+{
+    [
+        read_le32(bytes, 0),
+        read_le32(bytes, 4),
+        read_le32(bytes, 8),
+        read_le32(bytes, 12),
+        read_le32(bytes, 16),
+        read_le32(bytes, 20),
+        read_le32(bytes, 24),
+        read_le32(bytes, 28),
+        read_le32(bytes, 32),
+        read_le32(bytes, 36),
+        read_le32(bytes, 40),
+        read_le32(bytes, 44),
+        read_le32(bytes, 48),
+        read_le32(bytes, 52),
+        read_le32(bytes, 56),
+        read_le32(bytes, 60),
+    ]
 }
 
 #[total]
 #[inline(always)]
-fn first_8_words(out: &[u32; 16]) -> [u32; 8] {
+fn words_from_le_32(bytes: &[u8; 32]) -> [u32; 8]
+    ensures { result ≡ words_from_le32_spec bytes.now }
+{
+    let s = bytes.as_slice();
+    [
+        read_le32(s, 0),
+        read_le32(s, 4),
+        read_le32(s, 8),
+        read_le32(s, 12),
+        read_le32(s, 16),
+        read_le32(s, 20),
+        read_le32(s, 24),
+        read_le32(s, 28),
+    ]
+}
+
+#[total]
+#[inline(always)]
+fn first_8_words(out: &[u32; 16]) -> [u32; 8]
+    ensures { result ≡ first8_spec out.now }
+{
     [out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7]]
 }
 
 #[total]
 #[inline(always)]
-fn cv_to_bytes(cv: &[u32; 8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0usize..8usize {
-        let w = cv[i];
-        out[i * 4] = (w & 0xff) as u8;
-        out[i * 4 + 1] = ((w >> 8) & 0xff) as u8;
-        out[i * 4 + 2] = ((w >> 16) & 0xff) as u8;
-        out[i * 4 + 3] = ((w >> 24) & 0xff) as u8;
-    }
-    out
+fn cv_to_bytes(cv: &[u32; 8]) -> [u8; 32]
+    ensures { result ≡ cv_to_bytes_spec cv.now }
+{
+    [
+        (cv[0] % 256) as u8, ((cv[0] >> 8) % 256) as u8, ((cv[0] >> 16) % 256) as u8, (cv[0] >> 24) as u8,
+        (cv[1] % 256) as u8, ((cv[1] >> 8) % 256) as u8, ((cv[1] >> 16) % 256) as u8, (cv[1] >> 24) as u8,
+        (cv[2] % 256) as u8, ((cv[2] >> 8) % 256) as u8, ((cv[2] >> 16) % 256) as u8, (cv[2] >> 24) as u8,
+        (cv[3] % 256) as u8, ((cv[3] >> 8) % 256) as u8, ((cv[3] >> 16) % 256) as u8, (cv[3] >> 24) as u8,
+        (cv[4] % 256) as u8, ((cv[4] >> 8) % 256) as u8, ((cv[4] >> 16) % 256) as u8, (cv[4] >> 24) as u8,
+        (cv[5] % 256) as u8, ((cv[5] >> 8) % 256) as u8, ((cv[5] >> 16) % 256) as u8, (cv[5] >> 24) as u8,
+        (cv[6] % 256) as u8, ((cv[6] >> 8) % 256) as u8, ((cv[6] >> 16) % 256) as u8, (cv[6] >> 24) as u8,
+        (cv[7] % 256) as u8, ((cv[7] >> 8) % 256) as u8, ((cv[7] >> 16) % 256) as u8, (cv[7] >> 24) as u8,
+    ]
+}
+
+#[total]
+#[inline(always)]
+fn words_to_bytes64(ws: &[u32; 16]) -> [u8; 64]
+    ensures { result ≡ words_to_bytes64_spec ws.now }
+{
+    [
+        (ws[0] % 256) as u8, ((ws[0] >> 8) % 256) as u8, ((ws[0] >> 16) % 256) as u8, (ws[0] >> 24) as u8,
+        (ws[1] % 256) as u8, ((ws[1] >> 8) % 256) as u8, ((ws[1] >> 16) % 256) as u8, (ws[1] >> 24) as u8,
+        (ws[2] % 256) as u8, ((ws[2] >> 8) % 256) as u8, ((ws[2] >> 16) % 256) as u8, (ws[2] >> 24) as u8,
+        (ws[3] % 256) as u8, ((ws[3] >> 8) % 256) as u8, ((ws[3] >> 16) % 256) as u8, (ws[3] >> 24) as u8,
+        (ws[4] % 256) as u8, ((ws[4] >> 8) % 256) as u8, ((ws[4] >> 16) % 256) as u8, (ws[4] >> 24) as u8,
+        (ws[5] % 256) as u8, ((ws[5] >> 8) % 256) as u8, ((ws[5] >> 16) % 256) as u8, (ws[5] >> 24) as u8,
+        (ws[6] % 256) as u8, ((ws[6] >> 8) % 256) as u8, ((ws[6] >> 16) % 256) as u8, (ws[6] >> 24) as u8,
+        (ws[7] % 256) as u8, ((ws[7] >> 8) % 256) as u8, ((ws[7] >> 16) % 256) as u8, (ws[7] >> 24) as u8,
+        (ws[8] % 256) as u8, ((ws[8] >> 8) % 256) as u8, ((ws[8] >> 16) % 256) as u8, (ws[8] >> 24) as u8,
+        (ws[9] % 256) as u8, ((ws[9] >> 8) % 256) as u8, ((ws[9] >> 16) % 256) as u8, (ws[9] >> 24) as u8,
+        (ws[10] % 256) as u8, ((ws[10] >> 8) % 256) as u8, ((ws[10] >> 16) % 256) as u8, (ws[10] >> 24) as u8,
+        (ws[11] % 256) as u8, ((ws[11] >> 8) % 256) as u8, ((ws[11] >> 16) % 256) as u8, (ws[11] >> 24) as u8,
+        (ws[12] % 256) as u8, ((ws[12] >> 8) % 256) as u8, ((ws[12] >> 16) % 256) as u8, (ws[12] >> 24) as u8,
+        (ws[13] % 256) as u8, ((ws[13] >> 8) % 256) as u8, ((ws[13] >> 16) % 256) as u8, (ws[13] >> 24) as u8,
+        (ws[14] % 256) as u8, ((ws[14] >> 8) % 256) as u8, ((ws[14] >> 16) % 256) as u8, (ws[14] >> 24) as u8,
+        (ws[15] % 256) as u8, ((ws[15] >> 8) % 256) as u8, ((ws[15] >> 16) % 256) as u8, (ws[15] >> 24) as u8,
+    ]
 }
 
 /// Official 7-round BLAKE3 compression function.
@@ -218,7 +275,9 @@ pub fn compress(
 
 #[total]
 #[inline]
-fn output_chaining_value(out: &Output) -> [u32; 8] {
+fn output_chaining_value(out: &Output) -> [u32; 8]
+    ensures { result ≡ output_cv_spec (out.now.input_cv, out.now.block_words, out.now.counter, out.now.block_len, out.now.flags) }
+{
     let w = compress(
         &out.input_cv,
         &out.block_words,
@@ -231,12 +290,13 @@ fn output_chaining_value(out: &Output) -> [u32; 8] {
 
 #[total]
 #[inline]
-fn parent_output(key_words: &[u32; 8], left: &[u32; 8], right: &[u32; 8], flags: u32) -> Output {
-    let mut block_words = [0u32; 16];
-    for i in 0usize..8usize {
-        block_words[i] = left[i];
-        block_words[8 + i] = right[i];
-    }
+fn parent_output(key_words: &[u32; 8], left: &[u32; 8], right: &[u32; 8], flags: u32) -> Output
+    ensures { (result.input_cv, result.block_words, result.counter, result.block_len, result.flags) ≡ parent_output_spec key_words.now left.now right.now flags }
+{
+    let block_words: [u32; 16] = [
+        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
+        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
+    ];
     Output {
         input_cv: *key_words,
         block_words,
@@ -248,24 +308,22 @@ fn parent_output(key_words: &[u32; 8], left: &[u32; 8], right: &[u32; 8], flags:
 
 /// Process one chunk slice (`chunk.len() <= 1024`) into its final `Output`.
 #[total]
-fn chunk_output(key_words: &[u32; 8], chunk: &[u8], chunk_counter: u64, flags: u32) -> Output {
+fn chunk_output(key_words: &[u32; 8], chunk: &[u8], chunk_counter: u64, flags: u32) -> Output
+    ensures { (result.input_cv, result.block_words, result.counter, result.block_len, result.flags) ≡ chunk_output_spec key_words.now chunk.now chunk_counter flags }
+{
     let clen = chunk.len();
     let mut cv = *key_words;
     let mut pos: usize = 0;
 
     // At most 15 full 64-byte blocks before the final block (since chunk <= 1024 B).
-    for _ in 0usize..16usize {
-        if pos.saturating_add(BLOCK_LEN) < clen {
-            let mut blk = [0u8; 64];
-            for j in 0usize..64usize {
-                if pos.saturating_add(j) < clen {
-                    blk[j] = chunk[pos.saturating_add(j)];
-                }
-            }
+    for step in 0usize..16usize {
+        let _ = step;
+        if pos <= clen && clen - pos > BLOCK_LEN {
+            let blk = &chunk[pos..pos + BLOCK_LEN];
             let fl = if pos == 0 { flags | CHUNK_START } else { flags };
-            let out_w = compress(&cv, &load_block_words(&blk), chunk_counter, BLOCK_LEN as u32, fl);
+            let out_w = compress(&cv, &load_block_words(blk), chunk_counter, BLOCK_LEN as u32, fl);
             cv = first_8_words(&out_w);
-            pos = pos.saturating_add(BLOCK_LEN);
+            pos = pos + BLOCK_LEN;
         } else {
             break;
         }
@@ -273,12 +331,7 @@ fn chunk_output(key_words: &[u32; 8], chunk: &[u8], chunk_counter: u64, flags: u
 
     let rem = if pos <= clen { clen - pos } else { 0 };
     let last_len = if rem <= 64 { rem } else { 64 };
-    let mut last_blk = [0u8; 64];
-    for j in 0..last_len {
-        if pos + j < clen {
-            last_blk[j] = chunk[pos + j];
-        }
-    }
+    let last_blk = &chunk[pos..pos + last_len];
     let last_flags = if pos == 0 {
         flags | CHUNK_START | CHUNK_END
     } else {
@@ -287,7 +340,7 @@ fn chunk_output(key_words: &[u32; 8], chunk: &[u8], chunk_counter: u64, flags: u
 
     Output {
         input_cv: cv,
-        block_words: load_block_words(&last_blk),
+        block_words: load_block_words(last_blk),
         counter: chunk_counter,
         block_len: last_len as u32,
         flags: last_flags,
@@ -296,7 +349,9 @@ fn chunk_output(key_words: &[u32; 8], chunk: &[u8], chunk_counter: u64, flags: u
 
 /// Build the full BLAKE3 Merkle-tree root `Output` for arbitrary-length `input`.
 #[total]
-fn root_output(key_words: &[u32; 8], input: &[u8], flags: u32) -> Output {
+fn root_output(key_words: &[u32; 8], input: &[u8], flags: u32) -> Output
+    ensures { (result.input_cv, result.block_words, result.counter, result.block_len, result.flags) ≡ root_output_spec key_words.now input.now flags }
+{
     let n = input.len();
     if n <= CHUNK_LEN {
         return chunk_output(key_words, input, 0, flags);
@@ -307,17 +362,12 @@ fn root_output(key_words: &[u32; 8], input: &[u8], flags: u32) -> Output {
 
     // Process chunks 0 .. full_chunks - 1 (each is a full 1024-byte chunk).
     for c in 0..full_chunks {
-        let start = c.saturating_mul(CHUNK_LEN);
-        let mut buf = [0u8; 1024];
-        for j in 0usize..1024usize {
-            let idx = start.saturating_add(j);
-            if idx < n {
-                buf[j] = input[idx];
-            }
-        }
-        let mut new_cv = output_chaining_value(&chunk_output(key_words, &buf, c as u64, flags));
-        let mut total_chunks = (c as u64).saturating_add(1);
-        for _ in 0usize..64usize {
+        let start = c * CHUNK_LEN;
+        let chunk_slice = &input[start..start + CHUNK_LEN];
+        let mut new_cv = output_chaining_value(&chunk_output(key_words, chunk_slice, c as u64, flags));
+        let mut total_chunks = (c as u64) + 1;
+        for mstep in 0usize..64usize {
+            let _ = mstep;
             if (total_chunks & 1) == 0 && !cv_stack.is_empty() {
                 let left = cv_stack.pop().unwrap();
                 new_cv = output_chaining_value(&parent_output(key_words, &left, &new_cv, flags));
@@ -330,22 +380,11 @@ fn root_output(key_words: &[u32; 8], input: &[u8], flags: u32) -> Output {
     }
 
     // Final chunk (1..=1024 bytes).
-    let last_start = full_chunks.saturating_mul(CHUNK_LEN);
-    let last_len = if last_start <= n {
-        let rem = n - last_start;
-        if rem <= CHUNK_LEN { rem } else { CHUNK_LEN }
-    } else {
-        0
-    };
-    let mut last_buf: Vec<u8> = Vec::with_capacity(last_len);
-    for j in 0..last_len {
-        let idx = last_start.saturating_add(j);
-        if idx < n {
-            last_buf.push(input[idx]);
-        }
-    }
-    let mut out = chunk_output(key_words, last_buf.as_slice(), full_chunks as u64, flags);
-    for _ in 0usize..64usize {
+    let last_start = full_chunks * CHUNK_LEN;
+    let last_slice = &input[last_start..n];
+    let mut out = chunk_output(key_words, last_slice, full_chunks as u64, flags);
+    for fstep in 0usize..64usize {
+        let _ = fstep;
         if !cv_stack.is_empty() {
             let left = cv_stack.pop().unwrap();
             let right_cv = output_chaining_value(&out);
@@ -359,7 +398,9 @@ fn root_output(key_words: &[u32; 8], input: &[u8], flags: u32) -> Output {
 
 #[total]
 #[inline]
-fn root_hash_32(out: &Output) -> [u8; 32] {
+fn root_hash_32(out: &Output) -> [u8; 32]
+    ensures { result ≡ root_hash32_spec (out.now.input_cv, out.now.block_words, out.now.counter, out.now.block_len, out.now.flags) }
+{
     let words = compress(
         &out.input_cv,
         &out.block_words,
@@ -371,7 +412,7 @@ fn root_hash_32(out: &Output) -> [u8; 32] {
 }
 
 // ===========================================================================
-// Public API (100% full_functional, zero axioms, zero proof holes)
+// Public API (100% full_spec, zero axioms, zero proof holes)
 // ===========================================================================
 
 /// Compute the official 32-byte BLAKE3 digest of `input` (supports empty,
@@ -379,6 +420,7 @@ fn root_hash_32(out: &Output) -> [u8; 32] {
 #[total]
 pub fn hash(input: &[u8]) -> [u8; 32]
     ensures { Digest32 (length result) }
+    ensures { result ≡ blake3_hash_spec input.now }
 {
     let out = root_output(&IV, input, 0);
     root_hash_32(&out)
@@ -388,6 +430,7 @@ pub fn hash(input: &[u8]) -> [u8; 32]
 #[total]
 pub fn keyed_hash(key: &[u8; 32], input: &[u8]) -> [u8; 32]
     ensures { Digest32 (length result) }
+    ensures { result ≡ blake3_keyed_hash_spec key.now input.now }
 {
     let key_words = words_from_le_32(key);
     let out = root_output(&key_words, input, KEYED_HASH);
@@ -399,6 +442,7 @@ pub fn keyed_hash(key: &[u8; 32], input: &[u8]) -> [u8; 32]
 #[total]
 pub fn derive_key(context: &str, key_material: &[u8]) -> [u8; 32]
     ensures { Digest32 (length result) }
+    ensures { result ≡ blake3_derive_key_spec context.now key_material.now }
 {
     let ctx_out = root_output(&IV, context.as_bytes(), DERIVE_KEY_CONTEXT);
     let ctx_key = root_hash_32(&ctx_out);
@@ -412,14 +456,14 @@ pub fn derive_key(context: &str, key_material: &[u8]) -> [u8; 32]
 #[total]
 pub fn hash_xof(input: &[u8], out_len: usize) -> Vec<u8>
     ensures { XofLen (length result) out_len }
+    ensures { result ≡ blake3_xof_spec input.now out_len }
 {
-    let mut res: Vec<u8> = vec![0u8; out_len];
+    let mut res: Vec<u8> = Vec::with_capacity(out_len);
     if out_len == 0 {
         return res;
     }
     let root = root_output(&IV, input, 0);
     let blocks = (out_len - 1) / 64 + 1;
-    let mut off: usize = 0;
     for ctr in 0..blocks {
         let words = compress(
             &root.input_cv,
@@ -428,27 +472,14 @@ pub fn hash_xof(input: &[u8], out_len: usize) -> Vec<u8>
             root.block_len,
             root.flags | ROOT,
         );
-        for wi in 0usize..16usize {
-            let w = words[wi];
-            let bytes: [u8; 4] = [
-                (w & 0xff) as u8,
-                ((w >> 8) & 0xff) as u8,
-                ((w >> 16) & 0xff) as u8,
-                ((w >> 24) & 0xff) as u8,
-            ];
-            for k in 0usize..4usize {
-                if off < res.len() {
-                    res[off] = bytes[k];
-                    off = off.saturating_add(1);
-                }
-            }
+        let blk = words_to_bytes64(&words);
+        let rem = out_len - res.len();
+        let take_n = if rem < 64 { rem } else { 64 };
+        for k in 0..take_n {
+            res.push(blk[k]);
         }
     }
-    if res.len() == out_len {
-        res
-    } else {
-        vec![0u8; out_len]
-    }
+    res
 }
 
 /// Constant-time 32-byte digest comparison (no secret-dependent early exit).

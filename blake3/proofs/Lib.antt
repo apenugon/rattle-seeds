@@ -2,16 +2,144 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from RattleGenerated.Prelude use ThisTarget
-
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.blake3.crate.needs {𝓁} use
     quarter_round-returns-goal,
     permute_msg-returns-goal,
-    round_compress-returns-goal
-from Rattle.blake3.specs use g_spec, permute_spec, round_spec
+    round_compress-returns-goal,
+    read_le32-returns-goal,
+    load_block_words-returns-goal,
+    first_8_words-returns-goal,
+    words_to_bytes64-returns-goal,
+    compress-returns-clause-unnamed-2-goal,
+    output_chaining_value-returns-goal,
+    parent_output-returns-goal,
+    chunk_output-loop-step-preserved-goal,
+    chunk_output-returns-goal,
+    root_output-loop-mstep-init-goal,
+    root_output-loop-mstep-preserved-goal,
+    root_output-loop-c-preserved-goal,
+    root_output-loop-fstep-init-goal,
+    root_output-loop-fstep-preserved-goal,
+    root_output-returns-goal,
+    hash_xof-loop-k-init-goal,
+    hash_xof-loop-k-preserved-goal,
+    hash_xof-loop-ctr-preserved-goal,
+    hash_xof-returns-clause-unnamed-2-goal
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.blake3.specs use
+    idx, idx_cv, g_spec, permute_spec, round_spec, blake3_compress_spec,
+    load_block_words_spec, first8_spec, words_to_bytes64_spec, OutputNode,
+    output_cv_spec, parent_output_spec, chunk_loop_spec, chunk_output_spec,
+    merkle_merge_spec, merkle_chunks_spec, merkle_finalize_spec,
+    root_output_spec, xof_stream_spec, blake3_xof_spec
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
+-- Structural list helpers
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+get_elem_oob : (xs : List ℕ) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+get_elem_oob [] zero _ = refl
+get_elem_oob [] (suc _) _ = refl
+get_elem_oob (_ ∷ _) zero h = absurd (omega only h)
+get_elem_oob (_ ∷ xs) (suc i) h = get_elem_oob xs i (omega only h)
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons [] zero _ h = absurd (grind only h)
+drop_cons [] (suc _) _ h = absurd (grind only h)
+drop_cons (x ∷ xs) zero v h = grind only h
+drop_cons (x ∷ xs) (suc k) v h = grind only (drop_cons xs k v h)
+
+take_drop_step : (xs : List ℕ) (k m : ℕ) (v : ℕ)
+  → 0 < m
+  → get_elem? xs k ≡ some v
+  → take m (drop k xs) ≡ v ∷ take (m - 1) (drop (k + 1) xs)
+take_drop_step _ _ zero _ hm _ = absurd (omega only hm)
+take_drop_step xs k (suc m) v _ hg =
+  let hd = drop_cons xs k v hg in
+  grind only hd
+
+-- Non-recursive 1-step case-split helpers
+chunk_loop_cases : (fuel : ℕ) (cv chunk : List ℕ) (ctr flags pos : ℕ)
+  → ((fuel ≡ 0) → chunk_loop_spec fuel cv chunk ctr flags pos ≡ (cv, pos))
+  × ((0 < fuel) → chunk_loop_spec fuel cv chunk ctr flags pos ≡
+      cond (ltb (pos + 64) (length chunk))
+        (let fl = cond (eqb pos 0) (bit_or flags 1) flags in
+         let blk = between chunk pos (pos + 64) in
+         let out_w = blake3_compress_spec cv (load_block_words_spec blk) ctr 64 fl in
+         chunk_loop_spec (fuel - 1) (first8_spec out_w) chunk ctr flags (pos + 64))
+        (cv, pos))
+unfolding chunk_loop_spec
+chunk_loop_cases zero _ _ _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+chunk_loop_cases (suc k) cv chunk ctr flags pos = (λ h. absurd (omega only h), λ _. grind)
+
+merkle_merge_cases : (fuel : ℕ) (kw : List ℕ) (stk : List (List ℕ)) (cv : List ℕ) (tc flags : ℕ)
+  → ((fuel ≡ 0) → merkle_merge_spec fuel kw stk cv tc flags ≡ (stk, cv))
+  × ((0 < fuel) → merkle_merge_spec fuel kw stk cv tc flags ≡
+      cond (eqb (bit_and tc 1) 0)
+        (cond (eqb (length stk) 0)
+          (stk, cv)
+          (let left = idx_cv stk (length stk - 1) in
+           let stk1 = take (length stk - 1) stk in
+           let merged = output_cv_spec (parent_output_spec kw left cv flags) in
+           merkle_merge_spec (fuel - 1) kw stk1 merged (tc / 2) flags))
+        (stk, cv))
+unfolding merkle_merge_spec
+merkle_merge_cases zero _ _ _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+merkle_merge_cases (suc k) kw stk cv tc flags = (λ h. absurd (omega only h), λ _. grind)
+
+merkle_chunks_step : (rem : ℕ) (kw input : List ℕ) (flags c : ℕ) (stk : List (List ℕ))
+  → 0 < rem
+  → merkle_chunks_spec rem kw input flags c stk ≡
+      let start = c * 1024 in
+      let chunk_slice = between input start (start + 1024) in
+      let new_cv = output_cv_spec (chunk_output_spec kw chunk_slice c flags) in
+      let res = merkle_merge_spec 64 kw stk new_cv (c + 1) flags in
+      merkle_chunks_spec (rem - 1) kw input flags (c + 1) (res.0 ++ (res.1 ∷ []))
+unfolding merkle_chunks_spec
+merkle_chunks_step zero _ _ _ _ _ h = absurd (omega only h)
+merkle_chunks_step (suc k) kw input flags c stk _ = grind
+
+merkle_finalize_cases : (fuel : ℕ) (kw : List ℕ) (stk : List (List ℕ)) (out : OutputNode) (flags : ℕ)
+  → ((fuel ≡ 0) → merkle_finalize_spec fuel kw stk out flags ≡ out)
+  × ((0 < fuel) → merkle_finalize_spec fuel kw stk out flags ≡
+      cond (eqb (length stk) 0)
+        out
+        (let left = idx_cv stk (length stk - 1) in
+         let stk1 = take (length stk - 1) stk in
+         let right_cv = output_cv_spec out in
+         merkle_finalize_spec (fuel - 1) kw stk1 (parent_output_spec kw left right_cv flags) flags))
+unfolding merkle_finalize_spec
+merkle_finalize_cases zero _ _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+merkle_finalize_cases (suc k) kw stk out flags = (λ h. absurd (omega only h), λ _. grind)
+
+xof_stream_step : (rem_blocks : ℕ) (o : OutputNode) (ctr rem_bytes : ℕ)
+  → 0 < rem_blocks
+  → xof_stream_spec rem_blocks o ctr rem_bytes ≡
+      let blk = words_to_bytes64_spec (blake3_compress_spec o.0 o.1 ctr o.3 (bit_or o.4 8)) in
+      let take_n = cond (ltb rem_bytes 64) rem_bytes 64 in
+      take take_n blk ++ xof_stream_spec (rem_blocks - 1) o (ctr + 1) (rem_bytes - take_n)
+unfolding xof_stream_spec
+xof_stream_step zero _ _ _ h = absurd (omega only h)
+xof_stream_step (suc k) o ctr rem_bytes _ = grind
+
+-- Core compression proofs
 pub quarter_round-returns : quarter_round-returns-goal
 unfolding g_spec
 quarter_round-returns known = grind default_tactic
@@ -23,3 +151,106 @@ permute_msg-returns known = grind default_tactic
 pub round_compress-returns : round_compress-returns-goal
 unfolding round_spec
 round_compress-returns known = grind default_tactic
+
+pub load_block_words-returns : load_block_words-returns-goal
+unfolding load_block_words_spec
+load_block_words-returns known = grind default_tactic
+
+pub first_8_words-returns : first_8_words-returns-goal
+unfolding first8_spec
+first_8_words-returns known = grind default_tactic
+
+pub words_to_bytes64-returns : words_to_bytes64-returns-goal
+unfolding words_to_bytes64_spec
+words_to_bytes64-returns known = grind default_tactic
+
+pub compress-returns-clause-unnamed-2 : compress-returns-clause-unnamed-2-goal
+unfolding blake3_compress_spec
+compress-returns-clause-unnamed-2 known = grind default_tactic
+
+pub output_chaining_value-returns : output_chaining_value-returns-goal
+unfolding output_cv_spec
+output_chaining_value-returns known = grind default_tactic
+
+pub parent_output-returns : parent_output-returns-goal
+unfolding parent_output_spec
+parent_output-returns known = grind default_tactic
+
+-- Helper & end-to-end Merkle/XOF proofs
+pub read_le32-returns : read_le32-returns-goal
+read_le32-returns known =
+  let h0 = get_elem_oob known.args.bytes.now known.args.off in
+  let h1 = get_elem_oob known.args.bytes.now (known.args.off + 1) in
+  let h2 = get_elem_oob known.args.bytes.now (known.args.off + 2) in
+  let h3 = get_elem_oob known.args.bytes.now (known.args.off + 3) in
+  grind (default_tactic, h0, h1, h2, h3)
+
+pub chunk_output-loop-step-preserved : chunk_output-loop-step-preserved-goal
+chunk_output-loop-step-preserved known =
+  let h = (chunk_loop_cases (16 - known.loop-step.step) known.loop-step.cv known.args.chunk.now known.args.chunk_counter known.args.flags known.loop-step.pos).1 (omega) in
+  grind (default_tactic, h)
+
+pub chunk_output-returns : chunk_output-returns-goal
+unfolding chunk_output_spec
+chunk_output-returns known =
+  let h = chunk_loop_cases (16 - known.loop-step.step) known.loop-step.cv known.args.chunk.now known.args.chunk_counter known.args.flags known.loop-step.pos in
+  grind (default_tactic, h)
+
+pub root_output-loop-mstep-init : root_output-loop-mstep-init-goal
+root_output-loop-mstep-init known =
+  let h = merkle_chunks_step (known.full_chunks.result - known.loop-c.c) known.args.key_words.now known.args.input.now known.args.flags known.loop-c.c known.loop-c.cv_stack (omega) in
+  grind (default_tactic, h)
+
+pub root_output-loop-mstep-preserved : root_output-loop-mstep-preserved-goal
+root_output-loop-mstep-preserved known =
+  let h = (merkle_merge_cases (64 - known.loop-mstep.mstep) known.args.key_words.now known.loop-mstep.cv_stack known.loop-mstep.new_cv known.loop-mstep.total_chunks known.args.flags).1 (omega) in
+  grind (default_tactic, h)
+
+pub root_output-loop-c-preserved : root_output-loop-c-preserved-goal
+root_output-loop-c-preserved known =
+  let h = merkle_merge_cases (64 - known.loop-mstep.mstep) known.args.key_words.now known.loop-mstep.cv_stack known.loop-mstep.new_cv known.loop-mstep.total_chunks known.args.flags in
+  grind (default_tactic, h)
+
+pub root_output-loop-fstep-init : root_output-loop-fstep-init-goal
+unfolding merkle_chunks_spec
+root_output-loop-fstep-init known = grind default_tactic
+
+pub root_output-loop-fstep-preserved : root_output-loop-fstep-preserved-goal
+root_output-loop-fstep-preserved known =
+  let o : OutputNode = (known.loop-fstep.out.input_cv, known.loop-fstep.out.block_words, known.loop-fstep.out.counter, known.loop-fstep.out.block_len, known.loop-fstep.out.flags) in
+  let h = (merkle_finalize_cases (64 - known.loop-fstep.fstep) known.args.key_words.now known.loop-fstep.cv_stack o known.args.flags).1 (omega) in
+  grind (default_tactic, h)
+
+pub root_output-returns : root_output-returns-goal
+root_output-returns known =
+  let o : OutputNode = (known.loop-fstep.out.input_cv, known.loop-fstep.out.block_words, known.loop-fstep.out.counter, known.loop-fstep.out.block_len, known.loop-fstep.out.flags) in
+  let h = merkle_finalize_cases (64 - known.loop-fstep.fstep) known.args.key_words.now known.loop-fstep.cv_stack o known.args.flags in
+  grind (default_tactic, h)
+
+pub hash_xof-loop-k-init : hash_xof-loop-k-init-goal
+hash_xof-loop-k-init known =
+  let o : OutputNode = (known.root_output-root.result.input_cv, known.root_output-root.result.block_words, known.root_output-root.result.counter, known.root_output-root.result.block_len, known.root_output-root.result.flags) in
+  let h1 = xof_stream_step (known.blocks.result - known.loop-ctr.ctr) o known.loop-ctr.ctr (known.args.out_len - length known.loop-ctr.res) (omega) in
+  let h2 = list_append_assoc known.loop-ctr.res (take known.if-rem-lt64.take_n known.words_to_bytes64-blk.result) (xof_stream_spec (known.blocks.result - known.loop-ctr.ctr - 1) o (known.loop-ctr.ctr + 1) (known.args.out_len - known.loop-ctr.ctr * 64 - known.if-rem-lt64.take_n)) in
+  grind (default_tactic, h1, h2)
+
+pub hash_xof-loop-k-preserved : hash_xof-loop-k-preserved-goal
+hash_xof-loop-k-preserved known =
+  let o : OutputNode = (known.root_output-root.result.input_cv, known.root_output-root.result.block_words, known.root_output-root.result.counter, known.root_output-root.result.block_len, known.root_output-root.result.flags) in
+  let h1 = take_drop_step known.words_to_bytes64-blk.result known.loop-k.k (known.if-rem-lt64.take_n - known.loop-k.k) known.element-blk.value (omega) known.element-blk.is in
+  let tail = xof_stream_spec (known.blocks.result - known.loop-ctr.ctr - 1) o (known.loop-ctr.ctr + 1) (known.args.out_len - known.loop-ctr.ctr * 64 - known.if-rem-lt64.take_n) in
+  let h2 = list_append_assoc known.loop-k.res (known.element-blk.value ∷ []) (take (known.if-rem-lt64.take_n - known.loop-k.k - 1) (drop (known.loop-k.k + 1) known.words_to_bytes64-blk.result)) in
+  let h3 = list_append_assoc (known.loop-k.res ++ (known.element-blk.value ∷ [])) (take (known.if-rem-lt64.take_n - known.loop-k.k - 1) (drop (known.loop-k.k + 1) known.words_to_bytes64-blk.result)) tail in
+  let h4 = list_append_assoc known.loop-k.res (known.element-blk.value ∷ take (known.if-rem-lt64.take_n - known.loop-k.k - 1) (drop (known.loop-k.k + 1) known.words_to_bytes64-blk.result)) tail in
+  grind (default_tactic, h1, h2, h3, h4)
+
+pub hash_xof-loop-ctr-preserved : hash_xof-loop-ctr-preserved-goal
+hash_xof-loop-ctr-preserved known =
+  let h = list_append_nil known.loop-k.res in
+  grind (default_tactic, h)
+
+pub hash_xof-returns-clause-unnamed-2 : hash_xof-returns-clause-unnamed-2-goal
+unfolding xof_stream_spec
+hash_xof-returns-clause-unnamed-2 known =
+  let h = list_append_nil known.loop-ctr.res in
+  grind (default_tactic, h)
