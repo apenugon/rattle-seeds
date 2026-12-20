@@ -2,12 +2,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Complete mathematical specification for `hdr_histogram`:
--- bucket geometry, exact saturating record/merge/reset state transitions,
--- exact min/max/mean formulas, and basis-point percentile bounds.
+-- exact bucket index geometry (`log2`), exact bucket upper bounds, exact
+-- saturating record/merge/reset state transitions, exact min/max/mean formulas,
+-- and exact basis-point percentile cumulative-count threshold semantics.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use ℕ, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -27,6 +29,16 @@ min_nat a b = cond (ltb a b) a b
 
 abbrev pub max_nat : ℕ → ℕ → ℕ
 max_nat a b = cond (ltb a b) b a
+
+-- Exact sub-bucket index geometry for every `u64`:
+-- `0..3` map directly to `0..3`; for `v >= 4`, 4 sub-buckets per octave
+-- `min(4 + (log2(v) - 2) * 4 + (v / 2^(log2(v) - 2)) % 4, 255)`.
+abbrev pub bucket_index_spec : ℕ → ℕ
+bucket_index_spec v =
+  cond (ltb v 4) v
+    (let msb = log2 v in
+     let sub = (v / 2 ^ (msb - 2)) % 4 in
+     min_nat (4 + (msb - 2) * 4 + sub) 255)
 
 -- Exact exclusive upper bound of bucket `idx` (0..255).
 abbrev pub bucket_upper_spec : ℕ → ℕ
@@ -65,3 +77,26 @@ merge_max_spec self_cnt self_max other_cnt other_max =
 abbrev pub mean_spec : ℕ → ℕ → Option ℕ
 mean_spec sum cnt =
   cond (eqb cnt 0) none (some (min_nat (sum / cnt) U64_MAX))
+
+-- Exact cumulative-count threshold target for a basis-point percentile:
+-- `ceil(total * bps / 10000)`.
+abbrev pub pct_target : ℕ → ℕ → ℕ
+pct_target total bps =
+  ((total * bps + 9999) % U128_MOD) / 10000
+
+-- Exact cumulative scan across buckets starting at `idx` with running sum `acc`:
+-- returns the exclusive upper bound of the first bucket whose cumulative count
+-- reaches `target` (or `2^63` if no bucket reaches it).
+unfoldable pub scan_percentile_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+scan_percentile_spec [] _ _ _ = 2 ^ 63
+scan_percentile_spec (c ∷ rest) idx acc target =
+  let acc' = (acc + c) % U128_MOD in
+  cond (leb target acc') (bucket_upper_spec idx)
+    (scan_percentile_spec rest (idx + 1) acc' target)
+
+-- Exact percentile specification: `none` when empty, else `some` of the
+-- cumulative scan result starting from bucket 0.
+abbrev pub percentile_bps_spec : List ℕ → ℕ → ℕ → Option ℕ
+percentile_bps_spec counts total bps =
+  cond (eqb total 0) none
+    (some (scan_percentile_spec counts 0 0 (pct_target total bps)))

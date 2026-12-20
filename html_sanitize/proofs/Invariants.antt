@@ -1,0 +1,121 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, ◌>◌, ◌+◌, length
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌-◌
+from std.Bool use true, false
+from std.List use ◌++◌
+from Rattle.html_sanitize.specs use
+    list_eqb, starts_with_bytes, escape_html_spec, no_lt, no_angle_bytes,
+    has_ctrl_or_space, no_colon_before_slash, strip_tags_spec,
+    empty_or_space_head, all_tags_safe
+from Rattle.html_sanitize.crate.given use
+    bytes_eq-given, bytes_starts_with-given, scan_ctrl_or_space-given,
+    scan_no_colon_before_slash-given, ascii_lower-given, append_slice-given,
+    append_no_angles-given, find_byte-given, escape_html_text-given,
+    escape_html_attr-given, strip_all_tags-given, copy_safe_attrs-given,
+    sanitize_html-given
+
+abbrev pub bytes_eq : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-ra = λ now. list_eqb now.args.a.now now.args.b.now ≡ list_eqb now.ra.now now.rb.now;
+  loop-ra-measure = λ now. length now.ra;
+}
+
+abbrev pub bytes_starts_with : bytes_starts_with-given {𝓁, _}
+bytes_starts_with = record {
+  loop-rp = λ now. starts_with_bytes now.args.a.now now.args.prefix.now ≡ starts_with_bytes now.ra.now now.rp.now;
+  loop-rp-measure = λ now. length now.rp;
+}
+
+abbrev pub scan_ctrl_or_space : scan_ctrl_or_space-given {𝓁, _}
+scan_ctrl_or_space = record {
+  loop-rest = λ now. has_ctrl_or_space now.args.url.now ≡ has_ctrl_or_space now.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub scan_no_colon_before_slash : scan_no_colon_before_slash-given {𝓁, _}
+scan_no_colon_before_slash = record {
+  loop-rest = λ now. no_colon_before_slash now.args.url.now ≡ no_colon_before_slash now.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub ascii_lower : ascii_lower-given {𝓁, _}
+ascii_lower = record {
+  loop-i = λ now. length now.out ≡ now.i;
+}
+
+abbrev pub append_slice : append_slice-given {𝓁, _}
+append_slice = record {
+  loop-rest = λ now.
+    (now.out.old ++ now.rest.now ≡ now.args.out.old ++ now.args.src.now)
+    × (length now.out.old + length now.rest.now ≡ length now.args.out.old + length now.args.src.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub append_no_angles : append_no_angles-given {𝓁, _}
+append_no_angles = record {
+  loop-rest = λ now.
+    (no_angle_bytes now.out.old ≡ true)
+    × (empty_or_space_head now.out.old ≡ true)
+    × (length now.out.old > 0)
+    × (length now.out.old + length now.rest.now ≤ length now.args.out.old + length now.args.src.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub find_byte : find_byte-given {𝓁, _}
+find_byte = record {
+  loop-j = λ now. (now.args.from ≤ now.j) × (now.j ≤ length now.args.input.now);
+  loop-j-measure = λ now. length now.args.input - now.j;
+}
+
+abbrev pub escape_html_text : escape_html_text-given {𝓁, _}
+escape_html_text = record {
+  loop-rest = λ now. now.out ++ escape_html_spec now.rest.now ≡ escape_html_spec now.args.input.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub escape_html_attr : escape_html_attr-given {𝓁, _}
+escape_html_attr = record {
+  loop-rest = λ now. now.out ++ escape_html_spec now.rest.now ≡ escape_html_spec now.args.input.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub strip_all_tags : strip_all_tags-given {𝓁, _}
+strip_all_tags = record {
+  loop-rest = λ now. now.out ++ strip_tags_spec now.in_tag now.rest.now ≡ strip_tags_spec false now.args.input.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub copy_safe_attrs : copy_safe_attrs-given {𝓁, _}
+copy_safe_attrs = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.tag_inner.now)
+    × (length now.out.old ≤ now.i)
+    × (no_angle_bytes now.out.old ≡ true)
+    × (empty_or_space_head now.out.old ≡ true);
+  loop-i-measure = λ now. length now.args.tag_inner - now.i;
+  loop-i-2 = λ now. (now.ws_start ≤ now.i) × (now.i ≤ length now.args.tag_inner.now);
+  loop-i-2-measure = λ now. length now.args.tag_inner - now.i;
+  loop-i-3 = λ now. (now.attr_start + 1 ≤ now.i) × (now.i ≤ length now.args.tag_inner.now);
+  loop-i-3-measure = λ now. length now.args.tag_inner - now.i;
+  loop-j = λ now. (now.i ≤ now.j) × (now.j ≤ length now.args.tag_inner.now);
+  loop-j-measure = λ now. length now.args.tag_inner - now.j;
+  loop-j-else-j-n = λ now. (now.i ≤ now.j) × (now.j ≤ length now.args.tag_inner.now);
+  loop-j-else-j-n-measure = λ now. length now.args.tag_inner - now.j;
+}
+
+abbrev pub sanitize_html : sanitize_html-given {𝓁, _}
+sanitize_html = record {
+  loop-rest = λ now.
+    (all_tags_safe now.out ≡ true)
+    × (no_lt now.args.input.now ≡ true →
+        (no_lt now.rest.now ≡ true) × (now.out ++ escape_html_spec now.rest.now ≡ escape_html_spec now.args.input.now))
+    × (length now.out + 6 * length now.rest.now ≤ 6 * length now.args.input.now);
+  loop-rest-measure = λ now. length now.rest;
+  loop-name_end = λ now. (now.name_start ≤ now.name_end) × (now.name_end ≤ length now.tag_inner.now);
+  loop-name_end-measure = λ now. length now.tag_inner - now.name_end;
+  loop-scan = λ now. (now.tag_end + 1 ≤ now.scan) × (now.scan ≤ length now.rest.now);
+  loop-scan-measure = λ now. length now.rest - now.scan;
+}

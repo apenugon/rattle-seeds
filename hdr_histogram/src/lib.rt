@@ -28,7 +28,8 @@ use std::vec::Vec;
 ghost {
     from Rattle.hdr_histogram.specs use
         U64_MAX, U128_MOD, sat_add64, bucket_upper_spec,
-        record_min_spec, record_max_spec, merge_min_spec, merge_max_spec, mean_spec
+        record_min_spec, record_max_spec, merge_min_spec, merge_max_spec, mean_spec,
+        bucket_index_spec, percentile_bps_spec
 };
 
 // ===========================================================================
@@ -42,19 +43,17 @@ ghost {
 pub fn bucket_index(value: u64) -> usize
     ensures { result < 256 }
     ensures { value < 4 → result ≡ value }
+    ensures { result ≡ bucket_index_spec value }
 {
     if value < 4 {
         return value as usize;
     }
-    // value >= 4: 4 sub-buckets per power-of-two octave (<= 25% bucket width).
+    // value >= 4: 4 sub-buckets per power-of-two octave.
     let lz = value.leading_zeros() as usize;
-    if lz > 61 {
-        return 4;
-    }
     let msb = 63usize - lz;
     let shift = msb - 2;
-    let sub = ((value >> shift) & 3u64) as usize;
-    let idx = 4 + (msb - 2) * 4 + sub;
+    let sub = ((value >> shift) % 4u64) as usize;
+    let idx = 4 + shift * 4 + sub;
     if idx < 256 { idx } else { 255 }
 }
 
@@ -209,6 +208,7 @@ impl Histogram {
         requires { bps ≤ 10000 }
         ensures { self.now.total_count ≡ 0 → result ≡ None }
         ensures { self.now.total_count ≢ 0 → result ≢ None }
+        ensures { result ≡ percentile_bps_spec self.now.counts self.now.total_count bps }
     {
         if self.total_count == 0 {
             return None;
@@ -216,11 +216,15 @@ impl Histogram {
         let target = (self.total_count as u128).wrapping_mul(bps as u128);
         let target = (target.wrapping_add(9999)) / 10000;
         let mut cum: u128 = 0;
-        for i in 0..256 {
-            cum = cum.wrapping_add(self.counts[i] as u128);
+        let mut idx: usize = 0;
+        let mut rest: &[u64] = self.counts.as_slice();
+        while !rest.is_empty() {
+            cum = cum.wrapping_add(rest[0] as u128);
             if cum >= target {
-                return Some(bucket_upper_bound(i));
+                return Some(bucket_upper_bound(idx));
             }
+            idx = idx + 1;
+            rest = &rest[1..];
         }
         Some(1u64 << 63)
     }

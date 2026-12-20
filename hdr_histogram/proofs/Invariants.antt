@@ -1,0 +1,17 @@
+-- Copyright 2026 hdr_histogram contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌+◌, length
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hdr_histogram.specs use scan_percentile_spec
+from Rattle.hdr_histogram.crate.given use
+    impl-Histogram-percentile_bps-given
+
+abbrev pub impl-Histogram-percentile_bps : impl-Histogram-percentile_bps-given {𝓁, _}
+impl-Histogram-percentile_bps = record {
+  loop-rest = λ now.
+    (now.idx + length now.rest.now ≡ 256)
+    × (scan_percentile_spec now.rest.now now.idx now.cum now.target
+        ≡ scan_percentile_spec now.args.self.now.counts 0 0 now.target);
+  loop-rest-measure = λ now. length now.rest;
+}

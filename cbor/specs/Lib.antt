@@ -1,0 +1,92 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical RFC 8949 (Concise Binary Object Representation)
+-- deterministic encoding & strict §4.2.1 canonical decoding specification.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- RFC 8949 §3.1 + §4.2.1 deterministic shortest-form head encoding.
+unfoldable pub cbor_head_spec : ℕ → ℕ → List ℕ
+cbor_head_spec m a =
+  cond (ltb a 24)
+    ((m * 32 + a) ∷ [])
+  (cond (ltb a 256)
+    ((m * 32 + 24) ∷ a ∷ [])
+  (cond (ltb a 65536)
+    ((m * 32 + 25) ∷ (a / 2 ^ 8) % 256 ∷ a % 256 ∷ [])
+  (cond (ltb a 4294967296)
+    ((m * 32 + 26) ∷ (a / 2 ^ 24) % 256 ∷ (a / 2 ^ 16) % 256 ∷ (a / 2 ^ 8) % 256 ∷ a % 256 ∷ [])
+    ((m * 32 + 27)
+      ∷ (a / 2 ^ 56) % 256 ∷ (a / 2 ^ 48) % 256 ∷ (a / 2 ^ 40) % 256 ∷ (a / 2 ^ 32) % 256
+      ∷ (a / 2 ^ 24) % 256 ∷ (a / 2 ^ 16) % 256 ∷ (a / 2 ^ 8) % 256 ∷ a % 256 ∷ []))))
+
+-- Big-endian 2/4/8-byte integer value helpers matching `cbor_decode_head_spec`.
+abbrev pub be2 : List ℕ → ℕ
+be2 r = idx r 0 * 256 + idx r 1
+
+abbrev pub be4 : List ℕ → ℕ
+be4 r = idx r 0 * 2 ^ 24 + idx r 1 * 2 ^ 16 + idx r 2 * 2 ^ 8 + idx r 3
+
+abbrev pub be8 : List ℕ → ℕ
+be8 r =
+  idx r 0 * 2 ^ 56 + idx r 1 * 2 ^ 48 + idx r 2 * 2 ^ 40 + idx r 3 * 2 ^ 32
+  + idx r 4 * 2 ^ 24 + idx r 5 * 2 ^ 16 + idx r 6 * 2 ^ 8 + idx r 7
+
+-- RFC 8949 §4.2.1 strict deterministic head decoder: returns `some (major, arg, consumed)`
+-- iff the head is well-formed and uses the shortest legal representation.
+unfoldable pub cbor_decode_head_spec : List ℕ → Option (ℕ × ℕ × ℕ)
+cbor_decode_head_spec [] = none
+cbor_decode_head_spec (h ∷ rest) =
+  let m = h / 32 in
+  let ai = h % 32 in
+  cond (ltb ai 24)
+    (some (m, ai, 1))
+  (cond (eqb ai 24)
+    (cond (leb 1 (length rest) && leb 24 (idx rest 0)) (some (m, idx rest 0, 2)) none)
+  (cond (eqb ai 25)
+    (cond (leb 2 (length rest) && leb 256 (be2 rest)) (some (m, be2 rest, 3)) none)
+  (cond (eqb ai 26)
+    (cond (leb 4 (length rest) && leb 65536 (be4 rest)) (some (m, be4 rest, 5)) none)
+  (cond (eqb ai 27)
+    (cond (leb 8 (length rest) && leb 4294967296 (be8 rest)) (some (m, be8 rest, 9)) none)
+    none))))
+
+-- Major-type-0 unsigned integer decoder spec.
+unfoldable pub cbor_decode_uint_spec : List ℕ → Option (ℕ × ℕ)
+cbor_decode_uint_spec bs =
+  elim (cbor_decode_head_spec bs) [
+    | none ↦ none
+    | some hdr ↦ cond (eqb hdr.0 0) (some (hdr.1, hdr.2)) none
+  ]
+
+-- Simple value boolean decoder spec (`0xf4 -> false`, `0xf5 -> true`).
+unfoldable pub cbor_decode_bool_spec : List ℕ → Option (Bool × ℕ)
+cbor_decode_bool_spec [] = none
+cbor_decode_bool_spec (h ∷ _) =
+  cond (eqb h 244) (some (false, 1))
+  (cond (eqb h 245) (some (true, 1)) none)
+
+-- Major-type-2 byte-string decoder spec: exact head + exact payload slice.
+unfoldable pub cbor_decode_bytes_spec : List ℕ → Option (List ℕ × ℕ)
+cbor_decode_bytes_spec bs =
+  elim (cbor_decode_head_spec bs) [
+    | none ↦ none
+    | some hdr ↦
+      let m = hdr.0 in
+      let n = hdr.1 in
+      let k = hdr.2 in
+      cond (eqb m 2 && leb (k + n) (length bs))
+        (some (drop k (take (k + n) bs), k + n))
+        none
+  ]

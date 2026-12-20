@@ -1,0 +1,440 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, true, false, ◌+◌, ◌>◌, length
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.html_sanitize.specs use
+    list_eqb, starts_with_bytes, escape_byte_spec, escape_html_spec,
+    no_lt, no_angle_bytes, is_ctrl_or_space, has_ctrl_or_space,
+    no_colon_before_slash, is_safe_url_scheme_spec, is_allowed_tag_spec,
+    is_dangerous_attr_spec, strip_tags_spec, empty_or_space_head,
+    open_tag_prefix_allowed, close_tag_prefix_allowed, tag_head_allowed,
+    all_tags_safe_mode, all_tags_safe
+from Rattle.html_sanitize.crate.needs {𝓁} use
+    bytes_eq-returns-then-ra-rb-goal,
+    bytes_eq-loop-ra-preserved-goal,
+    bytes_eq-returns-goal,
+    bytes_starts_with-returns-then-is_empty-goal,
+    bytes_starts_with-returns-then-ra-rp-goal,
+    bytes_starts_with-loop-rp-preserved-goal,
+    bytes_starts_with-returns-goal,
+    scan_ctrl_or_space-returns-then-b-eq127-goal,
+    scan_ctrl_or_space-loop-rest-preserved-goal,
+    scan_ctrl_or_space-returns-goal,
+    scan_no_colon_before_slash-returns-then-b-eq58-goal,
+    scan_no_colon_before_slash-returns-then-b-eq47-goal,
+    scan_no_colon_before_slash-loop-rest-preserved-goal,
+    scan_no_colon_before_slash-returns-goal,
+    escape_byte_into-returns-goal,
+    escape_byte_into-returns-clause-unnamed-3-goal,
+    append_slice-loop-rest-preserved-goal,
+    append_slice-returns-goal,
+    append_no_angles-loop-rest-preserved-goal,
+    emit_closing_tag-returns-goal,
+    emit_opening_tag-returns-goal,
+    escape_html_text-loop-rest-preserved-goal,
+    escape_html_text-returns-goal,
+    escape_html_attr-loop-rest-preserved-goal,
+    escape_html_attr-returns-goal,
+    is_safe_url_scheme-returns-then-is_empty-goal,
+    is_safe_url_scheme-returns-then-scan_ctrl_or_space-goal,
+    is_safe_url_scheme-returns-then-bytes_starts_with-goal,
+    is_safe_url_scheme-returns-then-bytes_starts_with-2-goal,
+    is_safe_url_scheme-returns-then-bytes_starts_with-3-goal,
+    is_safe_url_scheme-returns-then-url-eq35-goal,
+    is_safe_url_scheme-returns-goal,
+    is_allowed_tag-returns-goal,
+    is_dangerous_attr-returns-then-is_empty-goal,
+    is_dangerous_attr-returns-goal,
+    strip_all_tags-loop-rest-preserved-goal,
+    strip_all_tags-returns-goal,
+    copy_safe_attrs-loop-i-init-goal,
+    copy_safe_attrs-append_no_angles-requires-goal,
+    sanitize_html-loop-rest-init-goal,
+    sanitize_html-loop-rest-preserved-goal,
+    sanitize_html-loop-rest-preserved-2-goal,
+    sanitize_html-returns-clause-unnamed-2-goal
+
+-- ===========================================================================
+-- Structural induction lemmas (zero axioms, zero holes)
+-- ===========================================================================
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+
+list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] ys zs = refl
+list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+
+no_angle_append : (xs ys : List ℕ) → no_angle_bytes xs ≡ true → no_angle_bytes ys ≡ true → no_angle_bytes (xs ++ ys) ≡ true
+unfolding no_angle_bytes
+no_angle_append [] ys _ hy = hy
+no_angle_append (x ∷ xs) ys hx hy =
+  grind (default_tactic, no_angle_append xs ys)
+
+empty_or_space_head_append_nonempty : (xs ys : List ℕ) → empty_or_space_head xs ≡ true → length xs > 0 → empty_or_space_head (xs ++ ys) ≡ true
+unfolding empty_or_space_head
+empty_or_space_head_append_nonempty [] ys h hl = grind default_tactic
+empty_or_space_head_append_nonempty (x ∷ xs) ys h hl = h
+
+starts_with_append : (a b p : List ℕ) → starts_with_bytes a p ≡ true → starts_with_bytes (a ++ b) p ≡ true
+unfolding starts_with_bytes
+starts_with_append a b [] _ = refl
+starts_with_append [] b (p ∷ ps) h = grind default_tactic
+starts_with_append (x ∷ xs) b (p ∷ ps) h =
+  grind (default_tactic, starts_with_append xs b ps)
+
+list_eqb_refl_starts : (xs ys p : List ℕ) → list_eqb xs p ≡ true → starts_with_bytes (xs ++ ys) p ≡ true
+unfolding list_eqb starts_with_bytes
+list_eqb_refl_starts [] ys [] _ = refl
+list_eqb_refl_starts [] ys (_ ∷ _) h = grind default_tactic
+list_eqb_refl_starts (_ ∷ _) ys [] h = grind default_tactic
+list_eqb_refl_starts (x ∷ xs) ys (p ∷ ps) h =
+  grind (default_tactic, list_eqb_refl_starts xs ys ps)
+
+list_eqb_true_eq : (xs p : List ℕ) → list_eqb xs p ≡ true → xs ≡ p
+unfolding list_eqb
+list_eqb_true_eq [] [] _ = refl
+list_eqb_true_eq [] (_ ∷ _) h = grind default_tactic
+list_eqb_true_eq (_ ∷ _) [] h = grind default_tactic
+list_eqb_true_eq (x ∷ xs) (p ∷ ps) h =
+  grind (default_tactic, list_eqb_true_eq xs ps)
+
+open_tag_prefix_append : (xs ys : List ℕ) → open_tag_prefix_allowed xs ≡ true → open_tag_prefix_allowed (xs ++ ys) ≡ true
+unfolding open_tag_prefix_allowed
+open_tag_prefix_append xs ys h =
+  grind (default_tactic,
+    starts_with_append xs ys (112 ∷ 62 ∷ []), starts_with_append xs ys (112 ∷ 32 ∷ []),
+    starts_with_append xs ys (98 ∷ 114 ∷ 62 ∷ []), starts_with_append xs ys (98 ∷ 114 ∷ 32 ∷ []),
+    starts_with_append xs ys (98 ∷ 62 ∷ []), starts_with_append xs ys (98 ∷ 32 ∷ []),
+    starts_with_append xs ys (105 ∷ 62 ∷ []), starts_with_append xs ys (105 ∷ 32 ∷ []),
+    starts_with_append xs ys (101 ∷ 109 ∷ 62 ∷ []), starts_with_append xs ys (101 ∷ 109 ∷ 32 ∷ []),
+    starts_with_append xs ys (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 62 ∷ []), starts_with_append xs ys (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 32 ∷ []),
+    starts_with_append xs ys (99 ∷ 111 ∷ 100 ∷ 101 ∷ 62 ∷ []), starts_with_append xs ys (99 ∷ 111 ∷ 100 ∷ 101 ∷ 32 ∷ []),
+    starts_with_append xs ys (112 ∷ 114 ∷ 101 ∷ 62 ∷ []), starts_with_append xs ys (112 ∷ 114 ∷ 101 ∷ 32 ∷ []),
+    starts_with_append xs ys (117 ∷ 108 ∷ 62 ∷ []), starts_with_append xs ys (117 ∷ 108 ∷ 32 ∷ []),
+    starts_with_append xs ys (111 ∷ 108 ∷ 62 ∷ []), starts_with_append xs ys (111 ∷ 108 ∷ 32 ∷ []),
+    starts_with_append xs ys (108 ∷ 105 ∷ 62 ∷ []), starts_with_append xs ys (108 ∷ 105 ∷ 32 ∷ []),
+    starts_with_append xs ys (97 ∷ 62 ∷ []), starts_with_append xs ys (97 ∷ 32 ∷ []),
+    starts_with_append xs ys (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 62 ∷ []), starts_with_append xs ys (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 49 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 49 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 50 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 50 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 51 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 51 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 52 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 52 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 53 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 53 ∷ 32 ∷ []),
+    starts_with_append xs ys (104 ∷ 54 ∷ 62 ∷ []), starts_with_append xs ys (104 ∷ 54 ∷ 32 ∷ []),
+    starts_with_append xs ys (115 ∷ 112 ∷ 97 ∷ 110 ∷ 62 ∷ []), starts_with_append xs ys (115 ∷ 112 ∷ 97 ∷ 110 ∷ 32 ∷ []))
+
+close_tag_prefix_append : (xs ys : List ℕ) → close_tag_prefix_allowed xs ≡ true → close_tag_prefix_allowed (xs ++ ys) ≡ true
+unfolding close_tag_prefix_allowed
+close_tag_prefix_append xs ys h =
+  grind (default_tactic,
+    starts_with_append xs ys (112 ∷ 62 ∷ []),
+    starts_with_append xs ys (98 ∷ 114 ∷ 62 ∷ []),
+    starts_with_append xs ys (98 ∷ 62 ∷ []),
+    starts_with_append xs ys (105 ∷ 62 ∷ []),
+    starts_with_append xs ys (101 ∷ 109 ∷ 62 ∷ []),
+    starts_with_append xs ys (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 62 ∷ []),
+    starts_with_append xs ys (99 ∷ 111 ∷ 100 ∷ 101 ∷ 62 ∷ []),
+    starts_with_append xs ys (112 ∷ 114 ∷ 101 ∷ 62 ∷ []),
+    starts_with_append xs ys (117 ∷ 108 ∷ 62 ∷ []),
+    starts_with_append xs ys (111 ∷ 108 ∷ 62 ∷ []),
+    starts_with_append xs ys (108 ∷ 105 ∷ 62 ∷ []),
+    starts_with_append xs ys (97 ∷ 62 ∷ []),
+    starts_with_append xs ys (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 49 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 50 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 51 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 52 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 53 ∷ 62 ∷ []),
+    starts_with_append xs ys (104 ∷ 54 ∷ 62 ∷ []),
+    starts_with_append xs ys (115 ∷ 112 ∷ 97 ∷ 110 ∷ 62 ∷ []))
+
+tag_head_allowed_append : (xs ys : List ℕ) → tag_head_allowed xs ≡ true → tag_head_allowed (xs ++ ys) ≡ true
+unfolding tag_head_allowed
+tag_head_allowed_append [] ys h = grind default_tactic
+tag_head_allowed_append (x ∷ xs) ys h =
+  grind (default_tactic, close_tag_prefix_append xs ys, open_tag_prefix_append (x ∷ xs) ys)
+
+all_tags_safe_mode_append : (m : Bool) → (xs ys : List ℕ) → all_tags_safe_mode m xs ≡ true → all_tags_safe_mode false ys ≡ true → all_tags_safe_mode m (xs ++ ys) ≡ true
+unfolding all_tags_safe_mode
+all_tags_safe_mode_append false [] ys _ hy = hy
+all_tags_safe_mode_append true [] ys hx _ = grind default_tactic
+all_tags_safe_mode_append false (x ∷ xs) ys hx hy =
+  grind (default_tactic, tag_head_allowed_append xs ys, all_tags_safe_mode_append true xs ys, all_tags_safe_mode_append false xs ys)
+all_tags_safe_mode_append true (x ∷ xs) ys hx hy =
+  grind (default_tactic, all_tags_safe_mode_append false xs ys, all_tags_safe_mode_append true xs ys)
+
+all_tags_safe_append : (xs ys : List ℕ) → all_tags_safe xs ≡ true → all_tags_safe ys ≡ true → all_tags_safe (xs ++ ys) ≡ true
+unfolding all_tags_safe
+all_tags_safe_append xs ys hx hy = all_tags_safe_mode_append false xs ys hx hy
+
+all_tags_safe_in_tag_no_angles : (xs : List ℕ) → no_angle_bytes xs ≡ true → all_tags_safe_mode true (xs ++ (62 ∷ [])) ≡ true
+unfolding no_angle_bytes all_tags_safe_mode
+all_tags_safe_in_tag_no_angles [] _ = refl
+all_tags_safe_in_tag_no_angles (x ∷ xs) h =
+  grind (default_tactic, all_tags_safe_in_tag_no_angles xs)
+
+all_tags_safe_escape_byte : (b : ℕ) → all_tags_safe (escape_byte_spec b) ≡ true
+unfolding all_tags_safe all_tags_safe_mode escape_byte_spec
+all_tags_safe_escape_byte b = grind default_tactic
+
+closing_tag_chunk_safe : (name : List ℕ) → is_allowed_tag_spec name ≡ true → all_tags_safe ((60 ∷ 47 ∷ []) ++ name ++ (62 ∷ [])) ≡ true
+unfolding is_allowed_tag_spec all_tags_safe all_tags_safe_mode tag_head_allowed close_tag_prefix_allowed starts_with_bytes
+closing_tag_chunk_safe name h =
+  grind (default_tactic,
+    list_eqb_true_eq name (112 ∷ []),
+    list_eqb_true_eq name (98 ∷ 114 ∷ []),
+    list_eqb_true_eq name (98 ∷ []),
+    list_eqb_true_eq name (105 ∷ []),
+    list_eqb_true_eq name (101 ∷ 109 ∷ []),
+    list_eqb_true_eq name (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ []),
+    list_eqb_true_eq name (99 ∷ 111 ∷ 100 ∷ 101 ∷ []),
+    list_eqb_true_eq name (112 ∷ 114 ∷ 101 ∷ []),
+    list_eqb_true_eq name (117 ∷ 108 ∷ []),
+    list_eqb_true_eq name (111 ∷ 108 ∷ []),
+    list_eqb_true_eq name (108 ∷ 105 ∷ []),
+    list_eqb_true_eq name (97 ∷ []),
+    list_eqb_true_eq name (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ []),
+    list_eqb_true_eq name (104 ∷ 49 ∷ []),
+    list_eqb_true_eq name (104 ∷ 50 ∷ []),
+    list_eqb_true_eq name (104 ∷ 51 ∷ []),
+    list_eqb_true_eq name (104 ∷ 52 ∷ []),
+    list_eqb_true_eq name (104 ∷ 53 ∷ []),
+    list_eqb_true_eq name (104 ∷ 54 ∷ []),
+    list_eqb_true_eq name (115 ∷ 112 ∷ 97 ∷ 110 ∷ []))
+
+opening_tag_chunk_safe : (name attrs : List ℕ) → is_allowed_tag_spec name ≡ true → no_angle_bytes attrs ≡ true → empty_or_space_head attrs ≡ true → all_tags_safe ((60 ∷ []) ++ name ++ attrs ++ (62 ∷ [])) ≡ true
+unfolding is_allowed_tag_spec all_tags_safe all_tags_safe_mode tag_head_allowed open_tag_prefix_allowed starts_with_bytes empty_or_space_head
+opening_tag_chunk_safe name attrs hname hang hspace =
+  grind (default_tactic,
+    all_tags_safe_in_tag_no_angles attrs hang,
+    list_eqb_true_eq name (112 ∷ []),
+    list_eqb_true_eq name (98 ∷ 114 ∷ []),
+    list_eqb_true_eq name (98 ∷ []),
+    list_eqb_true_eq name (105 ∷ []),
+    list_eqb_true_eq name (101 ∷ 109 ∷ []),
+    list_eqb_true_eq name (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ []),
+    list_eqb_true_eq name (99 ∷ 111 ∷ 100 ∷ 101 ∷ []),
+    list_eqb_true_eq name (112 ∷ 114 ∷ 101 ∷ []),
+    list_eqb_true_eq name (117 ∷ 108 ∷ []),
+    list_eqb_true_eq name (111 ∷ 108 ∷ []),
+    list_eqb_true_eq name (108 ∷ 105 ∷ []),
+    list_eqb_true_eq name (97 ∷ []),
+    list_eqb_true_eq name (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ []),
+    list_eqb_true_eq name (104 ∷ 49 ∷ []),
+    list_eqb_true_eq name (104 ∷ 50 ∷ []),
+    list_eqb_true_eq name (104 ∷ 51 ∷ []),
+    list_eqb_true_eq name (104 ∷ 52 ∷ []),
+    list_eqb_true_eq name (104 ∷ 53 ∷ []),
+    list_eqb_true_eq name (104 ∷ 54 ∷ []),
+    list_eqb_true_eq name (115 ∷ 112 ∷ 97 ∷ 110 ∷ []))
+
+-- ===========================================================================
+-- Function proof obligations
+-- ===========================================================================
+
+pub bytes_eq-returns-then-ra-rb : bytes_eq-returns-then-ra-rb-goal
+unfolding list_eqb
+bytes_eq-returns-then-ra-rb known = grind default_tactic
+
+pub bytes_eq-loop-ra-preserved : bytes_eq-loop-ra-preserved-goal
+unfolding list_eqb
+bytes_eq-loop-ra-preserved known = grind default_tactic
+
+pub bytes_eq-returns : bytes_eq-returns-goal
+unfolding list_eqb
+bytes_eq-returns known = grind default_tactic
+
+pub bytes_starts_with-returns-then-is_empty : bytes_starts_with-returns-then-is_empty-goal
+unfolding starts_with_bytes
+bytes_starts_with-returns-then-is_empty known = grind default_tactic
+
+pub bytes_starts_with-returns-then-ra-rp : bytes_starts_with-returns-then-ra-rp-goal
+unfolding starts_with_bytes
+bytes_starts_with-returns-then-ra-rp known = grind default_tactic
+
+pub bytes_starts_with-loop-rp-preserved : bytes_starts_with-loop-rp-preserved-goal
+unfolding starts_with_bytes
+bytes_starts_with-loop-rp-preserved known = grind default_tactic
+
+pub bytes_starts_with-returns : bytes_starts_with-returns-goal
+unfolding starts_with_bytes
+bytes_starts_with-returns known = grind default_tactic
+
+pub scan_ctrl_or_space-returns-then-b-eq127 : scan_ctrl_or_space-returns-then-b-eq127-goal
+unfolding has_ctrl_or_space is_ctrl_or_space
+scan_ctrl_or_space-returns-then-b-eq127 known = grind default_tactic
+
+pub scan_ctrl_or_space-loop-rest-preserved : scan_ctrl_or_space-loop-rest-preserved-goal
+unfolding has_ctrl_or_space is_ctrl_or_space
+scan_ctrl_or_space-loop-rest-preserved known = grind default_tactic
+
+pub scan_ctrl_or_space-returns : scan_ctrl_or_space-returns-goal
+unfolding has_ctrl_or_space
+scan_ctrl_or_space-returns known = grind default_tactic
+
+pub scan_no_colon_before_slash-returns-then-b-eq58 : scan_no_colon_before_slash-returns-then-b-eq58-goal
+unfolding no_colon_before_slash
+scan_no_colon_before_slash-returns-then-b-eq58 known = grind default_tactic
+
+pub scan_no_colon_before_slash-returns-then-b-eq47 : scan_no_colon_before_slash-returns-then-b-eq47-goal
+unfolding no_colon_before_slash
+scan_no_colon_before_slash-returns-then-b-eq47 known = grind default_tactic
+
+pub scan_no_colon_before_slash-loop-rest-preserved : scan_no_colon_before_slash-loop-rest-preserved-goal
+unfolding no_colon_before_slash
+scan_no_colon_before_slash-loop-rest-preserved known = grind default_tactic
+
+pub scan_no_colon_before_slash-returns : scan_no_colon_before_slash-returns-goal
+unfolding no_colon_before_slash
+scan_no_colon_before_slash-returns known = grind default_tactic
+
+pub escape_byte_into-returns : escape_byte_into-returns-goal
+unfolding escape_byte_spec
+escape_byte_into-returns known =
+  grind (default_tactic, list_append_assoc)
+
+pub escape_byte_into-returns-clause-unnamed-3 : escape_byte_into-returns-clause-unnamed-3-goal
+unfolding escape_byte_spec
+escape_byte_into-returns-clause-unnamed-3 known =
+  grind (default_tactic,
+    list_append_assoc,
+    all_tags_safe_append known.args.out.old (escape_byte_spec known.args.b),
+    all_tags_safe_escape_byte known.args.b)
+
+pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
+append_slice-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+
+pub append_slice-returns : append_slice-returns-goal
+append_slice-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub append_no_angles-loop-rest-preserved : append_no_angles-loop-rest-preserved-goal
+unfolding no_angle_bytes empty_or_space_head
+append_no_angles-loop-rest-preserved known =
+  grind (default_tactic,
+    no_angle_append known.loop-rest.out (known.element-rest.value ∷ []),
+    empty_or_space_head_append_nonempty known.loop-rest.out (known.element-rest.value ∷ []))
+
+pub emit_closing_tag-returns : emit_closing_tag-returns-goal
+emit_closing_tag-returns known =
+  grind (default_tactic,
+    list_append_assoc,
+    closing_tag_chunk_safe known.args.name.now,
+    all_tags_safe_append known.args.out.old ((60 ∷ 47 ∷ []) ++ known.args.name.now ++ (62 ∷ [])))
+
+pub emit_opening_tag-returns : emit_opening_tag-returns-goal
+emit_opening_tag-returns known =
+  grind (default_tactic,
+    list_append_assoc,
+    opening_tag_chunk_safe known.args.name.now known.args.attrs.now,
+    all_tags_safe_append known.args.out.old ((60 ∷ []) ++ known.args.name.now ++ known.args.attrs.now ++ (62 ∷ [])))
+
+pub escape_html_text-loop-rest-preserved : escape_html_text-loop-rest-preserved-goal
+unfolding escape_html_spec
+escape_html_text-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (escape_byte_spec known.element-rest.value) (escape_html_spec known.index-rest.result.now))
+
+pub escape_html_text-returns : escape_html_text-returns-goal
+unfolding escape_html_spec
+escape_html_text-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub escape_html_attr-loop-rest-preserved : escape_html_attr-loop-rest-preserved-goal
+unfolding escape_html_spec
+escape_html_attr-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (escape_byte_spec known.element-rest.value) (escape_html_spec known.index-rest.result.now))
+
+pub escape_html_attr-returns : escape_html_attr-returns-goal
+unfolding escape_html_spec
+escape_html_attr-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub is_safe_url_scheme-returns-then-is_empty : is_safe_url_scheme-returns-then-is_empty-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-is_empty known = grind default_tactic
+
+pub is_safe_url_scheme-returns-then-scan_ctrl_or_space : is_safe_url_scheme-returns-then-scan_ctrl_or_space-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-scan_ctrl_or_space known = grind default_tactic
+
+pub is_safe_url_scheme-returns-then-bytes_starts_with : is_safe_url_scheme-returns-then-bytes_starts_with-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-bytes_starts_with known = grind default_tactic
+
+pub is_safe_url_scheme-returns-then-bytes_starts_with-2 : is_safe_url_scheme-returns-then-bytes_starts_with-2-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-bytes_starts_with-2 known = grind default_tactic
+
+pub is_safe_url_scheme-returns-then-bytes_starts_with-3 : is_safe_url_scheme-returns-then-bytes_starts_with-3-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-bytes_starts_with-3 known = grind default_tactic
+
+pub is_safe_url_scheme-returns-then-url-eq35 : is_safe_url_scheme-returns-then-url-eq35-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns-then-url-eq35 known = grind default_tactic
+
+pub is_safe_url_scheme-returns : is_safe_url_scheme-returns-goal
+unfolding is_safe_url_scheme_spec
+is_safe_url_scheme-returns known = grind default_tactic
+
+pub is_allowed_tag-returns : is_allowed_tag-returns-goal
+unfolding is_allowed_tag_spec
+is_allowed_tag-returns known = grind default_tactic
+
+pub is_dangerous_attr-returns-then-is_empty : is_dangerous_attr-returns-then-is_empty-goal
+unfolding is_dangerous_attr_spec
+is_dangerous_attr-returns-then-is_empty known = grind default_tactic
+
+pub is_dangerous_attr-returns : is_dangerous_attr-returns-goal
+unfolding is_dangerous_attr_spec
+is_dangerous_attr-returns known = grind default_tactic
+
+pub strip_all_tags-loop-rest-preserved : strip_all_tags-loop-rest-preserved-goal
+unfolding strip_tags_spec
+strip_all_tags-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (escape_byte_spec known.element-rest.value) (strip_tags_spec false known.index-rest.result.now))
+
+pub strip_all_tags-returns : strip_all_tags-returns-goal
+unfolding strip_tags_spec
+strip_all_tags-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub copy_safe_attrs-loop-i-init : copy_safe_attrs-loop-i-init-goal
+unfolding no_angle_bytes empty_or_space_head
+copy_safe_attrs-loop-i-init known = grind default_tactic
+
+pub copy_safe_attrs-append_no_angles-requires : copy_safe_attrs-append_no_angles-requires-goal
+unfolding no_angle_bytes empty_or_space_head
+copy_safe_attrs-append_no_angles-requires known =
+  grind (default_tactic,
+    no_angle_append known.loop-i.out (32 ∷ []),
+    empty_or_space_head_append_nonempty known.loop-i.out (32 ∷ []))
+
+pub sanitize_html-loop-rest-init : sanitize_html-loop-rest-init-goal
+unfolding all_tags_safe all_tags_safe_mode
+sanitize_html-loop-rest-init known = grind default_tactic
+
+pub sanitize_html-loop-rest-preserved : sanitize_html-loop-rest-preserved-goal
+unfolding no_lt escape_html_spec
+sanitize_html-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (escape_byte_spec known.element-rest.value) (escape_html_spec known.index-rest.result.now))
+
+pub sanitize_html-loop-rest-preserved-2 : sanitize_html-loop-rest-preserved-2-goal
+unfolding no_lt
+sanitize_html-loop-rest-preserved-2 known = grind default_tactic
+
+pub sanitize_html-returns-clause-unnamed-2 : sanitize_html-returns-clause-unnamed-2-goal
+unfolding no_lt escape_html_spec
+sanitize_html-returns-clause-unnamed-2 known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)

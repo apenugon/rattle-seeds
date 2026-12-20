@@ -245,19 +245,26 @@ impl LruCache {
     }
 
     /// Return the current least-recently-used `(key, val)` pair (the last entry).
+    /// Proved exact retrieval:
+    ///   - empty cache returns `None`,
+    ///   - non-empty cache returns exactly `(keys[last], vals[last])`.
     #[total]
     pub fn peek_lru(&self) -> Option<(u64, u64)>
         ensures { length self.now.keys ≡ 0 → result ≡ None }
         ensures {
             elim result [
-                | None ↦ ⊤
-                | Some pair ↦ (1 ≤ length self.now.keys)
+                | None ↦ (length self.now.keys ≡ 0) ⊎ (length self.now.vals < length self.now.keys)
+                | Some pair ↦ (0 < length self.now.keys)
+                    × (length self.now.keys ≤ length self.now.vals)
                     × (get_elem? self.now.keys (length self.now.keys - 1) ≡ Some pair.0)
+                    × (get_elem? self.now.vals (length self.now.keys - 1) ≡ Some pair.1)
             ]
         }
     {
         let n = self.keys.len();
-        if n == 0 || self.vals.len() < n {
+        if n == 0 {
+            None
+        } else if self.vals.len() < n {
             None
         } else {
             Some((self.keys[n - 1], self.vals[n - 1]))

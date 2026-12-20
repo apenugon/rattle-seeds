@@ -1,0 +1,246 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.rlp.specs use
+    be_len_spec, u64_be_spec, be_acc,
+    rlp_encode_u64_spec, rlp_decode_u64_spec,
+    rlp_encode_bytes_spec, rlp_decode_bytes_spec,
+    rlp_list_header_spec, concat_items, rlp_encode_list_spec
+from Rattle.rlp.crate.needs {𝓁} use
+    append_slice-loop-rest-preserved-goal,
+    append_slice-returns-goal,
+    parse_be_u64-loop-rest-preserved-goal,
+    parse_be_u64-returns-goal,
+    be_byte_len-returns-goal,
+    u64_be_bytes-returns-then-v-eq0-goal,
+    u64_be_bytes-returns-then-v-eq0-clause-unnamed-2-goal,
+    u64_be_bytes-returns-goal,
+    u64_be_bytes-returns-clause-unnamed-2-goal,
+    encode_u64-returns-goal,
+    decode_u64-returns-then-is_empty-goal,
+    decode_u64-returns-then-not-is_empty-goal,
+    decode_u64-returns-then-first-eq128-goal,
+    decode_u64-returns-then-first-eq0-goal,
+    decode_u64-returns-then-not-is_empty-2-goal,
+    decode_u64-returns-then-first-lt128-goal,
+    decode_u64-returns-then-first-gt136-goal,
+    decode_u64-returns-then-len-n-goal,
+    decode_u64-returns-then-len-n-2-goal,
+    decode_u64-returns-then-rest-lt128-goal,
+    decode_u64-returns-then-n-eq1-goal,
+    decode_u64-returns-then-rest-eq0-goal,
+    decode_u64-returns-goal,
+    encode_bytes-returns-then-data-lt128-goal,
+    encode_bytes-returns-goal,
+    decode_bytes-returns-then-is_empty-goal,
+    decode_bytes-returns-then-not-is_empty-goal,
+    decode_bytes-returns-then-first-lt128-goal,
+    decode_bytes-returns-then-not-is_empty-2-goal,
+    decode_bytes-returns-then-first-eq128-goal,
+    decode_bytes-returns-then-len-n-goal,
+    decode_bytes-returns-then-len-n-2-goal,
+    decode_bytes-returns-then-rest-lt128-goal,
+    decode_bytes-returns-then-first-le183-goal,
+    decode_bytes-returns-then-len-lol-goal,
+    decode_bytes-returns-then-rest-eq0-goal,
+    decode_bytes-returns-then-dlen_u64-lt56-goal,
+    decode_bytes-returns-then-len-dlen-goal,
+    decode_bytes-returns-then-len-dlen-2-goal,
+    decode_bytes-returns-then-first-le191-goal,
+    decode_bytes-returns-goal,
+    encode_list_header-returns-goal,
+    encode_list-loop-rest-preserved-goal,
+    encode_list-returns-goal
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+
+list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] ys zs = refl
+list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+
+pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
+append_slice-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+
+pub append_slice-returns : append_slice-returns-goal
+append_slice-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub parse_be_u64-loop-rest-preserved : parse_be_u64-loop-rest-preserved-goal
+unfolding be_acc
+parse_be_u64-loop-rest-preserved known = grind default_tactic
+
+pub parse_be_u64-returns : parse_be_u64-returns-goal
+unfolding be_acc
+parse_be_u64-returns known = grind default_tactic
+
+pub be_byte_len-returns : be_byte_len-returns-goal
+unfolding be_len_spec
+be_byte_len-returns known = grind default_tactic
+
+pub u64_be_bytes-returns-then-v-eq0 : u64_be_bytes-returns-then-v-eq0-goal
+unfolding u64_be_spec
+u64_be_bytes-returns-then-v-eq0 known = grind default_tactic
+
+pub u64_be_bytes-returns-then-v-eq0-clause-unnamed-2 : u64_be_bytes-returns-then-v-eq0-clause-unnamed-2-goal
+unfolding be_len_spec
+u64_be_bytes-returns-then-v-eq0-clause-unnamed-2 known = grind default_tactic
+
+pub u64_be_bytes-returns : u64_be_bytes-returns-goal
+unfolding u64_be_spec
+u64_be_bytes-returns known = grind (default_tactic, list_append_assoc)
+
+pub u64_be_bytes-returns-clause-unnamed-2 : u64_be_bytes-returns-clause-unnamed-2-goal
+unfolding be_len_spec
+u64_be_bytes-returns-clause-unnamed-2 known = grind default_tactic
+
+pub encode_u64-returns : encode_u64-returns-goal
+unfolding rlp_encode_u64_spec
+encode_u64-returns known = grind default_tactic
+
+pub decode_u64-returns-then-is_empty : decode_u64-returns-then-is_empty-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-is_empty known = grind default_tactic
+
+pub decode_u64-returns-then-not-is_empty : decode_u64-returns-then-not-is_empty-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-not-is_empty known = grind default_tactic
+
+pub decode_u64-returns-then-first-eq128 : decode_u64-returns-then-first-eq128-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-first-eq128 known = grind default_tactic
+
+pub decode_u64-returns-then-first-eq0 : decode_u64-returns-then-first-eq0-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-first-eq0 known = grind default_tactic
+
+pub decode_u64-returns-then-not-is_empty-2 : decode_u64-returns-then-not-is_empty-2-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-not-is_empty-2 known = grind default_tactic
+
+pub decode_u64-returns-then-first-lt128 : decode_u64-returns-then-first-lt128-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-first-lt128 known = grind default_tactic
+
+pub decode_u64-returns-then-first-gt136 : decode_u64-returns-then-first-gt136-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-first-gt136 known = grind default_tactic
+
+pub decode_u64-returns-then-len-n : decode_u64-returns-then-len-n-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-len-n known = grind default_tactic
+
+pub decode_u64-returns-then-len-n-2 : decode_u64-returns-then-len-n-2-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-len-n-2 known = grind default_tactic
+
+pub decode_u64-returns-then-rest-lt128 : decode_u64-returns-then-rest-lt128-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-rest-lt128 known = grind default_tactic
+
+pub decode_u64-returns-then-n-eq1 : decode_u64-returns-then-n-eq1-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-n-eq1 known = grind default_tactic
+
+pub decode_u64-returns-then-rest-eq0 : decode_u64-returns-then-rest-eq0-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns-then-rest-eq0 known = grind default_tactic
+
+pub decode_u64-returns : decode_u64-returns-goal
+unfolding rlp_decode_u64_spec
+decode_u64-returns known = grind default_tactic
+
+pub encode_bytes-returns-then-data-lt128 : encode_bytes-returns-then-data-lt128-goal
+unfolding rlp_encode_bytes_spec
+encode_bytes-returns-then-data-lt128 known = grind default_tactic
+
+pub encode_bytes-returns : encode_bytes-returns-goal
+unfolding rlp_encode_bytes_spec
+encode_bytes-returns known = grind (default_tactic, list_append_assoc)
+
+pub decode_bytes-returns-then-is_empty : decode_bytes-returns-then-is_empty-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-is_empty known = grind default_tactic
+
+pub decode_bytes-returns-then-not-is_empty : decode_bytes-returns-then-not-is_empty-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-not-is_empty known = grind default_tactic
+
+pub decode_bytes-returns-then-first-lt128 : decode_bytes-returns-then-first-lt128-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-first-lt128 known = grind default_tactic
+
+pub decode_bytes-returns-then-not-is_empty-2 : decode_bytes-returns-then-not-is_empty-2-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-not-is_empty-2 known = grind default_tactic
+
+pub decode_bytes-returns-then-first-eq128 : decode_bytes-returns-then-first-eq128-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-first-eq128 known = grind default_tactic
+
+pub decode_bytes-returns-then-len-n : decode_bytes-returns-then-len-n-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-len-n known = grind default_tactic
+
+pub decode_bytes-returns-then-len-n-2 : decode_bytes-returns-then-len-n-2-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-len-n-2 known = grind default_tactic
+
+pub decode_bytes-returns-then-rest-lt128 : decode_bytes-returns-then-rest-lt128-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-rest-lt128 known = grind default_tactic
+
+pub decode_bytes-returns-then-first-le183 : decode_bytes-returns-then-first-le183-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-first-le183 known = grind default_tactic
+
+pub decode_bytes-returns-then-len-lol : decode_bytes-returns-then-len-lol-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-len-lol known = grind default_tactic
+
+pub decode_bytes-returns-then-rest-eq0 : decode_bytes-returns-then-rest-eq0-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-rest-eq0 known = grind default_tactic
+
+pub decode_bytes-returns-then-dlen_u64-lt56 : decode_bytes-returns-then-dlen_u64-lt56-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-dlen_u64-lt56 known = grind default_tactic
+
+pub decode_bytes-returns-then-len-dlen : decode_bytes-returns-then-len-dlen-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-len-dlen known = grind default_tactic
+
+pub decode_bytes-returns-then-len-dlen-2 : decode_bytes-returns-then-len-dlen-2-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-len-dlen-2 known = grind default_tactic
+
+pub decode_bytes-returns-then-first-le191 : decode_bytes-returns-then-first-le191-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns-then-first-le191 known = grind default_tactic
+
+pub decode_bytes-returns : decode_bytes-returns-goal
+unfolding rlp_decode_bytes_spec
+decode_bytes-returns known = grind default_tactic
+
+pub encode_list_header-returns : encode_list_header-returns-goal
+unfolding rlp_list_header_spec
+encode_list_header-returns known = grind default_tactic
+
+pub encode_list-loop-rest-preserved : encode_list-loop-rest-preserved-goal
+unfolding concat_items
+encode_list-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.payload known.element-rest.value (concat_items known.index-rest.result.now))
+
+pub encode_list-returns : encode_list-returns-goal
+unfolding rlp_encode_list_spec concat_items
+encode_list-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.payload)

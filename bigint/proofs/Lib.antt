@@ -1,0 +1,117 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌/◌, ◌%◌
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use big_endian
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, subst
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.bigint.crate.needs {𝓁} use
+    impl-U256-wrapping_add-returns-goal,
+    impl-U256-wrapping_sub-returns-goal,
+    impl-U256-to_be_bytes-returns-goal
+
+b_l3 : (l0 l1 l2 l3 k : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 → k < 8 →
+  (l3 / 2 ^ (8 * k)) % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * (24 + k)) % 256
+b_l3 l0 l1 l2 l3 k h0 h1 h2 h3 hk = grind default_tactic
+
+b_l2 : (l0 l1 l2 l3 k : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 → k < 8 →
+  (l2 / 2 ^ (8 * k)) % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * (16 + k)) % 256
+b_l2 l0 l1 l2 l3 k h0 h1 h2 h3 hk = grind default_tactic
+
+b_l1 : (l0 l1 l2 l3 k : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 → k < 8 →
+  (l1 / 2 ^ (8 * k)) % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * (8 + k)) % 256
+b_l1 l0 l1 l2 l3 k h0 h1 h2 h3 hk = grind default_tactic
+
+b_l0 : (l0 l1 l2 l3 k : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 → k < 8 →
+  (l0 / 2 ^ (8 * k)) % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * k) % 256
+b_l0 l0 l1 l2 l3 k h0 h1 h2 h3 hk = grind default_tactic
+
+b_l3_0 : (l0 l1 l2 l3 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 →
+  l3 % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * 24) % 256
+b_l3_0 l0 l1 l2 l3 h0 h1 h2 h3 = grind default_tactic
+
+b_l2_0 : (l0 l1 l2 l3 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 →
+  l2 % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * 16) % 256
+b_l2_0 l0 l1 l2 l3 h0 h1 h2 h3 = grind default_tactic
+
+b_l1_0 : (l0 l1 l2 l3 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 →
+  l1 % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * 8) % 256
+b_l1_0 l0 l1 l2 l3 h0 h1 h2 h3 = grind default_tactic
+
+b_l0_0 : (l0 l1 l2 l3 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 →
+  l0 % 256 ≡ (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192) / 2 ^ (8 * 0) % 256
+b_l0_0 l0 l1 l2 l3 h0 h1 h2 h3 = grind default_tactic
+
+u256_be_32_eq : (l0 l1 l2 l3 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64 → l2 < 2 ^ 64 → l3 < 2 ^ 64 →
+  ((l3 / 2 ^ 56) % 256 ∷ (l3 / 2 ^ 48) % 256 ∷ (l3 / 2 ^ 40) % 256 ∷ (l3 / 2 ^ 32) % 256 ∷
+   (l3 / 2 ^ 24) % 256 ∷ (l3 / 2 ^ 16) % 256 ∷ (l3 / 2 ^ 8) % 256 ∷ l3 % 256 ∷
+   (l2 / 2 ^ 56) % 256 ∷ (l2 / 2 ^ 48) % 256 ∷ (l2 / 2 ^ 40) % 256 ∷ (l2 / 2 ^ 32) % 256 ∷
+   (l2 / 2 ^ 24) % 256 ∷ (l2 / 2 ^ 16) % 256 ∷ (l2 / 2 ^ 8) % 256 ∷ l2 % 256 ∷
+   (l1 / 2 ^ 56) % 256 ∷ (l1 / 2 ^ 48) % 256 ∷ (l1 / 2 ^ 40) % 256 ∷ (l1 / 2 ^ 32) % 256 ∷
+   (l1 / 2 ^ 24) % 256 ∷ (l1 / 2 ^ 16) % 256 ∷ (l1 / 2 ^ 8) % 256 ∷ l1 % 256 ∷
+   (l0 / 2 ^ 56) % 256 ∷ (l0 / 2 ^ 48) % 256 ∷ (l0 / 2 ^ 40) % 256 ∷ (l0 / 2 ^ 32) % 256 ∷
+   (l0 / 2 ^ 24) % 256 ∷ (l0 / 2 ^ 16) % 256 ∷ (l0 / 2 ^ 8) % 256 ∷ l0 % 256 ∷ [])
+  ≡ big_endian 32 (l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192)
+u256_be_32_eq l0 l1 l2 l3 h0 h1 h2 h3 =
+  λ i.
+    b_l3 l0 l1 l2 l3 7 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 6 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 5 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 4 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 3 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 2 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3 l0 l1 l2 l3 1 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l3_0 l0 l1 l2 l3 h0 h1 h2 h3 i ∷
+    b_l2 l0 l1 l2 l3 7 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 6 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 5 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 4 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 3 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 2 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2 l0 l1 l2 l3 1 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l2_0 l0 l1 l2 l3 h0 h1 h2 h3 i ∷
+    b_l1 l0 l1 l2 l3 7 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 6 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 5 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 4 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 3 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 2 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1 l0 l1 l2 l3 1 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l1_0 l0 l1 l2 l3 h0 h1 h2 h3 i ∷
+    b_l0 l0 l1 l2 l3 7 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 6 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 5 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 4 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 3 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 2 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0 l0 l1 l2 l3 1 h0 h1 h2 h3 (grind default_tactic) i ∷
+    b_l0_0 l0 l1 l2 l3 h0 h1 h2 h3 i ∷ []
+
+pub impl-U256-wrapping_add-returns : impl-U256-wrapping_add-returns-goal
+impl-U256-wrapping_add-returns known = grind default_tactic
+
+pub impl-U256-wrapping_sub-returns : impl-U256-wrapping_sub-returns-goal
+impl-U256-wrapping_sub-returns known =
+  grind (default_tactic,
+    known.ranges.self-limbs-items 0, known.ranges.self-limbs-items 1,
+    known.ranges.self-limbs-items 2, known.ranges.self-limbs-items 3,
+    known.ranges.other-limbs-items 0, known.ranges.other-limbs-items 1,
+    known.ranges.other-limbs-items 2, known.ranges.other-limbs-items 3)
+
+list4_eq : (xs : List ℕ) → (a b c d : ℕ) → length xs ≡ 4 → get_elem? xs 0 ≡ some a → get_elem? xs 1 ≡ some b → get_elem? xs 2 ≡ some c → get_elem? xs 3 ≡ some d → xs ≡ a ∷ b ∷ c ∷ d ∷ []
+list4_eq (a ∷ b ∷ c ∷ d ∷ []) _ _ _ _ _ h0 h1 h2 h3 = grind default_tactic
+list4_eq _ _ _ _ _ hl _ _ _ _ = grind default_tactic
+
+pub impl-U256-to_be_bytes-returns : impl-U256-to_be_bytes-returns-goal
+impl-U256-to_be_bytes-returns known =
+  grind only (
+    list4_eq known.args.self.now.limbs known.element-v-4.value known.element-v-3.value known.element-v-2.value known.element-v.value
+      known.ranges.self-limbs-length known.element-v-4.is known.element-v-3.is known.element-v-2.is known.element-v.is,
+    u256_be_32_eq known.element-v-4.value known.element-v-3.value known.element-v-2.value known.element-v.value
+      known.ranges-v-4.value known.ranges-v-3.value known.ranges-v-2.value known.ranges-v.value)

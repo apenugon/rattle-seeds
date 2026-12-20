@@ -1,0 +1,231 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete end-to-end mathematical specification of Keccak-256 (Ethereum) and
+-- FIPS 202 SHA3-256 in AnTT:
+--   * `keccak_round_spec` — exact θ, ρ, π, χ, ι permutation round over 25 u64 lanes
+--   * `keccak_f1600_spec` — exact 24-round Keccak-f[1600] permutation
+--   * `absorb_block_spec` — exact 136-byte little-endian lane XOR absorption
+--   * `pad_final_block_spec` — exact multi-rate pad10*1 (`0x01` or `0x06` + `0x80`)
+--   * `squeeze_digest_spec` — exact 32-byte little-endian digest extraction
+--   * `sponge_spec` — exact arbitrary-length Keccak sponge construction
+--   * `keccak256_spec` / `sha3_256_spec` — Ethereum Keccak-256 & FIPS 202 SHA3-256
+--   * `eth_address_spec` — last 20 bytes of `keccak256_spec(pubkey)`
+--   * `BytesEq32` — exact index-wise 32-byte equality
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub not64 : ℕ → ℕ
+not64 x = bit_xor 0xFFFF_FFFF_FFFF_FFFF x
+
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x r = rotate_left 64 x r
+
+abbrev pub zero_state_spec : List ℕ
+zero_state_spec =
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+
+-- One complete Keccak-f[1600] round (θ, ρ, π, χ, ι) over 25 u64 lanes.
+unfoldable pub keccak_round_spec : List ℕ → ℕ → List ℕ
+keccak_round_spec s rc =
+  -- θ: column parities c[0..5]
+  let c0 = bit_xor (bit_xor (bit_xor (bit_xor (idx s 0) (idx s 5)) (idx s 10)) (idx s 15)) (idx s 20) in
+  let c1 = bit_xor (bit_xor (bit_xor (bit_xor (idx s 1) (idx s 6)) (idx s 11)) (idx s 16)) (idx s 21) in
+  let c2 = bit_xor (bit_xor (bit_xor (bit_xor (idx s 2) (idx s 7)) (idx s 12)) (idx s 17)) (idx s 22) in
+  let c3 = bit_xor (bit_xor (bit_xor (bit_xor (idx s 3) (idx s 8)) (idx s 13)) (idx s 18)) (idx s 23) in
+  let c4 = bit_xor (bit_xor (bit_xor (bit_xor (idx s 4) (idx s 9)) (idx s 14)) (idx s 19)) (idx s 24) in
+  -- θ: column diffusion d[0..5]
+  let d0 = bit_xor c4 (rotl64 c1 1) in
+  let d1 = bit_xor c0 (rotl64 c2 1) in
+  let d2 = bit_xor c1 (rotl64 c3 1) in
+  let d3 = bit_xor c2 (rotl64 c4 1) in
+  let d4 = bit_xor c3 (rotl64 c0 1) in
+  -- θ applied to all 25 lanes
+  let a0  = bit_xor (idx s 0)  d0 in let a1  = bit_xor (idx s 1)  d1 in let a2  = bit_xor (idx s 2)  d2 in let a3  = bit_xor (idx s 3)  d3 in let a4  = bit_xor (idx s 4)  d4 in
+  let a5  = bit_xor (idx s 5)  d0 in let a6  = bit_xor (idx s 6)  d1 in let a7  = bit_xor (idx s 7)  d2 in let a8  = bit_xor (idx s 8)  d3 in let a9  = bit_xor (idx s 9)  d4 in
+  let a10 = bit_xor (idx s 10) d0 in let a11 = bit_xor (idx s 11) d1 in let a12 = bit_xor (idx s 12) d2 in let a13 = bit_xor (idx s 13) d3 in let a14 = bit_xor (idx s 14) d4 in
+  let a15 = bit_xor (idx s 15) d0 in let a16 = bit_xor (idx s 16) d1 in let a17 = bit_xor (idx s 17) d2 in let a18 = bit_xor (idx s 18) d3 in let a19 = bit_xor (idx s 19) d4 in
+  let a20 = bit_xor (idx s 20) d0 in let a21 = bit_xor (idx s 21) d1 in let a22 = bit_xor (idx s 22) d2 in let a23 = bit_xor (idx s 23) d3 in let a24 = bit_xor (idx s 24) d4 in
+  -- ρ + π: b[PI[j]] = rotl64(a[j], RHO[j]) (exact FIPS 202 Alg. 2 & 3)
+  let b0  = rotl64 a0  0  in let b1  = rotl64 a6  44 in let b2  = rotl64 a12 43 in let b3  = rotl64 a18 21 in let b4  = rotl64 a24 14 in
+  let b5  = rotl64 a3  28 in let b6  = rotl64 a9  20 in let b7  = rotl64 a10 3  in let b8  = rotl64 a16 45 in let b9  = rotl64 a22 61 in
+  let b10 = rotl64 a1  1  in let b11 = rotl64 a7  6  in let b12 = rotl64 a13 25 in let b13 = rotl64 a19 8  in let b14 = rotl64 a20 18 in
+  let b15 = rotl64 a4  27 in let b16 = rotl64 a5  36 in let b17 = rotl64 a11 10 in let b18 = rotl64 a17 15 in let b19 = rotl64 a23 56 in
+  let b20 = rotl64 a2  62 in let b21 = rotl64 a8  55 in let b22 = rotl64 a14 39 in let b23 = rotl64 a15 41 in let b24 = rotl64 a21 2  in
+  -- χ + ι (row-wise non-linear mixing + round constant XOR on lane 0)
+  bit_xor (bit_xor b0  (bit_and (not64 b1)  b2)) rc ∷
+  bit_xor b1  (bit_and (not64 b2)  b3)  ∷
+  bit_xor b2  (bit_and (not64 b3)  b4)  ∷
+  bit_xor b3  (bit_and (not64 b4)  b0)  ∷
+  bit_xor b4  (bit_and (not64 b0)  b1)  ∷
+  bit_xor b5  (bit_and (not64 b6)  b7)  ∷
+  bit_xor b6  (bit_and (not64 b7)  b8)  ∷
+  bit_xor b7  (bit_and (not64 b8)  b9)  ∷
+  bit_xor b8  (bit_and (not64 b9)  b5)  ∷
+  bit_xor b9  (bit_and (not64 b5)  b6)  ∷
+  bit_xor b10 (bit_and (not64 b11) b12) ∷
+  bit_xor b11 (bit_and (not64 b12) b13) ∷
+  bit_xor b12 (bit_and (not64 b13) b14) ∷
+  bit_xor b13 (bit_and (not64 b14) b10) ∷
+  bit_xor b14 (bit_and (not64 b10) b11) ∷
+  bit_xor b15 (bit_and (not64 b16) b17) ∷
+  bit_xor b16 (bit_and (not64 b17) b18) ∷
+  bit_xor b17 (bit_and (not64 b18) b19) ∷
+  bit_xor b18 (bit_and (not64 b19) b15) ∷
+  bit_xor b19 (bit_and (not64 b15) b16) ∷
+  bit_xor b20 (bit_and (not64 b21) b22) ∷
+  bit_xor b21 (bit_and (not64 b22) b23) ∷
+  bit_xor b22 (bit_and (not64 b23) b24) ∷
+  bit_xor b23 (bit_and (not64 b24) b20) ∷
+  bit_xor b24 (bit_and (not64 b20) b21) ∷ []
+
+-- Full 24-round Keccak-f[1600] permutation with FIPS 202 round constants.
+unfoldable pub keccak_f1600_spec : List ℕ → List ℕ
+keccak_f1600_spec s0 =
+  let s1  = keccak_round_spec s0  0x0000000000000001 in
+  let s2  = keccak_round_spec s1  0x0000000000008082 in
+  let s3  = keccak_round_spec s2  0x800000000000808a in
+  let s4  = keccak_round_spec s3  0x8000000080008000 in
+  let s5  = keccak_round_spec s4  0x000000000000808b in
+  let s6  = keccak_round_spec s5  0x0000000080000001 in
+  let s7  = keccak_round_spec s6  0x8000000080008081 in
+  let s8  = keccak_round_spec s7  0x8000000000008009 in
+  let s9  = keccak_round_spec s8  0x000000000000008a in
+  let s10 = keccak_round_spec s9  0x0000000000000088 in
+  let s11 = keccak_round_spec s10 0x0000000080008009 in
+  let s12 = keccak_round_spec s11 0x000000008000000a in
+  let s13 = keccak_round_spec s12 0x000000008000808b in
+  let s14 = keccak_round_spec s13 0x800000000000008b in
+  let s15 = keccak_round_spec s14 0x8000000000008089 in
+  let s16 = keccak_round_spec s15 0x8000000000008003 in
+  let s17 = keccak_round_spec s16 0x8000000000008002 in
+  let s18 = keccak_round_spec s17 0x8000000000000080 in
+  let s19 = keccak_round_spec s18 0x000000000000800a in
+  let s20 = keccak_round_spec s19 0x800000008000000a in
+  let s21 = keccak_round_spec s20 0x8000000080008081 in
+  let s22 = keccak_round_spec s21 0x8000000000008080 in
+  let s23 = keccak_round_spec s22 0x0000000080000001 in
+  keccak_round_spec s23 0x8000000080008008
+
+-- Little-endian 64-bit lane decoded from bytes at offset `off`..`off + 7`.
+abbrev pub le_u64_at : List ℕ → ℕ → ℕ
+le_u64_at bs off =
+  idx bs off
+  + idx bs (off + 1) * 2 ^ 8
+  + idx bs (off + 2) * 2 ^ 16
+  + idx bs (off + 3) * 2 ^ 24
+  + idx bs (off + 4) * 2 ^ 32
+  + idx bs (off + 5) * 2 ^ 40
+  + idx bs (off + 6) * 2 ^ 48
+  + idx bs (off + 7) * 2 ^ 56
+
+-- Absorb one 136-byte rate block (17 little-endian u64 lanes) by XOR into state[0..17].
+unfoldable pub absorb_block_spec : List ℕ → List ℕ → List ℕ
+absorb_block_spec s blk =
+  bit_xor (idx s 0)  (le_u64_at blk 0)   ∷
+  bit_xor (idx s 1)  (le_u64_at blk 8)   ∷
+  bit_xor (idx s 2)  (le_u64_at blk 16)  ∷
+  bit_xor (idx s 3)  (le_u64_at blk 24)  ∷
+  bit_xor (idx s 4)  (le_u64_at blk 32)  ∷
+  bit_xor (idx s 5)  (le_u64_at blk 40)  ∷
+  bit_xor (idx s 6)  (le_u64_at blk 48)  ∷
+  bit_xor (idx s 7)  (le_u64_at blk 56)  ∷
+  bit_xor (idx s 8)  (le_u64_at blk 64)  ∷
+  bit_xor (idx s 9)  (le_u64_at blk 72)  ∷
+  bit_xor (idx s 10) (le_u64_at blk 80)  ∷
+  bit_xor (idx s 11) (le_u64_at blk 88)  ∷
+  bit_xor (idx s 12) (le_u64_at blk 96)  ∷
+  bit_xor (idx s 13) (le_u64_at blk 104) ∷
+  bit_xor (idx s 14) (le_u64_at blk 112) ∷
+  bit_xor (idx s 15) (le_u64_at blk 120) ∷
+  bit_xor (idx s 16) (le_u64_at blk 128) ∷
+  idx s 17 ∷ idx s 18 ∷ idx s 19 ∷ idx s 20 ∷
+  idx s 21 ∷ idx s 22 ∷ idx s 23 ∷ idx s 24 ∷ []
+
+-- Squeeze 32-byte digest from lanes 0..4 in little-endian byte order.
+unfoldable pub squeeze_digest_spec : List ℕ → List ℕ
+squeeze_digest_spec s =
+  let w0 = idx s 0 in let w1 = idx s 1 in let w2 = idx s 2 in let w3 = idx s 3 in
+  (w0 % 256) ∷ ((w0 / 2 ^ 8) % 256) ∷ ((w0 / 2 ^ 16) % 256) ∷ ((w0 / 2 ^ 24) % 256) ∷
+  ((w0 / 2 ^ 32) % 256) ∷ ((w0 / 2 ^ 40) % 256) ∷ ((w0 / 2 ^ 48) % 256) ∷ ((w0 / 2 ^ 56) % 256) ∷
+  (w1 % 256) ∷ ((w1 / 2 ^ 8) % 256) ∷ ((w1 / 2 ^ 16) % 256) ∷ ((w1 / 2 ^ 24) % 256) ∷
+  ((w1 / 2 ^ 32) % 256) ∷ ((w1 / 2 ^ 40) % 256) ∷ ((w1 / 2 ^ 48) % 256) ∷ ((w1 / 2 ^ 56) % 256) ∷
+  (w2 % 256) ∷ ((w2 / 2 ^ 8) % 256) ∷ ((w2 / 2 ^ 16) % 256) ∷ ((w2 / 2 ^ 24) % 256) ∷
+  ((w2 / 2 ^ 32) % 256) ∷ ((w2 / 2 ^ 40) % 256) ∷ ((w2 / 2 ^ 48) % 256) ∷ ((w2 / 2 ^ 56) % 256) ∷
+  (w3 % 256) ∷ ((w3 / 2 ^ 8) % 256) ∷ ((w3 / 2 ^ 16) % 256) ∷ ((w3 / 2 ^ 24) % 256) ∷
+  ((w3 / 2 ^ 32) % 256) ∷ ((w3 / 2 ^ 40) % 256) ∷ ((w3 / 2 ^ 48) % 256) ∷ ((w3 / 2 ^ 56) % 256) ∷ []
+
+-- Exact single byte of the 136-byte pad10*1 final block at position `pos` (0..135).
+abbrev pub pad_byte_at : ℕ → List ℕ → ℕ → ℕ
+pad_byte_at pad rem pos =
+  let base = cond (ltb pos (length rem)) (idx rem pos)
+             (cond (eqb pos (length rem)) pad 0) in
+  cond (eqb pos 135) (bit_xor base 0x80) base
+
+-- Build a 136-byte list from `pad_byte_at` starting at `pos` for `count` bytes.
+unfoldable pub build_pad_bytes : ℕ → ℕ → List ℕ → ℕ → List ℕ
+build_pad_bytes zero _ _ _ = []
+build_pad_bytes (suc count) pad rem pos =
+  pad_byte_at pad rem pos ∷ build_pad_bytes count pad rem (pos + 1)
+
+-- Exact 136-byte pad10*1 final block for `length rem < 136`.
+abbrev pub pad_final_block_spec : ℕ → List ℕ → List ℕ
+pad_final_block_spec pad rem = build_pad_bytes 136 pad rem 0
+
+-- Exact multi-block sponge absorption loop, fuelled by `length rem / 136 + 1`.
+unfoldable pub sponge_loop_spec : ℕ → ℕ → List ℕ → List ℕ → List ℕ
+sponge_loop_spec zero _ state _ = state
+sponge_loop_spec (suc fuel) pad state rem =
+  cond (ltb (length rem) 136)
+    (keccak_f1600_spec (absorb_block_spec state (pad_final_block_spec pad rem)))
+    (sponge_loop_spec fuel pad (keccak_f1600_spec (absorb_block_spec state (take 136 rem))) (drop 136 rem))
+
+-- Complete sponge hash specification for arbitrary-length byte slices.
+abbrev pub sponge_spec : ℕ → List ℕ → List ℕ
+sponge_spec pad input =
+  squeeze_digest_spec (sponge_loop_spec (length input / 136 + 1) pad zero_state_spec input)
+
+-- Ethereum Keccak-256 (domain pad 0x01) & FIPS 202 SHA3-256 (domain pad 0x06).
+abbrev pub keccak256_spec : List ℕ → List ℕ
+keccak256_spec input = sponge_spec 0x01 input
+
+abbrev pub sha3_256_spec : List ℕ → List ℕ
+sha3_256_spec input = sponge_spec 0x06 input
+
+-- Ethereum address derivation: last 20 bytes (`drop 12`) of `keccak256_spec(pk)`.
+abbrev pub eth_address_spec : List ℕ → List ℕ
+eth_address_spec pk = drop 12 (keccak256_spec pk)
+
+-- Exact index-wise 32-byte equality.
+abbrev pub BytesEq32 : List ℕ → List ℕ → Type 0
+BytesEq32 a b =
+  (get_elem? a 0 ≡ get_elem? b 0) × (get_elem? a 1 ≡ get_elem? b 1)
+  × (get_elem? a 2 ≡ get_elem? b 2) × (get_elem? a 3 ≡ get_elem? b 3)
+  × (get_elem? a 4 ≡ get_elem? b 4) × (get_elem? a 5 ≡ get_elem? b 5)
+  × (get_elem? a 6 ≡ get_elem? b 6) × (get_elem? a 7 ≡ get_elem? b 7)
+  × (get_elem? a 8 ≡ get_elem? b 8) × (get_elem? a 9 ≡ get_elem? b 9)
+  × (get_elem? a 10 ≡ get_elem? b 10) × (get_elem? a 11 ≡ get_elem? b 11)
+  × (get_elem? a 12 ≡ get_elem? b 12) × (get_elem? a 13 ≡ get_elem? b 13)
+  × (get_elem? a 14 ≡ get_elem? b 14) × (get_elem? a 15 ≡ get_elem? b 15)
+  × (get_elem? a 16 ≡ get_elem? b 16) × (get_elem? a 17 ≡ get_elem? b 17)
+  × (get_elem? a 18 ≡ get_elem? b 18) × (get_elem? a 19 ≡ get_elem? b 19)
+  × (get_elem? a 20 ≡ get_elem? b 20) × (get_elem? a 21 ≡ get_elem? b 21)
+  × (get_elem? a 22 ≡ get_elem? b 22) × (get_elem? a 23 ≡ get_elem? b 23)
+  × (get_elem? a 24 ≡ get_elem? b 24) × (get_elem? a 25 ≡ get_elem? b 25)
+  × (get_elem? a 26 ≡ get_elem? b 26) × (get_elem? a 27 ≡ get_elem? b 27)
+  × (get_elem? a 28 ≡ get_elem? b 28) × (get_elem? a 29 ≡ get_elem? b 29)
+  × (get_elem? a 30 ≡ get_elem? b 30) × (get_elem? a 31 ≡ get_elem? b 31)

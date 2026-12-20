@@ -1,0 +1,188 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `jwt` (RFC 7519 + RFC 4648 §5):
+--   1. Exact RFC 4648 §5 URL-safe unpadded Base64 encode & decode specs
+--   2. Exact 3-part dot-separated JWS compact framing spec (`split_jwt_valid`,
+--      `jwt_part_h`, `jwt_part_p`, `jwt_part_s`)
+--   3. Exact substring / JOSE header `alg: HS256` predicate
+--   4. Exact constant-time byte-list equality (`list_eqb`)
+--   5. Exact RFC 7519 §4.1.4 `exp` / §4.1.5 `nbf` overflow-free leeway predicates
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+mod specs where
+
+-- ===========================================================================
+-- 1. Byte-list predicates
+-- ===========================================================================
+
+unfoldable pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ xs) (b ∷ ys) = cond (eqb a b) (list_eqb xs ys) false
+
+unfoldable pub starts_with_bytes : List ℕ → List ℕ → Bool
+starts_with_bytes _ [] = true
+starts_with_bytes [] (_ ∷ _) = false
+starts_with_bytes (a ∷ xs) (p ∷ ps) = cond (eqb a p) (starts_with_bytes xs ps) false
+
+unfoldable pub contains_bytes : List ℕ → List ℕ → Bool
+contains_bytes [] p = starts_with_bytes [] p
+contains_bytes (x ∷ xs) p =
+  cond (starts_with_bytes (x ∷ xs) p) true (contains_bytes xs p)
+
+-- ===========================================================================
+-- 2. Exact RFC 4648 §5 URL-safe Base64 (unpadded) specification
+-- ===========================================================================
+
+-- Map 6-bit sextet (0..63) to RFC 4648 §5 ASCII byte (`A-Z`, `a-z`, `0-9`, `-`, `_`).
+unfoldable pub b64url_char : ℕ → ℕ
+b64url_char v =
+  cond (ltb v 26) (65 + v)
+  (cond (ltb v 52) (71 + v)
+  (cond (ltb v 62) (v - 4)
+  (cond (eqb v 62) 45 95)))
+
+-- Inverse map: RFC 4648 §5 ASCII byte -> `some (0..63)`, anything else (including `=`) -> `none`.
+unfoldable pub b64url_val : ℕ → Option ℕ
+b64url_val c =
+  cond (leb 65 c && leb c 90) (some (c - 65))
+  (cond (leb 97 c && leb c 122) (some (c - 71))
+  (cond (leb 48 c && leb c 57) (some (c + 4))
+  (cond (eqb c 45) (some 62)
+  (cond (eqb c 95) (some 63) none))))
+
+-- Exact RFC 4648 §5 unpadded encoder on arbitrary byte lists.
+unfoldable pub b64url_encode_spec : List ℕ → List ℕ
+b64url_encode_spec [] = []
+b64url_encode_spec (b0 ∷ []) =
+  b64url_char (b0 / 4) ∷ b64url_char ((b0 % 4) * 16) ∷ []
+b64url_encode_spec (b0 ∷ b1 ∷ []) =
+  b64url_char (b0 / 4) ∷ b64url_char ((b0 % 4) * 16 + b1 / 16) ∷ b64url_char ((b1 % 16) * 4) ∷ []
+b64url_encode_spec (b0 ∷ b1 ∷ b2 ∷ rest) =
+  b64url_char (b0 / 4)
+  ∷ b64url_char ((b0 % 4) * 16 + b1 / 16)
+  ∷ b64url_char ((b1 % 16) * 4 + b2 / 64)
+  ∷ b64url_char (b2 % 64)
+  ∷ b64url_encode_spec rest
+
+abbrev pub opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend pfx o = elim o [ | none ↦ none | some tail ↦ some (pfx ++ tail) ]
+
+-- Exact RFC 4648 §5 unpadded decoder on arbitrary byte lists.
+unfoldable pub b64url_decode_spec : List ℕ → Option (List ℕ)
+b64url_decode_spec [] = some []
+b64url_decode_spec (_ ∷ []) = none
+b64url_decode_spec (c0 ∷ c1 ∷ []) =
+  elim (b64url_val c0) [
+    | none ↦ none
+    | some v0 ↦ elim (b64url_val c1) [
+      | none ↦ none
+      | some v1 ↦ cond (eqb (v1 % 16) 0) (some ((v0 * 4 + v1 / 16) ∷ [])) none
+    ]
+  ]
+b64url_decode_spec (c0 ∷ c1 ∷ c2 ∷ []) =
+  elim (b64url_val c0) [
+    | none ↦ none
+    | some v0 ↦ elim (b64url_val c1) [
+      | none ↦ none
+      | some v1 ↦ elim (b64url_val c2) [
+        | none ↦ none
+        | some v2 ↦ cond (eqb (v2 % 4) 0) (some ((v0 * 4 + v1 / 16) ∷ ((v1 % 16) * 16 + v2 / 4) ∷ [])) none
+      ]
+    ]
+  ]
+b64url_decode_spec (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) =
+  elim (b64url_val c0) [
+    | none ↦ none
+    | some v0 ↦ elim (b64url_val c1) [
+      | none ↦ none
+      | some v1 ↦ elim (b64url_val c2) [
+        | none ↦ none
+        | some v2 ↦ elim (b64url_val c3) [
+          | none ↦ none
+          | some v3 ↦
+            opt_prepend
+              ((v0 * 4 + v1 / 16) ∷ ((v1 % 16) * 16 + v2 / 4) ∷ ((v2 % 4) * 64 + v3) ∷ [])
+              (b64url_decode_spec rest)
+        ]
+      ]
+    ]
+  ]
+
+-- ===========================================================================
+-- 3. Exact 3-part JWS compact framing (RFC 7519 §3.1)
+-- ===========================================================================
+
+unfoldable pub no_dot : List ℕ → Bool
+no_dot [] = true
+no_dot (b ∷ bs) = cond (eqb b 46) false (no_dot bs)
+
+unfoldable pub before_dot : List ℕ → List ℕ
+before_dot [] = []
+before_dot (b ∷ bs) = cond (eqb b 46) [] (b ∷ before_dot bs)
+
+unfoldable pub after_dot : List ℕ → Option (List ℕ)
+after_dot [] = none
+after_dot (b ∷ bs) = cond (eqb b 46) (some bs) (after_dot bs)
+
+-- True iff `tok` has exact framing `h ++ "." ++ p ++ "." ++ s` with non-empty,
+-- dot-free `h`, `p`, and `s`.
+unfoldable pub split_jwt_valid : List ℕ → Bool
+split_jwt_valid tok =
+  let h = before_dot tok in
+  elim (after_dot tok) [
+    | none ↦ false
+    | some r1 ↦
+      let p = before_dot r1 in
+      elim (after_dot r1) [
+        | none ↦ false
+        | some s ↦
+          ltb 0 (length h) && ltb 0 (length p) && ltb 0 (length s) && no_dot s
+      ]
+  ]
+
+unfoldable pub jwt_part_h : List ℕ → List ℕ
+jwt_part_h tok = before_dot tok
+
+unfoldable pub jwt_part_p : List ℕ → List ℕ
+jwt_part_p tok = elim (after_dot tok) [ | none ↦ [] | some r1 ↦ before_dot r1 ]
+
+unfoldable pub jwt_part_s : List ℕ → List ℕ
+jwt_part_s tok =
+  elim (after_dot tok) [
+    | none ↦ []
+    | some r1 ↦ elim (after_dot r1) [ | none ↦ [] | some s ↦ s ]
+  ]
+
+-- Exact `"alg":"HS256"` and `"alg"` JSON header literals.
+abbrev pub alg_hs256_bytes : List ℕ
+alg_hs256_bytes = 34 ∷ 97 ∷ 108 ∷ 103 ∷ 34 ∷ 58 ∷ 34 ∷ 72 ∷ 83 ∷ 50 ∷ 53 ∷ 54 ∷ 34 ∷ []
+
+abbrev pub alg_key_bytes : List ℕ
+alg_key_bytes = 34 ∷ 97 ∷ 108 ∷ 103 ∷ 34 ∷ []
+
+abbrev pub header_is_hs256 : List ℕ → Bool
+header_is_hs256 hdr =
+  starts_with_bytes hdr (123 ∷ []) && contains_bytes hdr alg_hs256_bytes
+
+-- ===========================================================================
+-- 4. Exact RFC 7519 §4.1.4 `exp` & §4.1.5 `nbf` time validation predicates
+-- ===========================================================================
+
+-- Expired iff `exp = Some e` and `now_unix - leeway ≥ e` (saturating sub).
+unfoldable pub is_expired_spec : ℕ → Option ℕ → ℕ → Bool
+is_expired_spec now_unix exp leeway =
+  elim exp [ | none ↦ false | some e ↦ leb e (now_unix - leeway) ]
+
+-- Not-yet-valid iff `nbf = Some n` and `now_unix < n - leeway` (saturating sub).
+unfoldable pub is_not_yet_valid_spec : ℕ → Option ℕ → ℕ → Bool
+is_not_yet_valid_spec now_unix nbf leeway =
+  elim nbf [ | none ↦ false | some n ↦ ltb now_unix (n - leeway) ]

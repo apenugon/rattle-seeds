@@ -1,0 +1,136 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Exact Ethereum Yellow Paper Appendix B Recursive Length Prefix (RLP)
+-- specification in AnTT.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- ===========================================================================
+-- 1. Minimal big-endian integer representation (no leading zero bytes)
+-- ===========================================================================
+
+unfoldable pub be_len_spec : ℕ → ℕ
+be_len_spec v =
+  cond (eqb v 0) 0
+  (cond (ltb v (2 ^ 8))  1
+  (cond (ltb v (2 ^ 16)) 2
+  (cond (ltb v (2 ^ 24)) 3
+  (cond (ltb v (2 ^ 32)) 4
+  (cond (ltb v (2 ^ 40)) 5
+  (cond (ltb v (2 ^ 48)) 6
+  (cond (ltb v (2 ^ 56)) 7 8)))))))
+
+unfoldable pub u64_be_spec : ℕ → List ℕ
+u64_be_spec v =
+  cond (eqb v 0) []
+  (cond (ltb v (2 ^ 8))  (v ∷ [])
+  (cond (ltb v (2 ^ 16)) ((v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  (cond (ltb v (2 ^ 24)) ((v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  (cond (ltb v (2 ^ 32)) ((v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  (cond (ltb v (2 ^ 40)) ((v / 2 ^ 32) % 256 ∷ (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  (cond (ltb v (2 ^ 48)) ((v / 2 ^ 40) % 256 ∷ (v / 2 ^ 32) % 256 ∷ (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  (cond (ltb v (2 ^ 56)) ((v / 2 ^ 48) % 256 ∷ (v / 2 ^ 40) % 256 ∷ (v / 2 ^ 32) % 256 ∷ (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ [])
+  ((v / 2 ^ 56) % 256 ∷ (v / 2 ^ 48) % 256 ∷ (v / 2 ^ 40) % 256 ∷ (v / 2 ^ 32) % 256 ∷ (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ v % 256 ∷ []))))))))
+
+unfoldable pub be_acc : ℕ → List ℕ → ℕ
+be_acc acc [] = acc
+be_acc acc (b ∷ rest) = be_acc (acc * 256 + b) rest
+
+-- ===========================================================================
+-- 2. Yellow Paper Appendix B u64 integer encode & canonical decode
+-- ===========================================================================
+
+-- `0 -> [0x80]`, `1..=127 -> [v]`, `>= 128 -> [0x80 + len] ++ u64_be_spec v`.
+unfoldable pub rlp_encode_u64_spec : ℕ → List ℕ
+rlp_encode_u64_spec v =
+  cond (eqb v 0) (128 ∷ [])
+  (cond (ltb v 128) (v ∷ [])
+  ((128 + be_len_spec v) ∷ u64_be_spec v))
+
+-- Strict canonical RLP u64 decoding (Yellow Paper Appendix B):
+--   - `[0x80]` -> `some 0`
+--   - `[b]` with `1 ≤ b ≤ 0x7f` -> `some b`
+--   - `[0x81, b]` with `0x80 ≤ b` -> `some b`
+--   - `[0x82..=0x88, b0, ...]` with `b0 ≠ 0` and exact length -> `some (be_acc 0 payload)`
+--   - everything else (empty, `[0x00]`, `[0x81, <0x80]`, leading zero, >8 bytes,
+--     truncated, trailing bytes, list headers) -> `none`.
+unfoldable pub rlp_decode_u64_spec : List ℕ → Option ℕ
+rlp_decode_u64_spec [] = none
+rlp_decode_u64_spec (h ∷ rest) =
+  cond (eqb h 128)
+    (cond (eqb (length rest) 0) (some 0) none)
+  (cond (ltb h 128)
+    (cond (ltb 0 h && eqb (length rest) 0) (some h) none)
+  (cond (leb h 136)
+    (let n = h - 128 in
+     cond (eqb (length rest) n)
+       (cond (eqb n 1)
+         (cond (leb 128 (idx rest 0)) (some (idx rest 0)) none)
+         (cond (ltb 0 (idx rest 0)) (some (be_acc 0 rest)) none))
+       none)
+    none))
+
+-- ===========================================================================
+-- 3. Yellow Paper Appendix B byte-string encode & canonical decode
+-- ===========================================================================
+
+unfoldable pub rlp_encode_bytes_spec : List ℕ → List ℕ
+rlp_encode_bytes_spec bs =
+  let n = length bs in
+  cond (eqb n 1 && ltb (idx bs 0) 128)
+    bs
+  (cond (leb n 55)
+    ((128 + n) ∷ bs)
+    (((183 + be_len_spec n) ∷ u64_be_spec n) ++ bs))
+
+unfoldable pub rlp_decode_bytes_spec : List ℕ → Option (List ℕ)
+rlp_decode_bytes_spec [] = none
+rlp_decode_bytes_spec (h ∷ rest) =
+  cond (ltb h 128)
+    (cond (eqb (length rest) 0) (some (h ∷ [])) none)
+  (cond (eqb h 128)
+    (cond (eqb (length rest) 0) (some []) none)
+  (cond (leb h 183)
+    (let n = h - 128 in
+     cond (eqb (length rest) n)
+       (cond (eqb n 1 && ltb (idx rest 0) 128) none (some rest))
+       none)
+  (cond (leb h 191)
+    (let lol = h - 183 in
+     cond (leb lol (length rest) && ltb 0 (idx rest 0))
+       (let dlen = be_acc 0 (take lol rest) in
+        cond (leb 56 dlen && eqb (length rest) (lol + dlen))
+          (some (drop lol rest))
+          none)
+       none)
+    none)))
+
+-- ===========================================================================
+-- 4. Yellow Paper Appendix B list header & list framing
+-- ===========================================================================
+
+unfoldable pub rlp_list_header_spec : ℕ → List ℕ
+rlp_list_header_spec payload_len =
+  cond (leb payload_len 55)
+    ((192 + payload_len) ∷ [])
+    ((247 + be_len_spec payload_len) ∷ u64_be_spec payload_len)
+
+unfoldable pub concat_items : List (List ℕ) → List ℕ
+concat_items [] = []
+concat_items (item ∷ rest) = item ++ concat_items rest
+
+unfoldable pub rlp_encode_list_spec : List (List ℕ) → List ℕ
+rlp_encode_list_spec items =
+  let payload = concat_items items in
+  rlp_list_header_spec (length payload) ++ payload

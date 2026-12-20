@@ -1,0 +1,71 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, length
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from native.List use drop, take
+from std.List use ◌++◌
+from Rattle.cron.specs use
+    list_eqb, before_sep, after_sep, parse_u8_loop, range_step_loop,
+    parse_field_loop, skip_ws, take_tok, drop_tok
+from Rattle.cron.crate.given use
+    bytes_eq-given, split_on_byte-given, parse_u8-given, range_step_mask-given,
+    trim_leading_ws-given, split_token-given, parse_field_mask-given
+
+abbrev pub bytes_eq : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-ra = λ now. list_eqb now.args.a.now now.args.b.now ≡ list_eqb now.ra.now now.rb.now;
+  loop-ra-measure = λ now. length now.ra;
+}
+
+abbrev pub split_on_byte : split_on_byte-given {𝓁, _}
+split_on_byte = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.s.now)
+    × (after_sep now.args.sep now.args.s.now ≡ after_sep now.args.sep (drop now.i now.args.s.now))
+    × (before_sep now.args.sep now.args.s.now ≡ take now.i now.args.s.now ++ before_sep now.args.sep (drop now.i now.args.s.now));
+  loop-i-measure = λ now. length now.args.s - now.i;
+}
+
+abbrev pub parse_u8 : parse_u8-given {𝓁, _}
+parse_u8 = record {
+  loop-rest = λ now.
+    (now.acc ≤ 255)
+    × (parse_u8_loop now.rest.now now.acc ≡ parse_u8_loop now.args.s.now 0);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub range_step_mask : range_step_mask-given {𝓁, _}
+range_step_mask = record {
+  loop-fuel = λ now.
+    (now.acc < 2 ^ (now.args.hi + 1))
+    × (now.cur ≤ 128)
+    × (range_step_loop now.fuel now.cur now.args.hi now.args.step now.acc
+        ≡ range_step_loop (now.args.hi + 1 - now.args.lo) now.args.lo now.args.hi now.args.step 0);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub trim_leading_ws : trim_leading_ws-given {𝓁, _}
+trim_leading_ws = record {
+  loop-rest = λ now. skip_ws now.rest.now ≡ skip_ws now.args.s.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub split_token : split_token-given {𝓁, _}
+split_token = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.s.now)
+    × (drop_tok now.args.s.now ≡ drop_tok (drop now.i now.args.s.now))
+    × (take_tok now.args.s.now ≡ take now.i now.args.s.now ++ take_tok (drop now.i now.args.s.now));
+  loop-i-measure = λ now. length now.args.s - now.i;
+}
+
+abbrev pub parse_field_mask : parse_field_mask-given {𝓁, _}
+parse_field_mask = record {
+  loop-fuel = λ now.
+    (now.acc < 2 ^ (now.args.max_val + 1))
+    × (length now.rest.now < now.fuel)
+    × (parse_field_loop now.fuel now.rest.now now.args.min_val now.args.max_val now.acc
+        ≡ parse_field_loop (length now.args.field.now + 1) now.args.field.now now.args.min_val now.args.max_val 0);
+  loop-fuel-measure = λ now. now.fuel;
+}

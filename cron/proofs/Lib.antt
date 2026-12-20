@@ -1,0 +1,348 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, length
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ
+from native.List use drop, get_elem?, take
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use some
+from std.Path use ◌≡◌, refl
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.cron.specs use
+    list_eqb, before_sep, after_sep, parse_u8_loop, parse_u8_spec,
+    range_step_loop, range_step_mask_spec, parse_range_spec, parse_item_spec,
+    parse_field_loop, parse_field_mask_spec, skip_ws, take_tok, drop_tok,
+    parse_cron_spec
+from Rattle.cron.crate.needs {𝓁} use
+    bytes_eq-returns-then-ra-rb-goal,
+    bytes_eq-loop-ra-preserved-goal,
+    bytes_eq-returns-goal,
+    split_on_byte-returns-then-s-sep-goal,
+    split_on_byte-loop-i-preserved-goal,
+    split_on_byte-returns-goal,
+    parse_u8-returns-then-is_empty-goal,
+    parse_u8-returns-then-b-gt57-goal,
+    parse_u8-returns-then-next-gt255-goal,
+    parse_u8-loop-rest-preserved-goal,
+    parse_u8-returns-goal,
+    range_step_mask-loop-fuel-preserved-goal,
+    range_step_mask-returns-goal,
+    parse_range-returns-then-bytes_eq-goal,
+    parse_range-returns-in-Err-goal,
+    parse_range-returns-then-v-max_v-goal,
+    parse_range-returns-in-Err-2-goal,
+    parse_range-returns-in-Err-3-goal,
+    parse_range-returns-then-hi-max_v-goal,
+    parse_range-returns-then-lo-hi-goal,
+    parse_range-returns-goal,
+    parse_item-returns-in-Err-goal,
+    parse_item-returns-in-Err-2-goal,
+    parse_item-returns-in-Err-3-goal,
+    parse_item-returns-then-st-gt63-goal,
+    parse_item-returns-in-None-goal,
+    parse_item-returns-in-Some-goal,
+    trim_leading_ws-loop-rest-preserved-goal,
+    trim_leading_ws-returns-goal,
+    split_token-returns-then-s-eq9-goal,
+    split_token-returns-then-s-eq9-clause-unnamed-2-goal,
+    split_token-loop-i-preserved-goal,
+    split_token-returns-goal,
+    split_token-returns-clause-unnamed-2-goal,
+    impl-CronSchedule-hourly-returns-goal,
+    impl-CronSchedule-daily-returns-goal,
+    parse_field_mask-returns-in-Err-goal,
+    parse_field_mask-returns-in-None-goal,
+    parse_field_mask-returns-in-Err-2-goal,
+    parse_field_mask-loop-fuel-preserved-goal,
+    parse_cron-returns-then-is_empty-goal,
+    parse_cron-returns-then-bytes_eq-goal,
+    parse_cron-returns-then-bytes_eq-2-goal,
+    parse_cron-returns-then-bytes_eq-3-goal,
+    parse_cron-returns-then-bytes_eq-4-goal,
+    parse_cron-returns-then-bytes_eq-5-goal,
+    parse_cron-returns-then-not-is_empty-goal,
+    parse_cron-returns-in-Err-goal,
+    parse_cron-returns-in-Err-2-goal,
+    parse_cron-returns-in-Err-3-goal,
+    parse_cron-returns-in-Err-4-goal,
+    parse_cron-returns-in-Err-5-goal,
+    parse_cron-returns-goal
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+
+list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] ys zs = refl
+list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+
+drop_cons : (xs : List ℕ) → (i x : ℕ) → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_cons [] _ _ h = grind default_tactic
+drop_cons (y ∷ ys) zero x h = grind default_tactic
+drop_cons (y ∷ ys) (suc k) x h =
+  grind (default_tactic, drop_cons ys k x)
+
+take_snoc : (xs : List ℕ) → (i x : ℕ) → get_elem? xs i ≡ some x → take (i + 1) xs ≡ take i xs ++ (x ∷ [])
+take_snoc [] _ _ h = grind default_tactic
+take_snoc (y ∷ ys) zero x h = grind default_tactic
+take_snoc (y ∷ ys) (suc k) x h =
+  grind (default_tactic, take_snoc ys k x)
+
+pow2_mono : (a b : ℕ) → a ≤ b → 2 ^ a ≤ 2 ^ b
+pow2_mono a zero h = grind default_tactic
+pow2_mono zero (suc b) _ = grind (default_tactic, pow2_mono zero b)
+pow2_mono (suc a) (suc b) h = grind (default_tactic, pow2_mono a b)
+
+pow2_lt : (a b : ℕ) → a < b → 2 ^ a < 2 ^ b
+pow2_lt _ zero h = grind default_tactic
+pow2_lt zero (suc b) _ = grind (default_tactic, pow2_mono 0 b)
+pow2_lt (suc a) (suc b) h = grind (default_tactic, pow2_lt a b)
+
+range_step_unfold : (f cur hi step acc : ℕ) → 0 < f → cur ≤ hi →
+  range_step_loop f cur hi step acc ≡ range_step_loop (f - 1) (cur + step) hi step (bit_or acc (2 ^ cur))
+unfolding range_step_loop
+range_step_unfold zero _ _ _ _ h _ = grind default_tactic
+range_step_unfold (suc m) cur hi step acc _ hc = grind default_tactic
+
+bit_or_lt_pow2 : (a b n : ℕ) → a < 2 ^ n → b < 2 ^ n → bit_or a b < 2 ^ n
+bit_or_lt_pow2 a b zero ha hb = grind default_tactic
+bit_or_lt_pow2 a b (suc n) ha hb =
+  grind (default_tactic, bit_or_lt_pow2 (a / 2) (b / 2) n)
+
+pub bytes_eq-returns-then-ra-rb : bytes_eq-returns-then-ra-rb-goal
+unfolding list_eqb
+bytes_eq-returns-then-ra-rb known = grind default_tactic
+
+pub bytes_eq-loop-ra-preserved : bytes_eq-loop-ra-preserved-goal
+unfolding list_eqb
+bytes_eq-loop-ra-preserved known = grind default_tactic
+
+pub bytes_eq-returns : bytes_eq-returns-goal
+unfolding list_eqb
+bytes_eq-returns known = grind default_tactic
+
+pub split_on_byte-returns-then-s-sep : split_on_byte-returns-then-s-sep-goal
+unfolding after_sep before_sep
+split_on_byte-returns-then-s-sep known =
+  grind (default_tactic,
+    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
+    list_append_nil (take known.loop-i.i known.args.s.now))
+
+pub split_on_byte-loop-i-preserved : split_on_byte-loop-i-preserved-goal
+unfolding after_sep before_sep
+split_on_byte-loop-i-preserved known =
+  grind (default_tactic,
+    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
+    take_snoc known.args.s.now known.loop-i.i known.element-s.value,
+    list_append_assoc (take known.loop-i.i known.args.s.now) (known.element-s.value ∷ []) (before_sep known.args.sep (drop (known.loop-i.i + 1) known.args.s.now)))
+
+pub split_on_byte-returns : split_on_byte-returns-goal
+unfolding after_sep
+split_on_byte-returns known = grind default_tactic
+
+pub parse_u8-returns-then-is_empty : parse_u8-returns-then-is_empty-goal
+unfolding parse_u8_spec
+parse_u8-returns-then-is_empty known = grind default_tactic
+
+pub parse_u8-returns-then-b-gt57 : parse_u8-returns-then-b-gt57-goal
+unfolding parse_u8_spec parse_u8_loop
+parse_u8-returns-then-b-gt57 known = grind default_tactic
+
+pub parse_u8-returns-then-next-gt255 : parse_u8-returns-then-next-gt255-goal
+unfolding parse_u8_spec parse_u8_loop
+parse_u8-returns-then-next-gt255 known = grind default_tactic
+
+pub parse_u8-loop-rest-preserved : parse_u8-loop-rest-preserved-goal
+unfolding parse_u8_loop
+parse_u8-loop-rest-preserved known = grind default_tactic
+
+pub parse_u8-returns : parse_u8-returns-goal
+unfolding parse_u8_spec parse_u8_loop
+parse_u8-returns known = grind default_tactic
+
+pub range_step_mask-loop-fuel-preserved : range_step_mask-loop-fuel-preserved-goal
+range_step_mask-loop-fuel-preserved known =
+  grind (default_tactic,
+    range_step_unfold known.loop-fuel.fuel known.loop-fuel.cur known.args.hi known.args.step known.loop-fuel.acc,
+    pow2_lt known.loop-fuel.cur 64,
+    pow2_lt known.loop-fuel.cur (known.args.hi + 1),
+    bit_or_lt_pow2 known.loop-fuel.acc (2 ^ known.loop-fuel.cur) (known.args.hi + 1))
+
+pub range_step_mask-returns : range_step_mask-returns-goal
+unfolding range_step_loop
+range_step_mask-returns known = grind default_tactic
+
+pub parse_range-returns-then-bytes_eq : parse_range-returns-then-bytes_eq-goal
+unfolding parse_range_spec
+parse_range-returns-then-bytes_eq known = grind default_tactic
+
+pub parse_range-returns-in-Err : parse_range-returns-in-Err-goal
+unfolding parse_range_spec
+parse_range-returns-in-Err known = grind default_tactic
+
+pub parse_range-returns-then-v-max_v : parse_range-returns-then-v-max_v-goal
+unfolding parse_range_spec
+parse_range-returns-then-v-max_v known = grind default_tactic
+
+pub parse_range-returns-in-Err-2 : parse_range-returns-in-Err-2-goal
+unfolding parse_range_spec
+parse_range-returns-in-Err-2 known = grind default_tactic
+
+pub parse_range-returns-in-Err-3 : parse_range-returns-in-Err-3-goal
+unfolding parse_range_spec
+parse_range-returns-in-Err-3 known = grind default_tactic
+
+pub parse_range-returns-then-hi-max_v : parse_range-returns-then-hi-max_v-goal
+unfolding parse_range_spec
+parse_range-returns-then-hi-max_v known = grind default_tactic
+
+pub parse_range-returns-then-lo-hi : parse_range-returns-then-lo-hi-goal
+unfolding parse_range_spec
+parse_range-returns-then-lo-hi known = grind default_tactic
+
+pub parse_range-returns : parse_range-returns-goal
+unfolding parse_range_spec
+parse_range-returns known = grind default_tactic
+
+pub parse_item-returns-in-Err : parse_item-returns-in-Err-goal
+unfolding parse_item_spec
+parse_item-returns-in-Err known = grind default_tactic
+
+pub parse_item-returns-in-Err-2 : parse_item-returns-in-Err-2-goal
+unfolding parse_item_spec
+parse_item-returns-in-Err-2 known = grind default_tactic
+
+pub parse_item-returns-in-Err-3 : parse_item-returns-in-Err-3-goal
+unfolding parse_item_spec
+parse_item-returns-in-Err-3 known = grind default_tactic
+
+pub parse_item-returns-then-st-gt63 : parse_item-returns-then-st-gt63-goal
+unfolding parse_item_spec
+parse_item-returns-then-st-gt63 known = grind default_tactic
+
+pub parse_item-returns-in-None : parse_item-returns-in-None-goal
+unfolding parse_item_spec
+parse_item-returns-in-None known =
+  grind (default_tactic, pow2_mono (known.in-Ok.field-0.1 + 1) (known.args.max_v + 1))
+
+pub parse_item-returns-in-Some : parse_item-returns-in-Some-goal
+unfolding parse_item_spec
+parse_item-returns-in-Some known =
+  grind (default_tactic, pow2_mono (known.in-Ok-parse_range.field-0.1 + 1) (known.args.max_v + 1))
+
+pub trim_leading_ws-loop-rest-preserved : trim_leading_ws-loop-rest-preserved-goal
+unfolding skip_ws
+trim_leading_ws-loop-rest-preserved known = grind default_tactic
+
+pub trim_leading_ws-returns : trim_leading_ws-returns-goal
+unfolding skip_ws
+trim_leading_ws-returns known = grind default_tactic
+
+pub split_token-returns-then-s-eq9 : split_token-returns-then-s-eq9-goal
+unfolding take_tok
+split_token-returns-then-s-eq9 known =
+  grind (default_tactic,
+    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
+    list_append_nil (take known.loop-i.i known.args.s.now))
+
+pub split_token-returns-then-s-eq9-clause-unnamed-2 : split_token-returns-then-s-eq9-clause-unnamed-2-goal
+unfolding drop_tok
+split_token-returns-then-s-eq9-clause-unnamed-2 known =
+  grind (default_tactic, drop_cons known.args.s.now known.loop-i.i known.element-s.value)
+
+pub split_token-loop-i-preserved : split_token-loop-i-preserved-goal
+unfolding take_tok drop_tok
+split_token-loop-i-preserved known =
+  grind (default_tactic,
+    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
+    take_snoc known.args.s.now known.loop-i.i known.element-s.value,
+    list_append_assoc (take known.loop-i.i known.args.s.now) (known.element-s.value ∷ []) (take_tok (drop (known.loop-i.i + 1) known.args.s.now)))
+
+pub split_token-returns : split_token-returns-goal
+unfolding take_tok
+split_token-returns known =
+  grind (default_tactic, list_append_nil (take known.len-n.result known.args.s.now))
+
+pub split_token-returns-clause-unnamed-2 : split_token-returns-clause-unnamed-2-goal
+unfolding drop_tok
+split_token-returns-clause-unnamed-2 known = grind default_tactic
+
+pub impl-CronSchedule-hourly-returns : impl-CronSchedule-hourly-returns-goal
+impl-CronSchedule-hourly-returns known =
+  grind (default_tactic, pow2_mono known.args.minute 59)
+
+pub impl-CronSchedule-daily-returns : impl-CronSchedule-daily-returns-goal
+impl-CronSchedule-daily-returns known =
+  grind (default_tactic, pow2_mono known.args.minute 59, pow2_mono known.args.hour 23)
+
+pub parse_field_mask-returns-in-Err : parse_field_mask-returns-in-Err-goal
+unfolding parse_field_loop
+parse_field_mask-returns-in-Err known = grind default_tactic
+
+pub parse_field_mask-returns-in-None : parse_field_mask-returns-in-None-goal
+unfolding parse_field_loop
+parse_field_mask-returns-in-None known =
+  grind (default_tactic, bit_or_lt_pow2 known.loop-fuel.acc known.in-Ok.field-0 (known.args.max_val + 1))
+
+pub parse_field_mask-returns-in-Err-2 : parse_field_mask-returns-in-Err-2-goal
+unfolding parse_field_loop
+parse_field_mask-returns-in-Err-2 known = grind default_tactic
+
+pub parse_field_mask-loop-fuel-preserved : parse_field_mask-loop-fuel-preserved-goal
+unfolding parse_field_loop
+parse_field_mask-loop-fuel-preserved known =
+  grind (default_tactic, bit_or_lt_pow2 known.loop-fuel.acc known.in-Ok-parse_item.field-0 (known.args.max_val + 1))
+
+pub parse_cron-returns-then-is_empty : parse_cron-returns-then-is_empty-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-is_empty known = grind default_tactic
+
+pub parse_cron-returns-then-bytes_eq : parse_cron-returns-then-bytes_eq-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-bytes_eq known = grind default_tactic
+
+pub parse_cron-returns-then-bytes_eq-2 : parse_cron-returns-then-bytes_eq-2-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-bytes_eq-2 known = grind default_tactic
+
+pub parse_cron-returns-then-bytes_eq-3 : parse_cron-returns-then-bytes_eq-3-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-bytes_eq-3 known = grind default_tactic
+
+pub parse_cron-returns-then-bytes_eq-4 : parse_cron-returns-then-bytes_eq-4-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-bytes_eq-4 known = grind default_tactic
+
+pub parse_cron-returns-then-bytes_eq-5 : parse_cron-returns-then-bytes_eq-5-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-bytes_eq-5 known = grind default_tactic
+
+pub parse_cron-returns-then-not-is_empty : parse_cron-returns-then-not-is_empty-goal
+unfolding parse_cron_spec
+parse_cron-returns-then-not-is_empty known = grind default_tactic
+
+pub parse_cron-returns-in-Err : parse_cron-returns-in-Err-goal
+unfolding parse_cron_spec
+parse_cron-returns-in-Err known = grind default_tactic
+
+pub parse_cron-returns-in-Err-2 : parse_cron-returns-in-Err-2-goal
+unfolding parse_cron_spec
+parse_cron-returns-in-Err-2 known = grind default_tactic
+
+pub parse_cron-returns-in-Err-3 : parse_cron-returns-in-Err-3-goal
+unfolding parse_cron_spec
+parse_cron-returns-in-Err-3 known = grind default_tactic
+
+pub parse_cron-returns-in-Err-4 : parse_cron-returns-in-Err-4-goal
+unfolding parse_cron_spec
+parse_cron-returns-in-Err-4 known = grind default_tactic
+
+pub parse_cron-returns-in-Err-5 : parse_cron-returns-in-Err-5-goal
+unfolding parse_cron_spec
+parse_cron-returns-in-Err-5 known = grind default_tactic
+
+pub parse_cron-returns : parse_cron-returns-goal
+unfolding parse_cron_spec
+parse_cron-returns known = grind default_tactic

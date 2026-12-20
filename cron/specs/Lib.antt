@@ -1,0 +1,199 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `cron`:
+--   1. Exact wall-clock validity (`is_valid_time_spec`)
+--   2. Exact bitmask query & 5-field schedule matching (`bit_is_set_spec`, `cron_matches_spec`)
+--   3. Exact bitmask constants for `every_minute`, `hourly`, `daily`
+--   4. Exact range/step mask generation (`range_step_mask_spec`)
+--   5. Exact decimal parser (`parse_u8_spec`), field-mask parser (`parse_field_mask_spec`),
+--      and full 5-field + `@shortcut` cron parser (`parse_cron_spec`).
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub ALL_MINUTES : ℕ
+ALL_MINUTES = 0x0FFF_FFFF_FFFF_FFFF
+
+abbrev pub ALL_HOURS : ℕ
+ALL_HOURS = 0x00FF_FFFF
+
+abbrev pub ALL_DOMS : ℕ
+ALL_DOMS = 0xFFFF_FFFE
+
+abbrev pub ALL_MONTHS : ℕ
+ALL_MONTHS = 0x1FFE
+
+abbrev pub ALL_DOWS : ℕ
+ALL_DOWS = 0x7F
+
+-- Exact byte-list equality.
+unfoldable pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ xs) (b ∷ ys) = cond (eqb a b) (list_eqb xs ys) false
+
+-- Exact wall-clock validity:
+-- minute ∈ 0..59, hour ∈ 0..23, dom ∈ 1..31, month ∈ 1..12, dow ∈ 0..6.
+abbrev pub is_valid_time_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+is_valid_time_spec m h d mo dw =
+  leb m 59 && leb h 23 && leb 1 d && leb d 31 && leb 1 mo && leb mo 12 && leb dw 6
+
+-- Exact bit test: bit `b` of `mask` is 1 iff `(mask / 2^b) % 2 ≡ 1`.
+abbrev pub bit_is_set_spec : ℕ → ℕ → Bool
+bit_is_set_spec mask b = eqb ((mask / 2 ^ b) % 2) 1
+
+-- Exact 5-field cron schedule match predicate.
+abbrev pub cron_matches_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+cron_matches_spec mins hrs doms mos dows m h d mo dw =
+  is_valid_time_spec m h d mo dw
+  && bit_is_set_spec mins m
+  && bit_is_set_spec hrs h
+  && bit_is_set_spec doms d
+  && bit_is_set_spec mos mo
+  && bit_is_set_spec dows dw
+
+-- Exact bitmask union over `cur, cur + step, ... <= hi`, structurally fuelled.
+unfoldable pub range_step_loop : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+range_step_loop zero _ _ _ acc = acc
+range_step_loop (suc fuel) cur hi step acc =
+  cond (leb cur hi)
+    (range_step_loop fuel (cur + step) hi step (bit_or acc (2 ^ cur)))
+    acc
+
+abbrev pub range_step_mask_spec : ℕ → ℕ → ℕ → ℕ
+range_step_mask_spec lo hi step =
+  range_step_loop (hi + 1 - lo) lo hi step 0
+
+-- Exact decimal ASCII `u8` parser (`"0".."255"`).
+unfoldable pub parse_u8_loop : List ℕ → ℕ → Option ℕ
+parse_u8_loop [] acc = some acc
+parse_u8_loop (b ∷ rest) acc =
+  cond (leb 48 b && leb b 57)
+    (let next = acc * 10 + (b - 48) in
+     cond (leb next 255) (parse_u8_loop rest next) none)
+    none
+
+unfoldable pub parse_u8_spec : List ℕ → Option ℕ
+parse_u8_spec [] = none
+parse_u8_spec (b ∷ rest) = parse_u8_loop (b ∷ rest) 0
+
+-- Split helpers on an arbitrary delimiter byte `sep`.
+unfoldable pub before_sep : ℕ → List ℕ → List ℕ
+before_sep _ [] = []
+before_sep sep (b ∷ bs) = cond (eqb b sep) [] (b ∷ before_sep sep bs)
+
+unfoldable pub after_sep : ℕ → List ℕ → Option (List ℕ)
+after_sep _ [] = none
+after_sep sep (b ∷ bs) = cond (eqb b sep) (some bs) (after_sep sep bs)
+
+-- Parse base range (`*`, `N`, or `A-B`) within `[min_v, max_v]`, returning `(lo, hi)`.
+unfoldable pub parse_range_spec : List ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+parse_range_spec s min_v max_v =
+  cond (list_eqb s (42 ∷ []))
+    (some (min_v, max_v))
+    (elim (after_sep 45 s) [
+      | none ↦
+        elim (parse_u8_spec s) [
+          | none ↦ none
+          | some v ↦ cond (leb min_v v && leb v max_v) (some (v, v)) none
+        ]
+      | some rhs ↦
+        elim (parse_u8_spec (before_sep 45 s)) [
+          | none ↦ none
+          | some lo ↦ elim (parse_u8_spec rhs) [
+            | none ↦ none
+            | some hi ↦
+              cond (leb min_v lo && leb lo hi && leb hi max_v) (some (lo, hi)) none
+          ]
+        ]
+    ])
+
+-- Parse one comma-separated cron item (`range` or `range/step`).
+unfoldable pub parse_item_spec : List ℕ → ℕ → ℕ → Option ℕ
+parse_item_spec item min_v max_v =
+  elim (after_sep 47 item) [
+    | none ↦
+      elim (parse_range_spec item min_v max_v) [
+        | none ↦ none
+        | some lh ↦ some (range_step_mask_spec lh.0 lh.1 1)
+      ]
+    | some step_s ↦
+      elim (parse_range_spec (before_sep 47 item) min_v max_v) [
+        | none ↦ none
+        | some lh ↦ elim (parse_u8_spec step_s) [
+          | none ↦ none
+          | some st ↦
+            cond (ltb 0 st && leb st 63)
+              (some (range_step_mask_spec lh.0 lh.1 st))
+              none
+        ]
+      ]
+  ]
+
+-- Parse comma-separated field items, fuelled by `length field + 1`.
+unfoldable pub parse_field_loop : ℕ → List ℕ → ℕ → ℕ → ℕ → Option ℕ
+parse_field_loop zero _ _ _ _ = none
+parse_field_loop (suc fuel) rest min_v max_v acc =
+  elim (after_sep 44 rest) [
+    | none ↦
+      elim (parse_item_spec rest min_v max_v) [
+        | none ↦ none
+        | some m ↦ some (bit_or acc m)
+      ]
+    | some tail ↦
+      elim (parse_item_spec (before_sep 44 rest) min_v max_v) [
+        | none ↦ none
+        | some m ↦ parse_field_loop fuel tail min_v max_v (bit_or acc m)
+      ]
+  ]
+
+abbrev pub parse_field_mask_spec : List ℕ → ℕ → ℕ → Option ℕ
+parse_field_mask_spec field min_v max_v =
+  cond (eqb (length field) 0) none
+    (parse_field_loop (length field + 1) field min_v max_v 0)
+
+-- Skip leading ASCII space (32) or tab (9).
+unfoldable pub skip_ws : List ℕ → List ℕ
+skip_ws [] = []
+skip_ws (b ∷ bs) = cond (eqb b 32 || eqb b 9) (skip_ws bs) (b ∷ bs)
+
+unfoldable pub take_tok : List ℕ → List ℕ
+take_tok [] = []
+take_tok (b ∷ bs) = cond (eqb b 32 || eqb b 9) [] (b ∷ take_tok bs)
+
+unfoldable pub drop_tok : List ℕ → List ℕ
+drop_tok [] = []
+drop_tok (b ∷ bs) = cond (eqb b 32 || eqb b 9) (b ∷ bs) (drop_tok bs)
+
+-- Full 5-field + `@shortcut` cron expression parser spec.
+unfoldable pub parse_cron_spec : List ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+parse_cron_spec expr =
+  let r0 = skip_ws expr in
+  cond (eqb (length r0) 0) none
+  (cond (list_eqb r0 (64 ∷ 104 ∷ 111 ∷ 117 ∷ 114 ∷ 108 ∷ 121 ∷ [])) (some (1, ALL_HOURS, ALL_DOMS, ALL_MONTHS, ALL_DOWS))
+  (cond (list_eqb r0 (64 ∷ 100 ∷ 97 ∷ 105 ∷ 108 ∷ 121 ∷ [])) (some (1, 1, ALL_DOMS, ALL_MONTHS, ALL_DOWS))
+  (cond (list_eqb r0 (64 ∷ 119 ∷ 101 ∷ 101 ∷ 107 ∷ 108 ∷ 121 ∷ [])) (some (1, 1, ALL_DOMS, ALL_MONTHS, 1))
+  (cond (list_eqb r0 (64 ∷ 109 ∷ 111 ∷ 110 ∷ 116 ∷ 104 ∷ 108 ∷ 121 ∷ [])) (some (1, 1, 2, ALL_MONTHS, ALL_DOWS))
+  (cond (list_eqb r0 (64 ∷ 121 ∷ 101 ∷ 97 ∷ 114 ∷ 108 ∷ 121 ∷ [])) (some (1, 1, 2, 2, ALL_DOWS))
+  (let f0 = take_tok r0 in let r1 = skip_ws (drop_tok r0) in
+   let f1 = take_tok r1 in let r2 = skip_ws (drop_tok r1) in
+   let f2 = take_tok r2 in let r3 = skip_ws (drop_tok r2) in
+   let f3 = take_tok r3 in let r4 = skip_ws (drop_tok r3) in
+   let f4 = take_tok r4 in let r5 = skip_ws (drop_tok r4) in
+   cond (eqb (length f4) 0) none
+   (cond (ltb 0 (length r5)) none
+   (elim (parse_field_mask_spec f0 0 59) [ | none ↦ none | some m0 ↦
+    elim (parse_field_mask_spec f1 0 23) [ | none ↦ none | some m1 ↦
+    elim (parse_field_mask_spec f2 1 31) [ | none ↦ none | some m2 ↦
+    elim (parse_field_mask_spec f3 1 12) [ | none ↦ none | some m3 ↦
+    elim (parse_field_mask_spec f4 0 6)  [ | none ↦ none | some m4 ↦
+      some (m0, m1, m2, m3, m4)
+    ] ] ] ] ]))))))))

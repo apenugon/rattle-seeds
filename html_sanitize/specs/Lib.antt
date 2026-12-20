@@ -1,0 +1,216 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Full mathematical specification for `html_sanitize`:
+--   1. Exact HTML5 entity escaping (`escape_byte_spec`, `escape_html_spec`)
+--   2. Exact URL-scheme allowlisting (`is_safe_url_scheme_spec`)
+--   3. Exact safe-subset tag allowlist (`is_allowed_tag_spec`)
+--   4. Exact dangerous-attribute predicate (`is_dangerous_attr_spec`)
+--   5. Exact state-machine tag stripping (`strip_tags_spec`)
+--   6. Plain-text preservation + tag-safety specification (`no_lt`, `no_angle_bytes`)
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+mod specs where
+
+-- Exact byte-list equality.
+unfoldable pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ xs) (b ∷ ys) = cond (eqb a b) (list_eqb xs ys) false
+
+-- Exact prefix check on byte lists.
+unfoldable pub starts_with_bytes : List ℕ → List ℕ → Bool
+starts_with_bytes _ [] = true
+starts_with_bytes [] (_ ∷ _) = false
+starts_with_bytes (a ∷ xs) (p ∷ ps) = cond (eqb a p) (starts_with_bytes xs ps) false
+
+-- Exact single-byte HTML entity escaping specification:
+--   `&` (38) -> `&amp;`
+--   `<` (60) -> `&lt;`
+--   `>` (62) -> `&gt;`
+--   `"` (34) -> `&quot;`
+--   `'` (39) -> `&#x27;`
+--   other b  -> [b]
+unfoldable pub escape_byte_spec : ℕ → List ℕ
+escape_byte_spec b =
+  cond (eqb b 38) (38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ [])
+  (cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ [])
+  (cond (eqb b 62) (38 ∷ 103 ∷ 116 ∷ 59 ∷ [])
+  (cond (eqb b 34) (38 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 59 ∷ [])
+  (cond (eqb b 39) (38 ∷ 35 ∷ 120 ∷ 50 ∷ 55 ∷ 59 ∷ [])
+  (b ∷ [])))))
+
+-- Exact whole-slice HTML escaping specification (recursive concatMap).
+unfoldable pub escape_html_spec : List ℕ → List ℕ
+escape_html_spec [] = []
+escape_html_spec (b ∷ bs) = escape_byte_spec b ++ escape_html_spec bs
+
+-- Exact predicate: byte list contains no `<` (60).
+unfoldable pub no_lt : List ℕ → Bool
+no_lt [] = true
+no_lt (b ∷ bs) = cond (eqb b 60) false (no_lt bs)
+
+-- Exact predicate: byte list contains neither `<` (60) nor `>` (62).
+unfoldable pub no_angle_bytes : List ℕ → Bool
+no_angle_bytes [] = true
+no_angle_bytes (b ∷ bs) =
+  cond (eqb b 60) false (cond (eqb b 62) false (no_angle_bytes bs))
+
+-- Control characters, ASCII space/whitespace (<= 0x20), or DEL (0x7F).
+unfoldable pub is_ctrl_or_space : ℕ → Bool
+is_ctrl_or_space b = leb b 32 || eqb b 127
+
+unfoldable pub has_ctrl_or_space : List ℕ → Bool
+has_ctrl_or_space [] = false
+has_ctrl_or_space (b ∷ bs) = cond (is_ctrl_or_space b) true (has_ctrl_or_space bs)
+
+-- Relative-path guard: no `:` (58) appears before the first `/` (47).
+unfoldable pub no_colon_before_slash : List ℕ → Bool
+no_colon_before_slash [] = true
+no_colon_before_slash (b ∷ bs) =
+  cond (eqb b 58) false (cond (eqb b 47) true (no_colon_before_slash bs))
+
+-- Exact URL-scheme allowlist specification:
+-- Non-empty, no control/space/DEL bytes, and either:
+--   - starts with `https://`, `http://`, `mailto:`, `/`, or `#`, OR
+--   - relative path with no `:` before the first `/`.
+unfoldable pub is_safe_url_scheme_spec : List ℕ → Bool
+is_safe_url_scheme_spec [] = false
+is_safe_url_scheme_spec (h ∷ t) =
+  not (has_ctrl_or_space (h ∷ t)) &&
+  (  starts_with_bytes (h ∷ t) (104 ∷ 116 ∷ 116 ∷ 112 ∷ 115 ∷ 58 ∷ 47 ∷ 47 ∷ [])
+  || starts_with_bytes (h ∷ t) (104 ∷ 116 ∷ 116 ∷ 112 ∷ 58 ∷ 47 ∷ 47 ∷ [])
+  || starts_with_bytes (h ∷ t) (109 ∷ 97 ∷ 105 ∷ 108 ∷ 116 ∷ 111 ∷ 58 ∷ [])
+  || eqb h 47
+  || eqb h 35
+  || no_colon_before_slash (h ∷ t)
+  )
+
+-- Exact 20-tag safe HTML subset allowlist specification.
+unfoldable pub is_allowed_tag_spec : List ℕ → Bool
+is_allowed_tag_spec tag =
+     list_eqb tag (112 ∷ [])                                                   -- p
+  || list_eqb tag (98 ∷ 114 ∷ [])                                              -- br
+  || list_eqb tag (98 ∷ [])                                                    -- b
+  || list_eqb tag (105 ∷ [])                                                   -- i
+  || list_eqb tag (101 ∷ 109 ∷ [])                                             -- em
+  || list_eqb tag (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ [])                     -- strong
+  || list_eqb tag (99 ∷ 111 ∷ 100 ∷ 101 ∷ [])                                  -- code
+  || list_eqb tag (112 ∷ 114 ∷ 101 ∷ [])                                       -- pre
+  || list_eqb tag (117 ∷ 108 ∷ [])                                             -- ul
+  || list_eqb tag (111 ∷ 108 ∷ [])                                             -- ol
+  || list_eqb tag (108 ∷ 105 ∷ [])                                             -- li
+  || list_eqb tag (97 ∷ [])                                                    -- a
+  || list_eqb tag (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ []) -- blockquote
+  || list_eqb tag (104 ∷ 49 ∷ [])                                              -- h1
+  || list_eqb tag (104 ∷ 50 ∷ [])                                              -- h2
+  || list_eqb tag (104 ∷ 51 ∷ [])                                              -- h3
+  || list_eqb tag (104 ∷ 52 ∷ [])                                              -- h4
+  || list_eqb tag (104 ∷ 53 ∷ [])                                              -- h5
+  || list_eqb tag (104 ∷ 54 ∷ [])                                              -- h6
+  || list_eqb tag (115 ∷ 112 ∷ 97 ∷ 110 ∷ [])                                  -- span
+
+-- Exact dangerous-attribute predicate:
+-- Empty attribute name, `style`, `srcdoc`, `formaction`, or any `on*` event handler.
+unfoldable pub is_dangerous_attr_spec : List ℕ → Bool
+is_dangerous_attr_spec [] = true
+is_dangerous_attr_spec (h ∷ t) =
+     list_eqb (h ∷ t) (115 ∷ 116 ∷ 121 ∷ 108 ∷ 101 ∷ [])                       -- style
+  || list_eqb (h ∷ t) (115 ∷ 114 ∷ 99 ∷ 100 ∷ 111 ∷ 99 ∷ [])                   -- srcdoc
+  || list_eqb (h ∷ t) (102 ∷ 111 ∷ 114 ∷ 109 ∷ 97 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []) -- formaction
+  || starts_with_bytes (h ∷ t) (111 ∷ 110 ∷ [])                                -- on*
+
+-- Exact state-machine specification for `strip_all_tags`:
+-- Drops `<...>` spans (and any unterminated trailing `<...`), escapes residual
+-- text bytes via `escape_byte_spec`.
+unfoldable pub strip_tags_spec : Bool → List ℕ → List ℕ
+strip_tags_spec _ [] = []
+strip_tags_spec in_tag (b ∷ bs) =
+  cond (eqb b 60) (strip_tags_spec true bs)
+  (cond (eqb b 62) (strip_tags_spec false bs)
+  (cond in_tag (strip_tags_spec true bs)
+  (escape_byte_spec b ++ strip_tags_spec false bs)))
+
+-- Allowed opening-tag prefix right after `<`: an allowlisted tag name followed
+-- immediately by `>` (62) or ASCII space ` ` (32).
+unfoldable pub open_tag_prefix_allowed : List ℕ → Bool
+open_tag_prefix_allowed s =
+     starts_with_bytes s (112 ∷ 62 ∷ []) || starts_with_bytes s (112 ∷ 32 ∷ [])
+  || starts_with_bytes s (98 ∷ 114 ∷ 62 ∷ []) || starts_with_bytes s (98 ∷ 114 ∷ 32 ∷ [])
+  || starts_with_bytes s (98 ∷ 62 ∷ []) || starts_with_bytes s (98 ∷ 32 ∷ [])
+  || starts_with_bytes s (105 ∷ 62 ∷ []) || starts_with_bytes s (105 ∷ 32 ∷ [])
+  || starts_with_bytes s (101 ∷ 109 ∷ 62 ∷ []) || starts_with_bytes s (101 ∷ 109 ∷ 32 ∷ [])
+  || starts_with_bytes s (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 62 ∷ []) || starts_with_bytes s (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 32 ∷ [])
+  || starts_with_bytes s (99 ∷ 111 ∷ 100 ∷ 101 ∷ 62 ∷ []) || starts_with_bytes s (99 ∷ 111 ∷ 100 ∷ 101 ∷ 32 ∷ [])
+  || starts_with_bytes s (112 ∷ 114 ∷ 101 ∷ 62 ∷ []) || starts_with_bytes s (112 ∷ 114 ∷ 101 ∷ 32 ∷ [])
+  || starts_with_bytes s (117 ∷ 108 ∷ 62 ∷ []) || starts_with_bytes s (117 ∷ 108 ∷ 32 ∷ [])
+  || starts_with_bytes s (111 ∷ 108 ∷ 62 ∷ []) || starts_with_bytes s (111 ∷ 108 ∷ 32 ∷ [])
+  || starts_with_bytes s (108 ∷ 105 ∷ 62 ∷ []) || starts_with_bytes s (108 ∷ 105 ∷ 32 ∷ [])
+  || starts_with_bytes s (97 ∷ 62 ∷ []) || starts_with_bytes s (97 ∷ 32 ∷ [])
+  || starts_with_bytes s (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 62 ∷ []) || starts_with_bytes s (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 49 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 49 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 50 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 50 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 51 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 51 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 52 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 52 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 53 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 53 ∷ 32 ∷ [])
+  || starts_with_bytes s (104 ∷ 54 ∷ 62 ∷ []) || starts_with_bytes s (104 ∷ 54 ∷ 32 ∷ [])
+  || starts_with_bytes s (115 ∷ 112 ∷ 97 ∷ 110 ∷ 62 ∷ []) || starts_with_bytes s (115 ∷ 112 ∷ 97 ∷ 110 ∷ 32 ∷ [])
+
+-- Allowed closing-tag prefix right after `</`: an allowlisted tag name followed
+-- immediately by `>` (62).
+unfoldable pub close_tag_prefix_allowed : List ℕ → Bool
+close_tag_prefix_allowed s =
+     starts_with_bytes s (112 ∷ 62 ∷ [])
+  || starts_with_bytes s (98 ∷ 114 ∷ 62 ∷ [])
+  || starts_with_bytes s (98 ∷ 62 ∷ [])
+  || starts_with_bytes s (105 ∷ 62 ∷ [])
+  || starts_with_bytes s (101 ∷ 109 ∷ 62 ∷ [])
+  || starts_with_bytes s (115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ 62 ∷ [])
+  || starts_with_bytes s (99 ∷ 111 ∷ 100 ∷ 101 ∷ 62 ∷ [])
+  || starts_with_bytes s (112 ∷ 114 ∷ 101 ∷ 62 ∷ [])
+  || starts_with_bytes s (117 ∷ 108 ∷ 62 ∷ [])
+  || starts_with_bytes s (111 ∷ 108 ∷ 62 ∷ [])
+  || starts_with_bytes s (108 ∷ 105 ∷ 62 ∷ [])
+  || starts_with_bytes s (97 ∷ 62 ∷ [])
+  || starts_with_bytes s (98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 49 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 50 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 51 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 52 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 53 ∷ 62 ∷ [])
+  || starts_with_bytes s (104 ∷ 54 ∷ 62 ∷ [])
+  || starts_with_bytes s (115 ∷ 112 ∷ 97 ∷ 110 ∷ 62 ∷ [])
+
+-- Tag-head gate right after `<` (60): either `/<allowed>>` or `<allowed>(>| )`.
+unfoldable pub tag_head_allowed : List ℕ → Bool
+tag_head_allowed [] = false
+tag_head_allowed (b ∷ rest) =
+  cond (eqb b 47) (close_tag_prefix_allowed rest) (open_tag_prefix_allowed (b ∷ rest))
+
+-- End-to-end HTML output safety automaton:
+-- Every `<` in the byte stream MUST open a well-formed, closed tag whose name
+-- is in the 20-tag allowlist, with zero stray `>` outside tags and zero nested
+-- `<` or unclosed `<` anywhere.
+unfoldable pub all_tags_safe_mode : Bool → List ℕ → Bool
+all_tags_safe_mode false [] = true
+all_tags_safe_mode true [] = false
+all_tags_safe_mode false (b ∷ rest) =
+  cond (eqb b 60) (tag_head_allowed rest && all_tags_safe_mode true rest)
+  (cond (eqb b 62) false (all_tags_safe_mode false rest))
+all_tags_safe_mode true (b ∷ rest) =
+  cond (eqb b 60) false
+  (cond (eqb b 62) (all_tags_safe_mode false rest)
+  (all_tags_safe_mode true rest))
+
+-- Exact predicate: byte list is empty or begins with ASCII space ` ` (32).
+unfoldable pub empty_or_space_head : List ℕ → Bool
+empty_or_space_head [] = true
+empty_or_space_head (b ∷ _) = eqb b 32
+
+unfoldable pub all_tags_safe : List ℕ → Bool
+all_tags_safe xs = all_tags_safe_mode false xs

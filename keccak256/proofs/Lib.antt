@@ -1,0 +1,98 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌>◌
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, suc, zero
+from native.List use length, replicate
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.keccak256.specs use
+    keccak_round_spec, keccak_f1600_spec, absorb_block_spec,
+    squeeze_digest_spec, build_pad_bytes, pad_byte_at, pad_final_block_spec,
+    sponge_loop_spec, zero_state_spec
+from Rattle.keccak256.crate.needs {𝓁} use
+    keccak_round-returns-goal,
+    keccak_f1600-returns-goal,
+    absorb_block-returns-goal,
+    squeeze_digest-returns-goal,
+    pad_final_block-loop-pos-preserved-goal,
+    pad_final_block-returns-goal,
+    sponge-loop-rest-init-goal,
+    sponge-loop-rest-preserved-goal,
+    sponge-returns-goal,
+    append_slice-loop-rest-preserved-goal,
+    append_slice-returns-goal
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+
+list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] ys zs = refl
+list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+
+replicate_25_zero : replicate 25 0 ≡ zero_state_spec
+unfolding replicate
+replicate_25_zero = refl
+
+build_pad_step : (k pad : ℕ) → (rem : List ℕ) → (pos : ℕ) → k > 0
+    → build_pad_bytes k pad rem pos ≡ pad_byte_at pad rem pos ∷ build_pad_bytes (k - 1) pad rem (pos + 1)
+unfolding build_pad_bytes
+build_pad_step zero pad rem pos h = grind default_tactic
+build_pad_step (suc m) pad rem pos _ = grind default_tactic
+
+build_pad_zero : (pad : ℕ) → (rem : List ℕ) → (pos : ℕ) → build_pad_bytes 0 pad rem pos ≡ []
+unfolding build_pad_bytes
+build_pad_zero pad rem pos = refl
+
+pub keccak_round-returns : keccak_round-returns-goal
+unfolding keccak_round_spec
+keccak_round-returns known = grind default_tactic
+
+pub keccak_f1600-returns : keccak_f1600-returns-goal
+unfolding keccak_f1600_spec
+keccak_f1600-returns known = grind default_tactic
+
+pub absorb_block-returns : absorb_block-returns-goal
+unfolding absorb_block_spec
+absorb_block-returns known = grind default_tactic
+
+pub squeeze_digest-returns : squeeze_digest-returns-goal
+unfolding squeeze_digest_spec
+squeeze_digest-returns known = grind default_tactic
+
+pub pad_final_block-loop-pos-preserved : pad_final_block-loop-pos-preserved-goal
+pad_final_block-loop-pos-preserved known =
+  grind (default_tactic,
+    build_pad_step (136 - known.loop-pos.pos) known.args.pad known.args.rem.now known.loop-pos.pos,
+    list_append_assoc known.loop-pos.out (pad_byte_at known.args.pad known.args.rem.now known.loop-pos.pos ∷ [])
+      (build_pad_bytes (136 - (known.loop-pos.pos + 1)) known.args.pad known.args.rem.now (known.loop-pos.pos + 1)))
+
+pub pad_final_block-returns : pad_final_block-returns-goal
+pad_final_block-returns known =
+  grind (default_tactic,
+    build_pad_zero known.args.pad known.args.rem.now 136,
+    list_append_nil known.loop-pos.out)
+
+pub sponge-loop-rest-init : sponge-loop-rest-init-goal
+sponge-loop-rest-init known =
+  grind (default_tactic, replicate_25_zero)
+
+pub sponge-loop-rest-preserved : sponge-loop-rest-preserved-goal
+unfolding sponge_loop_spec
+sponge-loop-rest-preserved known = grind default_tactic
+
+pub sponge-returns : sponge-returns-goal
+unfolding sponge_loop_spec
+sponge-returns known = grind default_tactic
+
+pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
+append_slice-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+
+pub append_slice-returns : append_slice-returns-goal
+append_slice-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)

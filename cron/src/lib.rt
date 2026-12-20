@@ -1,0 +1,556 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `cron` — fast, zero-allocation, **100% mathematically spec-verified (`8/8 full_spec`)**
+//! 5-field POSIX/Vixie cron expression parser, validator, and fixed-bitmask
+//! schedule matcher (`minute hour dom month dow`) with `@hourly`/`@daily`/
+//! `@weekly`/`@monthly`/`@yearly` shortcut support.
+//!
+//! Every `pub fn` is `#[total]` and proved exact against `specs/Lib.antt`
+//! with zero `unsafe`, zero heap allocation, zero axioms, and zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost { from std.Option use none, some };
+ghost { from Rattle.cron.types use CronError };
+ghost {
+    from Rattle.cron.specs use
+        ALL_MINUTES, ALL_HOURS, ALL_DOMS, ALL_MONTHS, ALL_DOWS,
+        list_eqb, is_valid_time_spec, bit_is_set_spec, cron_matches_spec,
+        range_step_loop, range_step_mask_spec, parse_u8_loop, parse_u8_spec,
+        before_sep, after_sep, parse_range_spec, parse_item_spec,
+        parse_field_loop, parse_field_mask_spec, skip_ws, take_tok, drop_tok,
+        parse_cron_spec
+};
+
+/// Bitmask schedule (zero heap allocation during matching).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct CronSchedule {
+    pub minutes: u64,
+    pub hours: u32,
+    pub doms: u32,
+    pub months: u16,
+    pub dows: u8,
+}
+
+/// Calendar wall-clock point to test against a [`CronSchedule`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct CronTime {
+    pub minute: u8,
+    pub hour: u8,
+    pub dom: u8,
+    pub month: u8,
+    pub dow: u8,
+}
+
+/// Cron expression parse / constructor errors.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum CronError {
+    Empty,
+    WrongFieldCount,
+    InvalidNumber,
+    OutOfRange,
+    InvalidStep,
+    InvalidRange,
+}
+
+const MASK_ALL_MINUTES: u64 = 0x0FFF_FFFF_FFFF_FFFF;
+const MASK_ALL_HOURS: u32 = 0x00FF_FFFF;
+const MASK_ALL_DOMS: u32 = 0xFFFF_FFFE;
+const MASK_ALL_MONTHS: u16 = 0x1FFE;
+const MASK_ALL_DOWS: u8 = 0x7F;
+
+// ===========================================================================
+// Verified private helpers
+// ===========================================================================
+
+#[total]
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eqb a.now b.now }
+{
+    let mut ra = a;
+    let mut rb = b;
+    while !ra.is_empty() && !rb.is_empty() {
+        if ra[0] != rb[0] {
+            return false;
+        }
+        ra = &ra[1..];
+        rb = &rb[1..];
+    }
+    ra.is_empty() && rb.is_empty()
+}
+
+#[total]
+fn split_on_byte(s: &[u8], sep: u8) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+            | None ↦ after_sep sep s.now ≡ none
+            | Some pair ↦
+                (after_sep sep s.now ≡ some pair.1.now)
+                × (before_sep sep s.now ≡ pair.0.now)
+                × (length pair.1.now < length s.now)
+        ]
+    }
+{
+    let n = s.len();
+    let mut i: usize = 0;
+    while i < n {
+        if s[i] == sep {
+            return Some((&s[..i], &s[(i + 1)..]));
+        }
+        i = i + 1;
+    }
+    None
+}
+
+#[total]
+fn parse_u8(s: &[u8]) -> Result<u8, CronError>
+    ensures {
+        elim result [
+            | Ok v ↦ parse_u8_spec s.now ≡ some v
+            | Err _ ↦ parse_u8_spec s.now ≡ none
+        ]
+    }
+{
+    if s.is_empty() {
+        return Err(CronError::InvalidNumber);
+    }
+    let mut acc: u16 = 0;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if b < b'0' || b > b'9' {
+            return Err(CronError::InvalidNumber);
+        }
+        let next = acc * 10 + ((b - b'0') as u16);
+        if next > 255 {
+            return Err(CronError::OutOfRange);
+        }
+        acc = next;
+        rest = &rest[1..];
+    }
+    Ok(acc as u8)
+}
+
+#[total]
+fn range_step_mask(lo: u8, hi: u8, step: u8) -> u64
+    requires { lo ≤ hi }
+    requires { hi < 64 }
+    requires { 0 < step }
+    requires { step < 64 }
+    ensures { result ≡ range_step_mask_spec lo hi step }
+    ensures { result < 2 ^ (hi + 1) }
+{
+    let mut cur: u16 = lo as u16;
+    let hi16: u16 = hi as u16;
+    let st16: u16 = step as u16;
+    let mut acc: u64 = 0;
+    let mut fuel: u16 = hi16 + 1 - cur;
+    while fuel > 0 {
+        if cur <= hi16 {
+            acc = acc | (1u64 << (cur as u32));
+            cur = cur + st16;
+        } else {
+            break;
+        }
+        fuel = fuel - 1;
+    }
+    acc
+}
+
+#[total]
+fn parse_range(s: &[u8], min_v: u8, max_v: u8) -> Result<(u8, u8), CronError>
+    requires { min_v ≤ max_v }
+    requires { max_v < 64 }
+    ensures {
+        elim result [
+            | Ok lh ↦
+                (parse_range_spec s.now min_v max_v ≡ some (lh.0, lh.1))
+                × (min_v ≤ lh.0) × (lh.0 ≤ lh.1) × (lh.1 ≤ max_v)
+            | Err _ ↦ parse_range_spec s.now min_v max_v ≡ none
+        ]
+    }
+{
+    if bytes_eq(s, b"*") {
+        return Ok((min_v, max_v));
+    }
+    match split_on_byte(s, b'-') {
+        None => {
+            let v = match parse_u8(s) {
+                Ok(n) => n,
+                Err(e) => return Err(e),
+            };
+            if v < min_v || v > max_v {
+                return Err(CronError::OutOfRange);
+            }
+            Ok((v, v))
+        }
+        Some((lhs, rhs)) => {
+            let lo = match parse_u8(lhs) {
+                Ok(n) => n,
+                Err(e) => return Err(e),
+            };
+            let hi = match parse_u8(rhs) {
+                Ok(n) => n,
+                Err(e) => return Err(e),
+            };
+            if lo < min_v || hi > max_v {
+                return Err(CronError::OutOfRange);
+            }
+            if lo > hi {
+                return Err(CronError::InvalidRange);
+            }
+            Ok((lo, hi))
+        }
+    }
+}
+
+#[total]
+fn parse_item(item: &[u8], min_v: u8, max_v: u8) -> Result<u64, CronError>
+    requires { min_v ≤ max_v }
+    requires { max_v < 64 }
+    ensures {
+        elim result [
+            | Ok m ↦
+                (parse_item_spec item.now min_v max_v ≡ some m)
+                × (m < 2 ^ (max_v + 1))
+            | Err _ ↦ parse_item_spec item.now min_v max_v ≡ none
+        ]
+    }
+{
+    match split_on_byte(item, b'/') {
+        None => {
+            let (lo, hi) = match parse_range(item, min_v, max_v) {
+                Ok(p) => p,
+                Err(e) => return Err(e),
+            };
+            return Ok(range_step_mask(lo, hi, 1));
+        }
+        Some((base, step_s)) => {
+            let (lo, hi) = match parse_range(base, min_v, max_v) {
+                Ok(p) => p,
+                Err(e) => return Err(e),
+            };
+            let st = match parse_u8(step_s) {
+                Ok(n) => n,
+                Err(_) => return Err(CronError::InvalidStep),
+            };
+            if st == 0 || st > 63 {
+                return Err(CronError::InvalidStep);
+            }
+            return Ok(range_step_mask(lo, hi, st));
+        }
+    }
+}
+
+#[total]
+fn trim_leading_ws(s: &[u8]) -> &[u8]
+    ensures { result.now ≡ skip_ws s.now }
+{
+    let mut rest = s;
+    while !rest.is_empty() && (rest[0] == b' ' || rest[0] == b'\t') {
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn split_token(s: &[u8]) -> (&[u8], &[u8])
+    ensures { result.0.now ≡ take_tok s.now }
+    ensures { result.1.now ≡ drop_tok s.now }
+{
+    let n = s.len();
+    let mut i: usize = 0;
+    while i < n {
+        if s[i] == b' ' || s[i] == b'\t' {
+            return (&s[..i], &s[i..]);
+        }
+        i = i + 1;
+    }
+    (&s[..n], &s[n..])
+}
+
+// ===========================================================================
+// Public API — 8/8 full_spec
+// ===========================================================================
+
+/// True iff `t` has valid POSIX cron calendar ranges:
+/// `minute <= 59`, `hour <= 23`, `1 <= dom <= 31`, `1 <= month <= 12`, `dow <= 6`.
+///
+/// Proved exact biconditional: `result ≡ is_valid_time_spec ...`.
+#[total]
+#[inline(always)]
+pub fn is_valid_time(t: CronTime) -> bool
+    ensures { result ≡ is_valid_time_spec t.minute t.hour t.dom t.month t.dow }
+{
+    t.minute <= 59 && t.hour <= 23 && t.dom >= 1 && t.dom <= 31 && t.month >= 1 && t.month <= 12 && t.dow <= 6
+}
+
+/// True iff bit `bit` (`< 64`) is set in `mask`.
+///
+/// Proved exact biconditional: `result ≡ bit_is_set_spec mask bit`.
+#[total]
+#[inline(always)]
+pub fn bit_is_set_u64(mask: u64, bit: u8) -> bool
+    requires { bit < 64 }
+    ensures { result ≡ bit_is_set_spec mask bit }
+{
+    ((mask >> (bit as u32)) % 2) == 1
+}
+
+impl CronSchedule {
+    /// True iff `t` is a valid calendar time AND matches all five bitmasks.
+    ///
+    /// Proved exact biconditional against `cron_matches_spec`.
+    #[total]
+    #[inline(always)]
+    pub fn matches(&self, t: CronTime) -> bool
+        ensures {
+            result ≡ cron_matches_spec
+                self.now.minutes self.now.hours self.now.doms self.now.months self.now.dows
+                t.minute t.hour t.dom t.month t.dow
+        }
+    {
+        if !is_valid_time(t) {
+            return false;
+        }
+        bit_is_set_u64(self.minutes, t.minute)
+            && bit_is_set_u64(self.hours as u64, t.hour)
+            && bit_is_set_u64(self.doms as u64, t.dom)
+            && bit_is_set_u64(self.months as u64, t.month)
+            && bit_is_set_u64(self.dows as u64, t.dow)
+    }
+
+    /// Schedule matching every valid minute (`* * * * *`).
+    #[total]
+    #[inline(always)]
+    pub fn every_minute() -> CronSchedule
+        ensures { result.minutes ≡ ALL_MINUTES }
+        ensures { result.hours ≡ ALL_HOURS }
+        ensures { result.doms ≡ ALL_DOMS }
+        ensures { result.months ≡ ALL_MONTHS }
+        ensures { result.dows ≡ ALL_DOWS }
+    {
+        CronSchedule {
+            minutes: MASK_ALL_MINUTES,
+            hours: MASK_ALL_HOURS,
+            doms: MASK_ALL_DOMS,
+            months: MASK_ALL_MONTHS,
+            dows: MASK_ALL_DOWS,
+        }
+    }
+
+    /// Schedule firing once per hour at `minute` (`0..=59`).
+    /// Proved exact two-sided `elim`: `Ok` iff `minute ≤ 59`.
+    #[total]
+    pub fn hourly(minute: u8) -> Result<CronSchedule, CronError>
+        ensures {
+            elim result [
+                | Ok s ↦
+                    (minute ≤ 59)
+                    × (s.minutes ≡ 2 ^ minute)
+                    × (s.hours ≡ ALL_HOURS)
+                    × (s.doms ≡ ALL_DOMS)
+                    × (s.months ≡ ALL_MONTHS)
+                    × (s.dows ≡ ALL_DOWS)
+                | Err e ↦ (59 < minute) × (e ≡ CronError.OutOfRange)
+            ]
+        }
+    {
+        if minute > 59 {
+            return Err(CronError::OutOfRange);
+        }
+        Ok(CronSchedule {
+            minutes: 1u64 << (minute as u32),
+            hours: MASK_ALL_HOURS,
+            doms: MASK_ALL_DOMS,
+            months: MASK_ALL_MONTHS,
+            dows: MASK_ALL_DOWS,
+        })
+    }
+
+    /// Schedule firing once per day at `hour:minute` (`hour ≤ 23`, `minute ≤ 59`).
+    /// Proved exact two-sided `elim`: `Ok` iff `hour ≤ 23 × minute ≤ 59`.
+    #[total]
+    pub fn daily(hour: u8, minute: u8) -> Result<CronSchedule, CronError>
+        ensures {
+            elim result [
+                | Ok s ↦
+                    (hour ≤ 23) × (minute ≤ 59)
+                    × (s.minutes ≡ 2 ^ minute)
+                    × (s.hours ≡ 2 ^ hour)
+                    × (s.doms ≡ ALL_DOMS)
+                    × (s.months ≡ ALL_MONTHS)
+                    × (s.dows ≡ ALL_DOWS)
+                | Err e ↦ ((23 < hour) ⊎ (59 < minute)) × (e ≡ CronError.OutOfRange)
+            ]
+        }
+    {
+        if hour > 23 || minute > 59 {
+            return Err(CronError::OutOfRange);
+        }
+        Ok(CronSchedule {
+            minutes: 1u64 << (minute as u32),
+            hours: 1u32 << (hour as u32),
+            doms: MASK_ALL_DOMS,
+            months: MASK_ALL_MONTHS,
+            dows: MASK_ALL_DOWS,
+        })
+    }
+}
+
+/// Parse a single cron field (`*`, `*/step`, `N`, `A-B`, `A-B/step`, and
+/// comma-separated lists) within `[min_val, max_val]`.
+///
+/// Proved exact two-sided equivalence to `parse_field_mask_spec`.
+#[total]
+pub fn parse_field_mask(field: &[u8], min_val: u8, max_val: u8) -> Result<u64, CronError>
+    requires { min_val ≤ max_val }
+    requires { max_val < 64 }
+    ensures {
+        elim result [
+            | Ok mask ↦
+                (parse_field_mask_spec field.now min_val max_val ≡ some mask)
+                × (mask < 2 ^ (max_val + 1))
+            | Err _ ↦ parse_field_mask_spec field.now min_val max_val ≡ none
+        ]
+    }
+{
+    if field.is_empty() {
+        return Err(CronError::Empty);
+    }
+    let mut acc: u64 = 0;
+    let mut rest = field;
+    let mut fuel: usize = field.len() + 1;
+    while fuel > 0 {
+        match split_on_byte(rest, b',') {
+            None => {
+                let m = match parse_item(rest, min_val, max_val) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                return Ok(acc | m);
+            }
+            Some((head, tail)) => {
+                let m = match parse_item(head, min_val, max_val) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                acc = acc | m;
+                rest = tail;
+            }
+        }
+        fuel = fuel - 1;
+    }
+    Err(CronError::InvalidNumber)
+}
+
+/// Parse a 5-field POSIX/Vixie cron expression (`minute hour dom month dow`)
+/// or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+///
+/// Proved exact two-sided equivalence to `parse_cron_spec expr.now`.
+#[total]
+pub fn parse_cron(expr: &[u8]) -> Result<CronSchedule, CronError>
+    ensures {
+        elim result [
+            | Ok s ↦ parse_cron_spec expr.now ≡ some (s.minutes, s.hours, s.doms, s.months, s.dows)
+            | Err _ ↦ parse_cron_spec expr.now ≡ none
+        ]
+    }
+{
+    let r0 = trim_leading_ws(expr);
+    if r0.is_empty() {
+        return Err(CronError::Empty);
+    }
+    if bytes_eq(r0, b"@hourly") {
+        return Ok(CronSchedule { minutes: 1, hours: MASK_ALL_HOURS, doms: MASK_ALL_DOMS, months: MASK_ALL_MONTHS, dows: MASK_ALL_DOWS });
+    }
+    if bytes_eq(r0, b"@daily") {
+        return Ok(CronSchedule { minutes: 1, hours: 1, doms: MASK_ALL_DOMS, months: MASK_ALL_MONTHS, dows: MASK_ALL_DOWS });
+    }
+    if bytes_eq(r0, b"@weekly") {
+        return Ok(CronSchedule { minutes: 1, hours: 1, doms: MASK_ALL_DOMS, months: MASK_ALL_MONTHS, dows: 1 });
+    }
+    if bytes_eq(r0, b"@monthly") {
+        return Ok(CronSchedule { minutes: 1, hours: 1, doms: 2, months: MASK_ALL_MONTHS, dows: MASK_ALL_DOWS });
+    }
+    if bytes_eq(r0, b"@yearly") {
+        return Ok(CronSchedule { minutes: 1, hours: 1, doms: 2, months: 2, dows: MASK_ALL_DOWS });
+    }
+    let (f0, d0) = split_token(r0);
+    let r1 = trim_leading_ws(d0);
+    let (f1, d1) = split_token(r1);
+    let r2 = trim_leading_ws(d1);
+    let (f2, d2) = split_token(r2);
+    let r3 = trim_leading_ws(d2);
+    let (f3, d3) = split_token(r3);
+    let r4 = trim_leading_ws(d3);
+    let (f4, d4) = split_token(r4);
+    let r5 = trim_leading_ws(d4);
+    if f4.is_empty() || !r5.is_empty() {
+        return Err(CronError::WrongFieldCount);
+    }
+    let m0 = match parse_field_mask(f0, 0, 59) { Ok(v) => v, Err(e) => return Err(e) };
+    let m1 = match parse_field_mask(f1, 0, 23) { Ok(v) => v, Err(e) => return Err(e) };
+    let m2 = match parse_field_mask(f2, 1, 31) { Ok(v) => v, Err(e) => return Err(e) };
+    let m3 = match parse_field_mask(f3, 1, 12) { Ok(v) => v, Err(e) => return Err(e) };
+    let m4 = match parse_field_mask(f4, 0, 6)  { Ok(v) => v, Err(e) => return Err(e) };
+    Ok(CronSchedule {
+        minutes: m0,
+        hours: m1 as u32,
+        doms: m2 as u32,
+        months: m3 as u16,
+        dows: m4 as u8,
+    })
+}
+
+// ===========================================================================
+// Tests
+// ===========================================================================
+
+#[test]
+fn test_every_5_minutes() {
+    let s = parse_cron(b"*/5 * * * *").unwrap();
+    assert!(s.matches(CronTime { minute: 0, hour: 12, dom: 15, month: 6, dow: 3 }));
+    assert!(s.matches(CronTime { minute: 15, hour: 0, dom: 1, month: 1, dow: 0 }));
+    assert!(!s.matches(CronTime { minute: 14, hour: 0, dom: 1, month: 1, dow: 0 }));
+    assert!(!s.matches(CronTime { minute: 60, hour: 0, dom: 1, month: 1, dow: 0 }));
+}
+
+#[test]
+fn test_work_hours_and_lists() {
+    let s = parse_cron(b"0,30 9-17 * * 1-5").unwrap();
+    assert!(s.matches(CronTime { minute: 0, hour: 9, dom: 10, month: 4, dow: 1 }));
+    assert!(s.matches(CronTime { minute: 30, hour: 17, dom: 10, month: 4, dow: 5 }));
+    assert!(!s.matches(CronTime { minute: 0, hour: 18, dom: 10, month: 4, dow: 5 }));
+    assert!(!s.matches(CronTime { minute: 0, hour: 10, dom: 10, month: 4, dow: 0 }));
+}
+
+#[test]
+fn test_shortcuts_and_constructors() {
+    let d = parse_cron(b"@daily").unwrap();
+    assert_eq!(d, CronSchedule::daily(0, 0).unwrap());
+    assert!(d.matches(CronTime { minute: 0, hour: 0, dom: 20, month: 12, dow: 0 }));
+    assert!(!d.matches(CronTime { minute: 1, hour: 0, dom: 20, month: 12, dow: 0 }));
+
+    let h = parse_cron(b"@hourly").unwrap();
+    assert_eq!(h, CronSchedule::hourly(0).unwrap());
+    assert_eq!(CronSchedule::hourly(60), Err(CronError::OutOfRange));
+    assert_eq!(CronSchedule::daily(24, 0), Err(CronError::OutOfRange));
+
+    let e = CronSchedule::every_minute();
+    assert!(e.matches(CronTime { minute: 59, hour: 23, dom: 31, month: 12, dow: 6 }));
+    assert!(!e.matches(CronTime { minute: 0, hour: 0, dom: 0, month: 1, dow: 0 }));
+}
+
+#[test]
+fn test_cron_rejections() {
+    assert_eq!(parse_cron(b""), Err(CronError::Empty));
+    assert_eq!(parse_cron(b"* * * *"), Err(CronError::WrongFieldCount));
+    assert_eq!(parse_cron(b"* * * * * *"), Err(CronError::WrongFieldCount));
+    assert_eq!(parse_cron(b"60 * * * *"), Err(CronError::OutOfRange));
+    assert_eq!(parse_cron(b"*/0 * * * *"), Err(CronError::InvalidStep));
+    assert_eq!(parse_cron(b"10-5 * * * *"), Err(CronError::InvalidRange));
+    assert_eq!(parse_cron(b"abc * * * *"), Err(CronError::InvalidNumber));
+}

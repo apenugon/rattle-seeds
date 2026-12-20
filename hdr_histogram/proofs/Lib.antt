@@ -1,7 +1,33 @@
 -- Copyright 2026 hdr_histogram contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-
 from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from native.Bits use lt-log2_self
+from Rattle.hdr_histogram.specs use scan_percentile_spec
+from Rattle.hdr_histogram.crate.needs {𝓁} use
+    bucket_index-overflow_sub-shift-goal,
+    impl-Histogram-percentile_bps-returns-then-cum-target-clause-unnamed-3-goal,
+    impl-Histogram-percentile_bps-loop-rest-preserved-goal,
+    impl-Histogram-percentile_bps-returns-clause-unnamed-3-goal
+
+pub bucket_index-overflow_sub-shift : bucket_index-overflow_sub-shift-goal
+bucket_index-overflow_sub-shift known =
+  grind (default_tactic, lt-log2_self known.args.value)
+
+pub impl-Histogram-percentile_bps-returns-then-cum-target-clause-unnamed-3
+    : impl-Histogram-percentile_bps-returns-then-cum-target-clause-unnamed-3-goal
+unfolding scan_percentile_spec
+impl-Histogram-percentile_bps-returns-then-cum-target-clause-unnamed-3 known = grind default_tactic
+
+pub impl-Histogram-percentile_bps-loop-rest-preserved
+    : impl-Histogram-percentile_bps-loop-rest-preserved-goal
+unfolding scan_percentile_spec
+impl-Histogram-percentile_bps-loop-rest-preserved known = grind default_tactic
+
+pub impl-Histogram-percentile_bps-returns-clause-unnamed-3
+    : impl-Histogram-percentile_bps-returns-clause-unnamed-3-goal
+unfolding scan_percentile_spec
+impl-Histogram-percentile_bps-returns-clause-unnamed-3 known = grind default_tactic

@@ -1,0 +1,157 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.cbor.specs use
+    cbor_head_spec, cbor_decode_head_spec,
+    cbor_decode_uint_spec, cbor_decode_bool_spec, cbor_decode_bytes_spec
+from Rattle.cbor.crate.needs {𝓁} use
+    append_slice-loop-rest-preserved-goal,
+    append_slice-returns-goal,
+    encode_head-returns-goal,
+    decode_head-returns-then-is_empty-goal,
+    decode_head-returns-then-ai-lt24-goal,
+    decode_head-returns-then-len-lt1-goal,
+    decode_head-returns-then-v-lt24-goal,
+    decode_head-returns-then-ai-eq24-goal,
+    decode_head-returns-then-len-lt2-goal,
+    decode_head-returns-then-v-lt256-goal,
+    decode_head-returns-then-ai-eq25-goal,
+    decode_head-returns-then-len-lt4-goal,
+    decode_head-returns-then-v-lt65536-goal,
+    decode_head-returns-then-ai-eq26-goal,
+    decode_head-returns-then-len-lt8-goal,
+    decode_head-returns-then-v-lt4294967296-goal,
+    decode_head-returns-then-ai-eq27-goal,
+    decode_head-returns-goal,
+    decode_uint-returns-in-Err-goal,
+    decode_uint-returns-then-major-ne0-goal,
+    decode_uint-returns-goal,
+    decode_bool-returns-then-is_empty-goal,
+    decode_bool-returns-goal,
+    decode_bytes-returns-in-Err-goal,
+    decode_bytes-returns-then-major-ne2-goal,
+    decode_bytes-returns-then-arg-avail-goal,
+    decode_bytes-returns-goal
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+
+list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] ys zs = refl
+list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+
+pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
+append_slice-loop-rest-preserved known =
+  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+
+pub append_slice-returns : append_slice-returns-goal
+append_slice-returns known =
+  grind (default_tactic, list_append_nil known.loop-rest.out)
+
+pub encode_head-returns : encode_head-returns-goal
+unfolding cbor_head_spec
+encode_head-returns known = grind (default_tactic, list_append_assoc)
+
+pub decode_head-returns-then-is_empty : decode_head-returns-then-is_empty-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-is_empty known = grind default_tactic
+
+pub decode_head-returns-then-ai-lt24 : decode_head-returns-then-ai-lt24-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-ai-lt24 known = grind default_tactic
+
+pub decode_head-returns-then-len-lt1 : decode_head-returns-then-len-lt1-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-len-lt1 known = grind default_tactic
+
+pub decode_head-returns-then-v-lt24 : decode_head-returns-then-v-lt24-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-v-lt24 known = grind default_tactic
+
+pub decode_head-returns-then-ai-eq24 : decode_head-returns-then-ai-eq24-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-ai-eq24 known = grind default_tactic
+
+pub decode_head-returns-then-len-lt2 : decode_head-returns-then-len-lt2-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-len-lt2 known = grind default_tactic
+
+pub decode_head-returns-then-v-lt256 : decode_head-returns-then-v-lt256-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-v-lt256 known = grind default_tactic
+
+pub decode_head-returns-then-ai-eq25 : decode_head-returns-then-ai-eq25-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-ai-eq25 known = grind default_tactic
+
+pub decode_head-returns-then-len-lt4 : decode_head-returns-then-len-lt4-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-len-lt4 known = grind default_tactic
+
+pub decode_head-returns-then-v-lt65536 : decode_head-returns-then-v-lt65536-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-v-lt65536 known = grind default_tactic
+
+pub decode_head-returns-then-ai-eq26 : decode_head-returns-then-ai-eq26-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-ai-eq26 known = grind default_tactic
+
+pub decode_head-returns-then-len-lt8 : decode_head-returns-then-len-lt8-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-len-lt8 known = grind default_tactic
+
+pub decode_head-returns-then-v-lt4294967296 : decode_head-returns-then-v-lt4294967296-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-v-lt4294967296 known = grind default_tactic
+
+pub decode_head-returns-then-ai-eq27 : decode_head-returns-then-ai-eq27-goal
+unfolding cbor_decode_head_spec
+decode_head-returns-then-ai-eq27 known = grind default_tactic
+
+pub decode_head-returns : decode_head-returns-goal
+unfolding cbor_decode_head_spec
+decode_head-returns known = grind default_tactic
+
+pub decode_uint-returns-in-Err : decode_uint-returns-in-Err-goal
+unfolding cbor_decode_uint_spec
+decode_uint-returns-in-Err known = grind default_tactic
+
+pub decode_uint-returns-then-major-ne0 : decode_uint-returns-then-major-ne0-goal
+unfolding cbor_decode_uint_spec
+decode_uint-returns-then-major-ne0 known = grind default_tactic
+
+pub decode_uint-returns : decode_uint-returns-goal
+unfolding cbor_decode_uint_spec
+decode_uint-returns known = grind default_tactic
+
+pub decode_bool-returns-then-is_empty : decode_bool-returns-then-is_empty-goal
+unfolding cbor_decode_bool_spec
+decode_bool-returns-then-is_empty known = grind default_tactic
+
+pub decode_bool-returns : decode_bool-returns-goal
+unfolding cbor_decode_bool_spec
+decode_bool-returns known = grind default_tactic
+
+pub decode_bytes-returns-in-Err : decode_bytes-returns-in-Err-goal
+unfolding cbor_decode_bytes_spec
+decode_bytes-returns-in-Err known = grind default_tactic
+
+pub decode_bytes-returns-then-major-ne2 : decode_bytes-returns-then-major-ne2-goal
+unfolding cbor_decode_bytes_spec
+decode_bytes-returns-then-major-ne2 known = grind default_tactic
+
+pub decode_bytes-returns-then-arg-avail : decode_bytes-returns-then-arg-avail-goal
+unfolding cbor_decode_bytes_spec
+decode_bytes-returns-then-arg-avail known = grind default_tactic
+
+pub decode_bytes-returns : decode_bytes-returns-goal
+unfolding cbor_decode_bytes_spec
+decode_bytes-returns known = grind default_tactic

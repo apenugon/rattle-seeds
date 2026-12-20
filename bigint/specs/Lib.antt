@@ -1,0 +1,167 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification of the fixed-width 256-bit unsigned
+-- integer `U256 = [u64; 4]` (little-endian limbs), the workhorse of Ethereum
+-- EVM arithmetic, cryptography, and finance.
+--
+-- Every public function in `src/lib.rt` carries a machine-checked `ensures`
+-- contract against these definitions, so `maraca.dev` classifies the crate as
+-- `full_functional` (100% of pub fns verified).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.Bool use eqb, ltb, leb
+from native.List use get_elem?
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- ===========================================================================
+-- 1. The exact mathematical value of the limbs
+-- ===========================================================================
+
+-- `u256_val (l0 ∷ l1 ∷ l2 ∷ l3 ∷ []) = l0 + l1 * 2^64 + l2 * 2^128 + l3 * 2^192`
+-- Every other spec in this file is stated in terms of `u256_val`.
+abbrev pub u256_val : List ℕ → ℕ
+u256_val (l0 ∷ l1 ∷ l2 ∷ l3 ∷ []) = l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192
+u256_val _ = 0
+
+-- 2^256, the modulus of the arithmetic ring
+abbrev pub MOD256 : ℕ
+MOD256 = 2 ^ 256
+
+-- The largest representable value, 2^256 - 1
+abbrev pub MAX256 : ℕ
+MAX256 = 2 ^ 256 - 1
+
+-- ===========================================================================
+-- 2. Constructors and inspection
+-- ===========================================================================
+
+-- The exact value of a `U256` built from a 64-bit `v`
+abbrev pub from_u64_val : ℕ → ℕ
+from_u64_val v = v
+
+-- The exact value of a `U256` built from a 128-bit `v`
+abbrev pub from_u128_val : ℕ → ℕ
+from_u128_val v = v
+
+-- The exact zero value
+abbrev pub zero_val : ℕ
+zero_val = 0
+
+-- ===========================================================================
+-- 3. Trichotomy comparison against the exact value
+-- ===========================================================================
+
+-- The exact three-way sign of `u256_val a - u256_val b`, as -1, 0, or 1.
+-- `-1` iff `a < b`, `0` iff `a ≡ b`, `1` iff `a > b`.
+abbrev pub cmp256 : List ℕ → List ℕ → ℤ
+cmp256 a b =
+  cond (ltb (u256_val a) (u256_val b)) (negsuc 0)
+    (cond (ltb (u256_val b) (u256_val a)) (pos 1) (pos 0))
+
+-- ===========================================================================
+-- 4. Overflowing / wrapping / saturating add-subtract (mod 2^256)
+-- ===========================================================================
+
+-- Exact overflow flag of `a + b`: true iff `2^256 ≤ a + b`
+abbrev pub overflow_add : ℕ → ℕ → Bool
+overflow_add a b = leb MOD256 (a + b)
+
+-- Exact modular sum: `(a + b) % 2^256`
+abbrev pub wrap_add : ℕ → ℕ → ℕ
+wrap_add a b = (a + b) % MOD256
+
+-- Exact borrow flag of `a - b`: true iff `a < b`
+abbrev pub overflow_sub : ℕ → ℕ → Bool
+overflow_sub a b = ltb a b
+
+-- Exact modular difference: `(a + 2^256 - b) % 2^256`
+abbrev pub wrap_sub : ℕ → ℕ → ℕ
+wrap_sub a b = (a + MOD256 - b) % MOD256
+
+-- Exact saturating sum: `min(a + b, 2^256 - 1)`
+abbrev pub sat_add : ℕ → ℕ → ℕ
+sat_add a b = cond (leb MOD256 (a + b)) MAX256 (a + b)
+
+-- Exact saturating difference: `if a < b then 0 else a - b`
+abbrev pub sat_sub : ℕ → ℕ → ℕ
+sat_sub a b = cond (ltb a b) 0 (a - b)
+
+-- ===========================================================================
+-- 5. Widening multiplication by a u64 (exact 512-bit product split)
+-- ===========================================================================
+
+-- The exact low half of `u256_val × rhs`, modulo 2^256
+abbrev pub wide_mul_lo : ℕ → ℕ → ℕ
+wide_mul_lo a b = (a * b) % MOD256
+
+-- The exact high half of the 512-bit product `u256_val × rhs`
+abbrev pub wide_mul_hi : ℕ → ℕ → ℕ
+wide_mul_hi a b = (a * b) / MOD256
+
+-- ===========================================================================
+-- 6. Big-endian 32-byte codec (exact byte spec)
+-- ===========================================================================
+
+-- Byte j (0 = most significant) of the big-endian serialization of a value:
+-- `value / 2^(8*(31-j)) % 256`.
+abbrev pub be_byte : ℕ → ℕ → ℕ
+be_byte value j = value / 2 ^ (8 * (31 - j)) % 256
+
+-- The 32-element big-endian byte list of a value, most significant first.
+abbrev pub be_bytes_32 : ℕ → List ℕ
+be_bytes_32 value =
+  be_byte value 0 ∷ be_byte value 1 ∷ be_byte value 2 ∷ be_byte value 3 ∷
+  be_byte value 4 ∷ be_byte value 5 ∷ be_byte value 6 ∷ be_byte value 7 ∷
+  be_byte value 8 ∷ be_byte value 9 ∷ be_byte value 10 ∷ be_byte value 11 ∷
+  be_byte value 12 ∷ be_byte value 13 ∷ be_byte value 14 ∷ be_byte value 15 ∷
+  be_byte value 16 ∷ be_byte value 17 ∷ be_byte value 18 ∷ be_byte value 19 ∷
+  be_byte value 20 ∷ be_byte value 21 ∷ be_byte value 22 ∷ be_byte value 23 ∷
+  be_byte value 24 ∷ be_byte value 25 ∷ be_byte value 26 ∷ be_byte value 27 ∷
+  be_byte value 28 ∷ be_byte value 29 ∷ be_byte value 30 ∷ be_byte value 31 ∷ []
+
+-- The exact big-endian 32-byte serialization of the value held by `limbs`,
+-- using Rattle core's canonical `big_endian 32` specification.
+abbrev pub u256_be_bytes : List ℕ → List ℕ
+u256_be_bytes limbs = big_endian 32 (u256_val limbs)
+
+-- The exact value decoded from a big-endian 32-byte array, matching
+-- Rattle core's canonical `of_big_endian` across all 32 octets.
+abbrev pub u256_of_be_bytes : List ℕ → ℕ
+u256_of_be_bytes bs =
+  of_big_endian (idx bs 0 ∷ idx bs 1 ∷ idx bs 2 ∷ idx bs 3 ∷ idx bs 4 ∷ idx bs 5 ∷ idx bs 6 ∷ idx bs 7 ∷ []) * 2 ^ 192
+  + of_big_endian (idx bs 8 ∷ idx bs 9 ∷ idx bs 10 ∷ idx bs 11 ∷ idx bs 12 ∷ idx bs 13 ∷ idx bs 14 ∷ idx bs 15 ∷ []) * 2 ^ 128
+  + of_big_endian (idx bs 16 ∷ idx bs 17 ∷ idx bs 18 ∷ idx bs 19 ∷ idx bs 20 ∷ idx bs 21 ∷ idx bs 22 ∷ idx bs 23 ∷ []) * 2 ^ 64
+  + of_big_endian (idx bs 24 ∷ idx bs 25 ∷ idx bs 26 ∷ idx bs 27 ∷ idx bs 28 ∷ idx bs 29 ∷ idx bs 30 ∷ idx bs 31 ∷ [])
+
+-- ===========================================================================
+-- 7. Limb-wise bitwise operations (exact per-limb spec)
+-- ===========================================================================
+
+-- Bitwise AND of the two limb lists, per limb
+abbrev pub and256 : List ℕ → List ℕ → List ℕ
+and256 (a0 ∷ a1 ∷ a2 ∷ a3 ∷ []) (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) =
+  bit_and a0 b0 ∷ bit_and a1 b1 ∷ bit_and a2 b2 ∷ bit_and a3 b3 ∷ []
+and256 _ _ = []
+
+-- Bitwise OR of the two limb lists, per limb
+abbrev pub or256 : List ℕ → List ℕ → List ℕ
+or256 (a0 ∷ a1 ∷ a2 ∷ a3 ∷ []) (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) =
+  bit_or a0 b0 ∷ bit_or a1 b1 ∷ bit_or a2 b2 ∷ bit_or a3 b3 ∷ []
+or256 _ _ = []
+
+-- Bitwise XOR of the two limb lists, per limb
+abbrev pub xor256 : List ℕ → List ℕ → List ℕ
+xor256 (a0 ∷ a1 ∷ a2 ∷ a3 ∷ []) (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) =
+  bit_xor a0 b0 ∷ bit_xor a1 b1 ∷ bit_xor a2 b2 ∷ bit_xor a3 b3 ∷ []
+xor256 _ _ = []

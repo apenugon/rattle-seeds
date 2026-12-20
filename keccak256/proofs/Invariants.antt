@@ -1,0 +1,33 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌+◌, ◌-◌, ◌/◌, length
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from std.List use ◌++◌
+from Rattle.keccak256.specs use
+    build_pad_bytes, pad_final_block_spec, sponge_loop_spec, zero_state_spec
+from Rattle.keccak256.crate.given use
+    pad_final_block-given, sponge-given, append_slice-given
+
+abbrev pub pad_final_block : pad_final_block-given {𝓁, _}
+pad_final_block = record {
+  loop-pos = λ now.
+    (now.out ++ build_pad_bytes (136 - now.pos) now.args.pad now.args.rem.now now.pos
+      ≡ pad_final_block_spec now.args.pad now.args.rem.now)
+    × (length now.out ≡ now.pos);
+}
+
+abbrev pub sponge : sponge-given {𝓁, _}
+sponge = record {
+  loop-rest = λ now.
+    sponge_loop_spec (length now.rest.now / 136 + 1) now.args.pad now.state now.rest.now
+    ≡ sponge_loop_spec (length now.args.input.now / 136 + 1) now.args.pad zero_state_spec now.args.input.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub append_slice : append_slice-given {𝓁, _}
+append_slice = record {
+  loop-rest = λ now.
+    now.out.old ++ now.rest.now ≡ now.args.out.old ++ now.args.src.now;
+  loop-rest-measure = λ now. length now.rest;
+}

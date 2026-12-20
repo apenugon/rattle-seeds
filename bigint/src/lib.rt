@@ -1,0 +1,477 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! bigint — a formally verified fixed-width 256-bit unsigned integer library seed.
+//!
+//! `U256` is `[u64; 4]` little-endian limbs: the workhorse word of Ethereum EVM
+//! arithmetic, elliptic-curve cryptography, and fixed-point finance.
+//!
+//! Full functional correctness: every single public function in this crate carries
+//! machine-checked AnTT `ensures` postconditions tying its compiled behavior to the
+//! exact mathematical specifications in `specs/Lib.antt`, centered on
+//!
+//! ```text
+//! u256_val (l0 ∷ l1 ∷ l2 ∷ l3 ∷ []) = l0 + l1 * 2^64 + l2 * 2^128 + l3 * 2^192
+//! ```
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.bigint.specs use
+        u256_val, MOD256, MAX256,
+        from_u64_val, from_u128_val, zero_val,
+        cmp256,
+        overflow_add, wrap_add, overflow_sub, wrap_sub, sat_add, sat_sub,
+        wide_mul_lo, wide_mul_hi,
+        be_byte, be_bytes_32, u256_be_bytes, u256_of_be_bytes,
+        and256, or256, xor256
+};
+
+ghost {
+    from native.Bool use eqb
+};
+
+/// Fixed-width 256-bit unsigned integer, stored as four little-endian 64-bit limbs.
+///
+/// `limbs[0]` is the least significant limb; the mathematical value is
+/// `u256_val limbs = limbs[0] + limbs[1] * 2^64 + limbs[2] * 2^128 + limbs[3] * 2^192`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub struct U256 {
+    pub limbs: [u64; 4],
+}
+
+impl U256 {
+    /// The additive identity: every limb zero, proved to have exact value 0.
+    #[total]
+    #[inline(always)]
+    pub fn zero() -> U256
+        ensures { u256_val result.limbs ≡ zero_val }
+    {
+        U256 { limbs: [0, 0, 0, 0] }
+    }
+
+    /// Lift a 64-bit word into the low limb; exact value preservation.
+    #[total]
+    #[inline(always)]
+    pub fn from_u64(v: u64) -> U256
+        ensures { u256_val result.limbs ≡ from_u64_val v }
+    {
+        U256 { limbs: [v, 0, 0, 0] }
+    }
+
+    /// Lift a 128-bit word into the two low limbs; exact value preservation.
+    #[total]
+    #[inline(always)]
+    pub fn from_u128(v: u128) -> U256
+        ensures { u256_val result.limbs ≡ from_u128_val v }
+    {
+        U256 {
+            limbs: [
+                (v % 0x1_0000_0000_0000_0000u128) as u64,
+                (v >> 64) as u64,
+                0,
+                0,
+            ],
+        }
+    }
+
+    /// Exact zero test, proved as the biconditional value characterization:
+    /// `result ≡ eqb (u256_val self.limbs) 0`.
+    #[total]
+    #[inline(always)]
+    pub fn is_zero(&self) -> bool
+        ensures { result ≡ eqb (u256_val self.now.limbs) 0 }
+    {
+        self.limbs[0] == 0 && self.limbs[1] == 0 && self.limbs[2] == 0 && self.limbs[3] == 0
+    }
+
+    /// Exact trichotomy comparison against the mathematical value:
+    /// returns `-1`, `0`, or `1` exactly as `cmp256` specifies on `u256_val`.
+    #[total]
+    #[inline(always)]
+    pub fn cmp_val(&self, other: &U256) -> i8
+        ensures { result ≡ cmp256 self.now.limbs other.now.limbs }
+    {
+        let a0 = self.limbs[0]; let a1 = self.limbs[1];
+        let a2 = self.limbs[2]; let a3 = self.limbs[3];
+        let b0 = other.limbs[0]; let b1 = other.limbs[1];
+        let b2 = other.limbs[2]; let b3 = other.limbs[3];
+        if a3 != b3 {
+            if a3 < b3 { -1 } else { 1 }
+        } else if a2 != b2 {
+            if a2 < b2 { -1 } else { 1 }
+        } else if a1 != b1 {
+            if a1 < b1 { -1 } else { 1 }
+        } else if a0 != b0 {
+            if a0 < b0 { -1 } else { 1 }
+        } else {
+            0
+        }
+    }
+
+    /// Modular sum with exact overflow flag:
+    /// `u256_val result.0.limbs + cond result.1 (2^256) 0 ≡ u256_val self + u256_val other`
+    /// and `result.1 ≡ overflow_add (u256_val self) (u256_val other)`.
+    #[total]
+    #[inline(always)]
+    pub fn overflowing_add(&self, other: &U256) -> (U256, bool)
+        ensures {
+            u256_val result.0.limbs + cond result.1 MOD256 0
+              ≡ u256_val self.now.limbs + u256_val other.now.limbs
+        }
+        ensures { u256_val result.0.limbs < MOD256 }
+        ensures { result.1 ≡ overflow_add (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (l0, c0) = self.limbs[0].carrying_add(other.limbs[0], false);
+        let (l1, c1) = self.limbs[1].carrying_add(other.limbs[1], c0);
+        let (l2, c2) = self.limbs[2].carrying_add(other.limbs[2], c1);
+        let (l3, c3) = self.limbs[3].carrying_add(other.limbs[3], c2);
+        (U256 { limbs: [l0, l1, l2, l3] }, c3)
+    }
+
+    /// Exact borrow theorem:
+    /// `u256_val result.0.limbs + u256_val other ≡ u256_val self + cond result.1 (2^256) 0`
+    /// and `result.1 ≡ overflow_sub (u256_val self) (u256_val other)`.
+    #[total]
+    #[inline(always)]
+    pub fn overflowing_sub(&self, other: &U256) -> (U256, bool)
+        ensures {
+            u256_val result.0.limbs + u256_val other.now.limbs
+              ≡ u256_val self.now.limbs + cond result.1 MOD256 0
+        }
+        ensures { u256_val result.0.limbs < MOD256 }
+        ensures { result.1 ≡ overflow_sub (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (l0, b0) = self.limbs[0].borrowing_sub(other.limbs[0], false);
+        let (l1, b1) = self.limbs[1].borrowing_sub(other.limbs[1], b0);
+        let (l2, b2) = self.limbs[2].borrowing_sub(other.limbs[2], b1);
+        let (l3, b3) = self.limbs[3].borrowing_sub(other.limbs[3], b2);
+        (U256 { limbs: [l0, l1, l2, l3] }, b3)
+    }
+
+    /// Modular (wrapping) sum, proved exact:
+    /// `u256_val result.limbs ≡ (u256_val self + u256_val other) % 2^256`.
+    #[total]
+    #[inline(always)]
+    pub fn wrapping_add(&self, other: &U256) -> U256
+        ensures { u256_val result.limbs ≡ wrap_add (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (sum, _) = self.overflowing_add(other);
+        sum
+    }
+
+    /// Modular (wrapping) difference, proved exact:
+    /// `u256_val result.limbs ≡ (u256_val self + 2^256 - u256_val other) % 2^256`.
+    #[total]
+    #[inline(always)]
+    pub fn wrapping_sub(&self, other: &U256) -> U256
+        ensures { u256_val result.limbs ≡ wrap_sub (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (diff, _) = self.overflowing_sub(other);
+        diff
+    }
+
+    /// Saturating sum, proved exact `min(a + b, 2^256 - 1)`.
+    #[total]
+    #[inline(always)]
+    pub fn saturating_add(&self, other: &U256) -> U256
+        ensures { u256_val result.limbs ≡ sat_add (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (sum, overflowed) = self.overflowing_add(other);
+        if overflowed {
+            U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] }
+        } else {
+            sum
+        }
+    }
+
+    /// Saturating difference, proved exact `if a < b then 0 else a - b`.
+    #[total]
+    #[inline(always)]
+    pub fn saturating_sub(&self, other: &U256) -> U256
+        ensures { u256_val result.limbs ≡ sat_sub (u256_val self.now.limbs) (u256_val other.now.limbs) }
+    {
+        let (diff, borrowed) = self.overflowing_sub(other);
+        if borrowed {
+            U256::zero()
+        } else {
+            diff
+        }
+    }
+
+    /// Widening multiplication by a 64-bit factor with the exact 512-bit split:
+    /// `u256_val result.0.limbs + result.1 * 2^256 ≡ u256_val self * rhs`,
+    /// with `result.0 ≡ wide_mul_lo` and `result.1 ≡ wide_mul_hi`.
+    #[total]
+    #[inline]
+    pub fn widening_mul_u64(&self, rhs: u64) -> (U256, u64)
+        ensures {
+            u256_val result.0.limbs + result.1 * MOD256
+              ≡ u256_val self.now.limbs * rhs
+        }
+        ensures { u256_val result.0.limbs ≡ wide_mul_lo (u256_val self.now.limbs) rhs }
+        ensures { result.1 ≡ wide_mul_hi (u256_val self.now.limbs) rhs }
+    {
+        let (p0, h0) = self.limbs[0].carrying_mul(rhs, 0);
+        let (p1, h1) = self.limbs[1].carrying_mul(rhs, h0);
+        let (p2, h2) = self.limbs[2].carrying_mul(rhs, h1);
+        let (p3, h3) = self.limbs[3].carrying_mul(rhs, h2);
+        (U256 { limbs: [p0, p1, p2, p3] }, h3)
+    }
+
+    /// Exact big-endian 32-byte serialization: byte j of the result is
+    /// `u256_val self / 2^(8*(31-j)) % 256`, exactly as `be_bytes_32` specifies.
+    #[total]
+    pub fn to_be_bytes(&self) -> [u8; 32]
+        ensures { result ≡ u256_be_bytes self.now.limbs }
+    {
+        let v = self.limbs;
+        [
+            ((v[3] >> 56) % 256) as u8, ((v[3] >> 48) % 256) as u8,
+            ((v[3] >> 40) % 256) as u8, ((v[3] >> 32) % 256) as u8,
+            ((v[3] >> 24) % 256) as u8, ((v[3] >> 16) % 256) as u8,
+            ((v[3] >> 8) % 256) as u8, (v[3] % 256) as u8,
+            ((v[2] >> 56) % 256) as u8, ((v[2] >> 48) % 256) as u8,
+            ((v[2] >> 40) % 256) as u8, ((v[2] >> 32) % 256) as u8,
+            ((v[2] >> 24) % 256) as u8, ((v[2] >> 16) % 256) as u8,
+            ((v[2] >> 8) % 256) as u8, (v[2] % 256) as u8,
+            ((v[1] >> 56) % 256) as u8, ((v[1] >> 48) % 256) as u8,
+            ((v[1] >> 40) % 256) as u8, ((v[1] >> 32) % 256) as u8,
+            ((v[1] >> 24) % 256) as u8, ((v[1] >> 16) % 256) as u8,
+            ((v[1] >> 8) % 256) as u8, (v[1] % 256) as u8,
+            ((v[0] >> 56) % 256) as u8, ((v[0] >> 48) % 256) as u8,
+            ((v[0] >> 40) % 256) as u8, ((v[0] >> 32) % 256) as u8,
+            ((v[0] >> 24) % 256) as u8, ((v[0] >> 16) % 256) as u8,
+            ((v[0] >> 8) % 256) as u8, (v[0] % 256) as u8,
+        ]
+    }
+
+    /// Exact big-endian decode: the resulting value is exactly
+    /// `u256_of_be_bytes bytes`, the Horner accumulation `acc * 256 + byte`.
+    #[total]
+    pub fn from_be_bytes(bytes: &[u8; 32]) -> U256
+        ensures { u256_val result.limbs ≡ u256_of_be_bytes bytes.now }
+    {
+        let l3 = u64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        let l2 = u64::from_be_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let l1 = u64::from_be_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19],
+            bytes[20], bytes[21], bytes[22], bytes[23],
+        ]);
+        let l0 = u64::from_be_bytes([
+            bytes[24], bytes[25], bytes[26], bytes[27],
+            bytes[28], bytes[29], bytes[30], bytes[31],
+        ]);
+        U256 { limbs: [l0, l1, l2, l3] }
+    }
+
+    /// Limb-wise bitwise AND, proved equal to the exact per-limb spec `and256`.
+    #[total]
+    #[inline(always)]
+    pub fn bit_and(&self, other: &U256) -> U256
+        ensures { result.limbs ≡ and256 self.now.limbs other.now.limbs }
+    {
+        U256 {
+            limbs: [
+                self.limbs[0] & other.limbs[0],
+                self.limbs[1] & other.limbs[1],
+                self.limbs[2] & other.limbs[2],
+                self.limbs[3] & other.limbs[3],
+            ],
+        }
+    }
+
+    /// Limb-wise bitwise OR, proved equal to the exact per-limb spec `or256`.
+    #[total]
+    #[inline(always)]
+    pub fn bit_or(&self, other: &U256) -> U256
+        ensures { result.limbs ≡ or256 self.now.limbs other.now.limbs }
+    {
+        U256 {
+            limbs: [
+                self.limbs[0] | other.limbs[0],
+                self.limbs[1] | other.limbs[1],
+                self.limbs[2] | other.limbs[2],
+                self.limbs[3] | other.limbs[3],
+            ],
+        }
+    }
+
+    /// Limb-wise bitwise XOR, proved equal to the exact per-limb spec `xor256`.
+    #[total]
+    #[inline(always)]
+    pub fn bit_xor(&self, other: &U256) -> U256
+        ensures { result.limbs ≡ xor256 self.now.limbs other.now.limbs }
+    {
+        U256 {
+            limbs: [
+                self.limbs[0] ^ other.limbs[0],
+                self.limbs[1] ^ other.limbs[1],
+                self.limbs[2] ^ other.limbs[2],
+                self.limbs[3] ^ other.limbs[3],
+            ],
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests: exact arithmetic against hand-computed 256-bit values, round-trips,
+// overflow/borrow boundaries, and the EVM-relevant corner cases.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_zero_and_constructors() {
+    let z = U256::zero();
+    assert!(z.is_zero());
+    assert_eq!(z.limbs, [0, 0, 0, 0]);
+
+    let a = U256::from_u64(42);
+    assert!(!a.is_zero());
+    assert_eq!(a.limbs, [42, 0, 0, 0]);
+
+    let b = U256::from_u128(1u128 << 64);
+    assert_eq!(b.limbs[0], 0);
+    assert_eq!(b.limbs[1], 1);
+    assert_eq!(b.limbs[2], 0);
+    assert_eq!(b.limbs[3], 0);
+}
+
+#[test]
+fn test_trichotomy_cmp_val() {
+    let a = U256::from_u64(7);
+    let b = U256::from_u64(9);
+    assert_eq!(a.cmp_val(&b), -1);
+    assert_eq!(b.cmp_val(&a), 1);
+    assert_eq!(a.cmp_val(&a), 0);
+
+    // Cross-limb comparison: max limb0 vs 1 in limb1
+    let big_low = U256 { limbs: [u64::MAX, 0, 0, 0] };
+    let small_high = U256 { limbs: [0, 1, 0, 0] };
+    assert_eq!(big_low.cmp_val(&small_high), -1);
+    assert_eq!(small_high.cmp_val(&big_low), 1);
+
+    let top = U256 { limbs: [0, 0, 0, u64::MAX] };
+    assert_eq!(top.cmp_val(&small_high), 1);
+}
+
+#[test]
+fn test_overflowing_add_exact() {
+    let a = U256 { limbs: [u64::MAX, 0, 0, 0] };
+    let b = U256::from_u64(1);
+    let (sum, overflowed) = a.overflowing_add(&b);
+    assert!(!overflowed);
+    assert_eq!(sum.limbs, [0, 1, 0, 0]);
+
+    let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
+    let one = U256::from_u64(1);
+    let (wrapped, over) = max.overflowing_add(&one);
+    assert!(over);
+    assert_eq!(wrapped.limbs, [0, 0, 0, 0]);
+
+    // No overflow near the top
+    let (s2, o2) = max.overflowing_add(&U256::zero());
+    assert!(!o2);
+    assert_eq!(s2.limbs, max.limbs);
+}
+
+#[test]
+fn test_overflowing_sub_exact() {
+    let a = U256::from_u64(5);
+    let b = U256::from_u64(9);
+    let (diff, borrowed) = a.overflowing_sub(&b);
+    assert!(borrowed);
+    assert_eq!(diff.limbs, [u64::MAX - 3, u64::MAX, u64::MAX, u64::MAX]); // 5 - 9 mod 2^256
+
+    let (d2, b2) = b.overflowing_sub(&a);
+    assert!(!b2);
+    assert_eq!(d2.limbs, [4, 0, 0, 0]);
+
+    // Borrow chain across all limbs
+    let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
+    let (d3, b3) = max.overflowing_sub(&U256::from_u64(1));
+    assert!(!b3);
+    assert_eq!(d3.limbs, [u64::MAX - 1, u64::MAX, u64::MAX, u64::MAX]);
+}
+
+#[test]
+fn test_wrapping_saturating_add() {
+    let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
+    let one = U256::from_u64(1);
+    assert_eq!(max.wrapping_add(&one).limbs, [0, 0, 0, 0]);
+    assert_eq!(max.saturating_add(&one).limbs, max.limbs);
+    assert_eq!(max.saturating_add(&max).limbs, max.limbs);
+
+    let a = U256::from_u64(100);
+    assert_eq!(a.saturating_add(&one).limbs[0], 101);
+}
+
+#[test]
+fn test_saturating_sub() {
+    let a = U256::from_u64(3);
+    let b = U256::from_u64(10);
+    assert_eq!(a.saturating_sub(&b).limbs, [0, 0, 0, 0]);
+    assert_eq!(b.saturating_sub(&a).limbs[0], 7);
+    assert_eq!(a.saturating_sub(&a).limbs, [0, 0, 0, 0]);
+}
+
+#[test]
+fn test_widening_mul_u64_exact() {
+    // (2^256 - 1) * 2 = 2^257 - 2 => lo = 2^256 - 2, hi = 1
+    let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
+    let (lo, hi) = max.widening_mul_u64(2);
+    assert_eq!(hi, 1);
+    assert_eq!(lo.limbs, [u64::MAX - 1, u64::MAX, u64::MAX, u64::MAX]);
+
+    // 2^192 * 2^64 is outside u64; test 2^192 * (1 << 16) = 2^208 (fits in limb 3, hi = 0)
+    let two192 = U256 { limbs: [0, 0, 0, 1] };
+    let (lo2, hi2) = two192.widening_mul_u64(1 << 16);
+    assert_eq!(lo2.limbs, [0, 0, 0, 1 << 16]);
+    assert_eq!(hi2, 0);
+
+    // Zero and identity
+    let (z_lo, z_hi) = U256::zero().widening_mul_u64(u64::MAX);
+    assert_eq!((z_lo.limbs, z_hi), ([0, 0, 0, 0], 0));
+    let (i_lo, i_hi) = U256::from_u64(7).widening_mul_u64(1);
+    assert_eq!((i_lo.limbs, i_hi), ([7, 0, 0, 0], 0));
+}
+
+#[test]
+fn test_be_bytes_round_trip() {
+    let a = U256 { limbs: [1, 2, 3, 4] };
+    let bytes = a.to_be_bytes();
+    assert_eq!(bytes[0], 0); // most significant byte of limb 3
+    assert_eq!(bytes[24], 0);
+    assert_eq!(bytes[28], 0);
+    assert_eq!(bytes[31], 1); // least significant byte
+
+    let back = U256::from_be_bytes(&bytes);
+    assert_eq!(back.limbs, [1, 2, 3, 4]);
+
+    let max = U256 { limbs: [u64::MAX, u64::MAX, u64::MAX, u64::MAX] };
+    let mbytes = max.to_be_bytes();
+    for i in 0..32usize {
+        assert_eq!(mbytes[i], 0xff);
+    }
+    assert_eq!(U256::from_be_bytes(&mbytes).limbs, max.limbs);
+    assert_eq!(U256::from_be_bytes(&U256::zero().to_be_bytes()).limbs, [0, 0, 0, 0]);
+}
+
+#[test]
+fn test_bitwise_ops() {
+    let a = U256 { limbs: [0xff00, 0x0f0f, 0, 0x1234_5678_9abc_def0] };
+    let b = U256 { limbs: [0x0ff0, 0xffff, 0, 0xdead_beef_cafe_babe] };
+
+    assert_eq!(a.bit_and(&b).limbs[0], 0x0f00 & 0xff00);
+    assert_eq!(a.bit_and(&b).limbs[1], 0x0f0f);
+    assert_eq!(a.bit_or(&b).limbs[1], 0xffff);
+    assert_eq!(a.bit_xor(&a).limbs, [0, 0, 0, 0]);
+    assert_eq!(a.bit_or(&U256::zero()).limbs, a.limbs);
+    assert_eq!(a.bit_and(&U256::zero()).limbs, [0, 0, 0, 0]);
+}

@@ -1,0 +1,13 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, length
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from std.List use ◌++◌
+from Rattle.cbor.crate.given use append_slice-given
+
+abbrev pub append_slice : append_slice-given {𝓁, _}
+append_slice = record {
+  loop-rest = λ now. now.out.old ++ now.rest.now ≡ now.args.out.old ++ now.args.src.now;
+  loop-rest-measure = λ now. length now.rest;
+}
