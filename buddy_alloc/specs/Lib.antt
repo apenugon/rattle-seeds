@@ -1,7 +1,16 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+-- Complete mathematical state-transition specification of the O(log N) binary buddy
+-- physical page-frame allocator (initialization, buddy XOR indexing, order lookup,
+-- block splitting, buddy coalescing, double-free rejection, and free-page accounting).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 abbrev pub MaxOrder : ℕ
@@ -15,3 +24,201 @@ ValidBlock total pfn order = (pfn % 2 ^ order ≡ 0) × (pfn + 2 ^ order ≤ tot
 
 abbrev pub buddy_spec : ℕ → ℕ → ℕ
 buddy_spec pfn order = bit_xor pfn (2 ^ order)
+
+abbrev pub node_idx_spec : ℕ → ℕ → ℕ → ℕ
+node_idx_spec mo order pfn = 2 ^ (mo - order) + pfn / 2 ^ order
+
+abbrev pub init_node_state_spec : ℕ → List ℕ
+init_node_state_spec mo = set (replicate (2 * 2 ^ mo) 0) 1 1
+
+abbrev pub init_free_lists_spec : ℕ → List (List ℕ)
+init_free_lists_spec mo = set (replicate (mo + 1) []) mo (0 ∷ [])
+
+abbrev pub used_pages_spec : ℕ → ℕ → ℕ
+used_pages_spec total free = total - free
+
+-- Exact boolean predicate: is `(pfn, order)` an active allocated block?
+abbrev pub is_allocated_spec : ℕ → ℕ → List ℕ → ℕ → ℕ → Bool
+is_allocated_spec total mo ns pfn order =
+  cond (ltb mo order) false
+    (cond (ltb MaxOrder mo) false
+      (let expected = 2 ^ mo in
+       cond (eqb total expected)
+         (cond (ltb (length ns) (expected * 2)) false
+           (let blk = 2 ^ order in
+            cond (eqb (pfn % blk) 0)
+              (cond (ltb pfn expected)
+                (cond (ltb (expected - pfn) blk) false
+                  (let idx = node_idx_spec mo order pfn in
+                   cond (ltb idx (length ns))
+                     (eqb (get_or ns idx 0) 2)
+                     false))
+                false)
+              false))
+         false))
+
+-- Pop stale entries from a single order's free list until finding a valid free block (state == 1).
+unfoldable pub pop_valid_steps : ℕ → ℕ → ℕ → List ℕ → List ℕ → Option ℕ × List ℕ
+pop_valid_steps zero _ _ _ fl = (none, fl)
+pop_valid_steps (suc k) mo cur_o ns fl =
+  cond (eqb (length fl) 0) (none, fl)
+    (let last_idx = length fl - 1 in
+     let fl' = take last_idx fl in
+     elim (get_elem? fl last_idx) [
+       | none ↦ pop_valid_steps k mo cur_o ns fl'
+       | some cand ↦
+         let expected = 2 ^ mo in
+         let cur_blk = 2 ^ cur_o in
+         cond (ltb cand expected)
+           (cond (eqb (cand % cur_blk) 0)
+             (let idx = node_idx_spec mo cur_o cand in
+              cond (ltb idx (length ns))
+                (cond (eqb (get_or ns idx 0) 1)
+                  (some cand, fl')
+                  (pop_valid_steps k mo cur_o ns fl'))
+                (pop_valid_steps k mo cur_o ns fl'))
+             (pop_valid_steps k mo cur_o ns fl'))
+           (pop_valid_steps k mo cur_o ns fl')
+     ])
+
+-- Scan orders `cur_o, cur_o + 1, ..., mo` for the smallest available free block.
+unfoldable pub find_free_steps : ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → Option (ℕ × ℕ) × List (List ℕ)
+find_free_steps zero _ _ _ fls = (none, fls)
+find_free_steps (suc rem) mo cur_o ns fls =
+  cond (ltb mo cur_o) (none, fls)
+    (cond (ltb cur_o (length fls))
+      (let fl = get_or fls cur_o [] in
+       let res = pop_valid_steps (length fl) mo cur_o ns fl in
+       let fls' = set fls cur_o res.1 in
+       elim res.0 [
+         | some cand ↦ (some (cur_o, cand), fls')
+         | none ↦ find_free_steps rem mo (cur_o + 1) ns fls'
+       ])
+      (none, fls))
+
+-- Split a free block `(cur_o, pfn)` down `steps` levels, pushing each right buddy onto `fls`.
+unfoldable pub split_down_steps : ℕ → ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → List ℕ × List (List ℕ)
+split_down_steps zero _ _ _ ns fls = (ns, fls)
+split_down_steps (suc k) mo cur_o pfn ns fls =
+  cond (eqb cur_o 0) (ns, fls)
+    (cond (ltb mo cur_o) (ns, fls)
+      (let parent_idx = node_idx_spec mo cur_o pfn in
+       let ns1 = cond (ltb parent_idx (length ns)) (set ns parent_idx 0) ns in
+       let next_o = cur_o - 1 in
+       let half = 2 ^ next_o in
+       let expected = 2 ^ mo in
+       cond (ltb (pfn + half) expected)
+         (let right_pfn = pfn + half in
+          let right_idx = node_idx_spec mo next_o right_pfn in
+          let ns2 = cond (ltb right_idx (length ns1)) (set ns1 right_idx 1) ns1 in
+          let fls2 = cond (ltb next_o (length fls))
+                       (set fls next_o (get_or fls next_o [] ++ (right_pfn ∷ [])))
+                       fls in
+          split_down_steps k mo next_o pfn ns2 fls2)
+         (split_down_steps k mo next_o pfn ns1 fls)))
+
+-- Exact deterministic state-transition specification of `BuddyAllocator::alloc`.
+abbrev pub alloc_spec :
+  ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → ℕ →
+  Option ℕ × ℕ × List ℕ × List (List ℕ)
+alloc_spec total mo free ns fls order =
+  cond (ltb mo order) (none, free, ns, fls)
+    (cond (ltb MaxOrder mo) (none, free, ns, fls)
+      (let expected = 2 ^ mo in
+       cond (eqb total expected)
+         (cond (ltb (length ns) (expected * 2)) (none, free, ns, fls)
+           (cond (ltb mo (length fls))
+             (let blk = 2 ^ order in
+              cond (ltb free blk) (none, free, ns, fls)
+                (let found = find_free_steps (mo - order + 1) mo order ns fls in
+                 let fls1 = found.1 in
+                 elim found.0 [
+                   | none ↦ (none, free, ns, fls1)
+                   | some pair ↦
+                     let fo = pair.0 in
+                     let pfn = pair.1 in
+                     cond (ltb mo fo) (none, free, ns, fls1)
+                       (cond (ltb fo order) (none, free, ns, fls1)
+                         (cond (ltb pfn expected)
+                           (cond (eqb (pfn % blk) 0)
+                             (cond (ltb (expected - pfn) blk) (none, free, ns, fls1)
+                               (let sp = split_down_steps (fo - order) mo fo pfn ns fls1 in
+                                let ns2 = sp.0 in
+                                let fls2 = sp.1 in
+                                let aidx = node_idx_spec mo order pfn in
+                                let ns3 = cond (ltb aidx (length ns2)) (set ns2 aidx 2) ns2 in
+                                (some pfn, free - blk, ns3, fls2)))
+                             (none, free, ns, fls1))
+                           (none, free, ns, fls1)))
+                 ]))
+             (none, free, ns, fls)))
+         (none, free, ns, fls)))
+
+-- Coalesce free buddies up the implicit binary tree.
+unfoldable pub coalesce_up_steps : ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ × ℕ × List ℕ
+coalesce_up_steps zero _ cur_o cur_pfn ns = (cur_o, cur_pfn, ns)
+coalesce_up_steps (suc k) mo cur_o cur_pfn ns =
+  cond (ltb cur_o mo)
+    (let expected = 2 ^ mo in
+     let step = 2 ^ cur_o in
+     let b_pfn = bit_xor cur_pfn step in
+     cond (ltb b_pfn expected)
+       (let b_idx = node_idx_spec mo cur_o b_pfn in
+        cond (ltb b_idx (length ns))
+          (cond (eqb (get_or ns b_idx 0) 1)
+            (let ns1 = set ns b_idx 0 in
+             let next_pfn = cond (ltb cur_pfn b_pfn) cur_pfn b_pfn in
+             coalesce_up_steps k mo (cur_o + 1) next_pfn ns1)
+            (cur_o, cur_pfn, ns))
+          (cur_o, cur_pfn, ns))
+       (cur_o, cur_pfn, ns))
+    (cur_o, cur_pfn, ns)
+
+pub data DeallocOutcome : Type 0 where
+  DeOk : ℕ → List ℕ → List (List ℕ) → DeallocOutcome
+  DeInvalidOrder : DeallocOutcome
+  DeInvalidCapacity : DeallocOutcome
+  DeUnalignedBlock : DeallocOutcome
+  DeOutOfBounds : DeallocOutcome
+  DeDoubleFree : DeallocOutcome
+
+-- Exact deterministic state-transition specification of `BuddyAllocator::dealloc`.
+abbrev pub dealloc_spec :
+  ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → ℕ → ℕ → DeallocOutcome
+dealloc_spec total mo free ns fls pfn order =
+  cond (ltb mo order) DeallocOutcome.DeInvalidOrder
+    (cond (ltb MaxOrder mo) DeallocOutcome.DeInvalidOrder
+      (let expected = 2 ^ mo in
+       cond (eqb total expected)
+         (cond (ltb (length ns) (expected * 2)) DeallocOutcome.DeInvalidCapacity
+           (cond (ltb mo (length fls))
+             (let blk = 2 ^ order in
+              cond (eqb (pfn % blk) 0)
+                (cond (ltb pfn expected)
+                  (cond (ltb (expected - pfn) blk) DeallocOutcome.DeOutOfBounds
+                    (let idx = node_idx_spec mo order pfn in
+                     cond (ltb idx (length ns))
+                       (cond (eqb (get_or ns idx 0) 2)
+                         (let ns0 = set ns idx 0 in
+                          let co = coalesce_up_steps (mo - order) mo order pfn ns0 in
+                          let fo = co.0 in
+                          let fp = co.1 in
+                          let ns1 = co.2 in
+                          let fidx = node_idx_spec mo fo fp in
+                          let ns2 = cond (ltb mo fo) ns1
+                                      (cond (ltb fp expected)
+                                        (cond (ltb fidx (length ns1)) (set ns1 fidx 1) ns1)
+                                        ns1) in
+                          let fls2 = cond (ltb mo fo) fls
+                                       (cond (ltb fp expected)
+                                         (cond (ltb fo (length fls))
+                                           (set fls fo (get_or fls fo [] ++ (fp ∷ [])))
+                                           fls)
+                                         fls) in
+                          DeallocOutcome.DeOk (free + blk) ns2 fls2)
+                         DeallocOutcome.DeDoubleFree)
+                       DeallocOutcome.DeDoubleFree))
+                  DeallocOutcome.DeOutOfBounds)
+                DeallocOutcome.DeUnalignedBlock)
+             DeallocOutcome.DeInvalidCapacity))
+         DeallocOutcome.DeInvalidCapacity))

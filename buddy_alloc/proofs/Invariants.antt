@@ -1,0 +1,67 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.buddy_alloc.crate.given {𝓁} use
+    coalesce_up-given,
+    find_free_block-given,
+    impl-BuddyAllocator-new-given,
+    pop_valid_free-given,
+    split_down-given
+from Rattle.buddy_alloc.specs use
+    coalesce_up_steps,
+    find_free_steps,
+    pop_valid_steps,
+    split_down_steps
+from native.List use length, replicate
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub pop_valid_free : pop_valid_free-given
+pop_valid_free = record {
+  loop-rem = λ now.
+    pop_valid_steps now.rem now.args.mo now.args.cur_o now.args.ns.now now.fl.old
+    ≡ pop_valid_steps (length now.args.fl.old) now.args.mo now.args.cur_o now.args.ns.now now.args.fl.old;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub find_free_block : find_free_block-given
+find_free_block = record {
+  loop-rem = λ now.
+    find_free_steps now.rem now.args.mo now.cur_o now.args.ns.now now.fls.old
+    ≡ find_free_steps (now.args.mo - now.args.order + 1) now.args.mo now.args.order now.args.ns.now now.args.fls.old;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub split_down : split_down-given
+split_down = record {
+  loop-rem = λ now.
+    (split_down_steps now.rem now.args.mo now.o now.args.pfn now.ns.old now.fls.old
+     ≡ split_down_steps (now.args.found_order - now.args.target_order) now.args.mo now.args.found_order now.args.pfn now.args.ns.old now.args.fls.old)
+    × (now.o ≤ now.args.mo)
+    × (length now.ns.old ≡ length now.args.ns.old)
+    × (length now.fls.old ≡ length now.args.fls.old);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub coalesce_up : coalesce_up-given
+coalesce_up = record {
+  loop-rem = λ now.
+    (coalesce_up_steps now.rem now.args.mo now.cur_o now.cur_pfn now.ns.old
+     ≡ coalesce_up_steps (now.args.mo - now.args.start_order) now.args.mo now.args.start_order now.args.start_pfn now.args.ns.old)
+    × (now.cur_o ≤ now.args.mo)
+    × (now.cur_pfn < 2 ^ now.args.mo)
+    × (length now.ns.old ≡ length now.args.ns.old);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub impl-BuddyAllocator-new : impl-BuddyAllocator-new-given
+impl-BuddyAllocator-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.max_order + 1)
+    × (now.free_lists ≡ replicate now.i []);
+  loop-i-measure = λ now. (now.args.max_order + 1) - now.i;
+}

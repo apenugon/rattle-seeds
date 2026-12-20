@@ -1,6 +1,290 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.buddy_alloc.crate.needs {𝓁} use
+    coalesce_up-loop-rem-preserved-goal,
+    coalesce_up-returns-goal,
+    coalesce_up-returns-then-b_pfn-expected-goal,
+    coalesce_up-returns-then-cur_o-mo-goal,
+    coalesce_up-returns-then-deref-ne1-goal,
+    find_free_block-loop-rem-preserved-goal,
+    find_free_block-returns-goal,
+    find_free_block-returns-in-Some-goal,
+    find_free_block-returns-then-cur_o-len-goal,
+    impl-BuddyAllocator-dealloc-returns-clause-unnamed-2-goal,
+    impl-BuddyAllocator-dealloc-returns-then-deref-ne2-clause-unnamed-2-goal,
+    impl-BuddyAllocator-is_allocated-returns-goal,
+    impl-BuddyAllocator-new-loop-i-preserved-goal,
+    impl-BuddyAllocator-new-returns-goal,
+    pop_valid_free-loop-rem-preserved-goal,
+    pop_valid_free-returns-goal,
+    pop_valid_free-returns-in-None-goal,
+    pop_valid_free-returns-then-ns-eq1-goal,
+    split_down-loop-rem-preserved-goal,
+    split_down-returns-goal,
+    split_down-returns-then-o-mo-goal
+from Rattle.buddy_alloc.specs use
+    coalesce_up_steps, find_free_steps, pop_valid_steps, split_down_steps
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from native.List use get_elem?, get_or, length, replicate, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌, refl
+
+-- ===========================================================================
+-- Helper lemmas
+-- ===========================================================================
+
+replicate_append_one : {A : Type 0} → (n : ℕ) → (x : A) →
+  replicate n x ++ (x ∷ []) ≡ replicate (n + 1) x
+unfolding replicate
+replicate_append_one zero _ = refl
+replicate_append_one (suc k) x =
+  let ih = replicate_append_one k x in
+  grind_qf
+
+get_or_of_get_elem : {A : Type 0} → (xs : List A) → (i : ℕ) → (v d : A) →
+  get_elem? xs i ≡ some v → get_or xs i d ≡ v
+get_or_of_get_elem [] _ _ _ h = grind_qf
+get_or_of_get_elem (_ ∷ _) zero _ _ h = grind_qf
+get_or_of_get_elem (_ ∷ ys) (suc k) v d h = get_or_of_get_elem ys k v d h
+
+get_elem_replicate : {A : Type 0} → (n i : ℕ) → (x : A) → i < n →
+  get_elem? (replicate n x) i ≡ some x
+unfolding replicate
+get_elem_replicate zero _ _ h = grind_qf
+get_elem_replicate (suc _) zero _ _ = refl
+get_elem_replicate (suc k) (suc j) x h = get_elem_replicate k j x (omega h)
+
+-- ===========================================================================
+-- pop_valid_free
+-- ===========================================================================
+
+pub pop_valid_free-returns-in-None : pop_valid_free-returns-in-None-goal
+unfolding pop_valid_steps
+pop_valid_free-returns-in-None known = grind_qf
+
+pub pop_valid_free-returns-then-ns-eq1 : pop_valid_free-returns-then-ns-eq1-goal
+unfolding pop_valid_steps
+pop_valid_free-returns-then-ns-eq1 known =
+  let hg = get_or_of_get_elem known.args.ns.now known.node_idx-idx.result known.element-ns.value 0 known.element-ns.is in
+  grind_qf
+
+pub pop_valid_free-loop-rem-preserved : pop_valid_free-loop-rem-preserved-goal
+unfolding pop_valid_steps
+pop_valid_free-loop-rem-preserved known =
+  elim (known.after-if-cand-expected.branch) [
+    | inl w ↦
+      elim (w.not-then-idx-len.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦
+          let hg = get_or_of_get_elem known.args.ns.now w.node_idx-idx.result w2.element-ns.value 0 w2.element-ns.is in
+          grind_qf
+      ]
+    | inr w ↦
+      elim (w.not-then-cand-expected.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦ grind_qf
+      ]
+  ]
+
+pub pop_valid_free-returns : pop_valid_free-returns-goal
+unfolding pop_valid_steps
+pop_valid_free-returns known = grind_qf
+
+-- ===========================================================================
+-- find_free_block
+-- ===========================================================================
+
+pub find_free_block-returns-then-cur_o-len : find_free_block-returns-then-cur_o-len-goal
+unfolding find_free_steps
+find_free_block-returns-then-cur_o-len known =
+  elim (known.after-if-cur_o-mo-2.branch) [
+    | inl _ ↦ grind_qf
+    | inr _ ↦ grind_qf
+  ]
+
+pub find_free_block-returns-in-Some : find_free_block-returns-in-Some-goal
+unfolding find_free_steps
+find_free_block-returns-in-Some known =
+  let hg = get_or_of_get_elem known.deref_mut.result.old known.loop-rem.cur_o known.element-value.value [] known.element-value.is in
+  grind_qf
+
+pub find_free_block-loop-rem-preserved : find_free_block-loop-rem-preserved-goal
+unfolding find_free_steps
+find_free_block-loop-rem-preserved known =
+  let hg = get_or_of_get_elem known.deref_mut.result.old known.loop-rem.cur_o known.element-value.value [] known.element-value.is in
+  grind_qf
+
+pub find_free_block-returns : find_free_block-returns-goal
+unfolding find_free_steps
+find_free_block-returns known = grind_qf
+
+-- ===========================================================================
+-- split_down
+-- ===========================================================================
+
+pub split_down-returns-then-o-mo : split_down-returns-then-o-mo-goal
+unfolding split_down_steps
+split_down-returns-then-o-mo known =
+  elim (known.after-if-o-eq0-2.branch) [
+    | inl _ ↦ grind_qf
+    | inr _ ↦ grind_qf
+  ]
+
+pub split_down-loop-rem-preserved : split_down-loop-rem-preserved-goal
+unfolding split_down_steps
+split_down-loop-rem-preserved known =
+  elim (known.if-parent_idx-len.branch) [
+    | inl wp ↦
+      elim (known.if-pfn-expected.branch) [
+        | inl w ↦
+          elim (w.if-right_idx-len.branch) [
+            | inl wr ↦
+              elim (w.if-o-len.branch) [
+                | inl w3 ↦
+                  let hg = get_or_of_get_elem w3.deref_mut-then-o-len.result.old known.o.result w3.element-value.value [] w3.element-value.is in
+                  grind_qf
+                | inr w3 ↦ grind_qf
+              ]
+            | inr wr ↦
+              elim (w.if-o-len.branch) [
+                | inl w3 ↦
+                  let hg = get_or_of_get_elem w3.deref_mut-then-o-len.result.old known.o.result w3.element-value.value [] w3.element-value.is in
+                  grind_qf
+                | inr w3 ↦ grind_qf
+              ]
+          ]
+        | inr w ↦ grind_qf
+      ]
+    | inr wp ↦
+      elim (known.if-pfn-expected.branch) [
+        | inl w ↦
+          elim (w.if-right_idx-len.branch) [
+            | inl wr ↦
+              elim (w.if-o-len.branch) [
+                | inl w3 ↦
+                  let hg = get_or_of_get_elem w3.deref_mut-then-o-len.result.old known.o.result w3.element-value.value [] w3.element-value.is in
+                  grind_qf
+                | inr w3 ↦ grind_qf
+              ]
+            | inr wr ↦
+              elim (w.if-o-len.branch) [
+                | inl w3 ↦
+                  let hg = get_or_of_get_elem w3.deref_mut-then-o-len.result.old known.o.result w3.element-value.value [] w3.element-value.is in
+                  grind_qf
+                | inr w3 ↦ grind_qf
+              ]
+          ]
+        | inr w ↦ grind_qf
+      ]
+  ]
+
+pub split_down-returns : split_down-returns-goal
+unfolding split_down_steps
+split_down-returns known = grind_qf
+
+-- ===========================================================================
+-- coalesce_up
+-- ===========================================================================
+
+pub coalesce_up-returns-then-cur_o-mo : coalesce_up-returns-then-cur_o-mo-goal
+unfolding coalesce_up_steps
+coalesce_up-returns-then-cur_o-mo known = grind_qf
+
+pub coalesce_up-returns-then-b_pfn-expected : coalesce_up-returns-then-b_pfn-expected-goal
+unfolding coalesce_up_steps
+coalesce_up-returns-then-b_pfn-expected known = grind_qf
+
+pub coalesce_up-returns-then-deref-ne1 : coalesce_up-returns-then-deref-ne1-goal
+unfolding coalesce_up_steps
+coalesce_up-returns-then-deref-ne1 known =
+  elim (known.after-if-b_idx-len-2.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem w.deref.result.now known.node_idx-b_idx.result w.element-value.value 0 w.element-value.is in
+      grind_qf
+  ]
+
+pub coalesce_up-loop-rem-preserved : coalesce_up-loop-rem-preserved-goal
+unfolding coalesce_up_steps
+coalesce_up-loop-rem-preserved known =
+  let hg = get_or_of_get_elem known.deref.result.now known.node_idx-b_idx.result known.element-value.value 0 known.element-value.is in
+  elim (known.if-cur_pfn-b_pfn.branch) [
+    | inl _ ↦ grind_qf
+    | inr _ ↦ grind_qf
+  ]
+
+pub coalesce_up-returns : coalesce_up-returns-goal
+unfolding coalesce_up_steps
+coalesce_up-returns known = grind_qf
+
+-- ===========================================================================
+-- BuddyAllocator::new, dealloc, is_allocated
+-- ===========================================================================
+
+pub impl-BuddyAllocator-new-loop-i-preserved : impl-BuddyAllocator-new-loop-i-preserved-goal
+impl-BuddyAllocator-new-loop-i-preserved known =
+  let hrep = replicate_append_one {A = List ℕ} known.loop-i.i [] in
+  grind_qf
+
+pub impl-BuddyAllocator-new-returns : impl-BuddyAllocator-new-returns-goal
+impl-BuddyAllocator-new-returns known =
+  let hge = get_elem_replicate {A = List ℕ} (known.args.max_order + 1) known.args.max_order [] grind_qf in
+  grind_qf
+
+pub impl-BuddyAllocator-dealloc-returns-then-deref-ne2-clause-unnamed-2 : impl-BuddyAllocator-dealloc-returns-then-deref-ne2-clause-unnamed-2-goal
+impl-BuddyAllocator-dealloc-returns-then-deref-ne2-clause-unnamed-2 known =
+  elim (known.after-if-idx-len-2.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem w.deref.result.now known.node_idx-idx.result w.element-value.value 0 w.element-value.is in
+      grind_qf
+  ]
+
+pub impl-BuddyAllocator-dealloc-returns-clause-unnamed-2 : impl-BuddyAllocator-dealloc-returns-clause-unnamed-2-goal
+impl-BuddyAllocator-dealloc-returns-clause-unnamed-2 known =
+  let hg = get_or_of_get_elem known.deref.result.now known.node_idx-idx.result known.element-value.value 0 known.element-value.is in
+  elim (known.after-if-final_order-mo.branch) [
+    | inl w ↦
+      elim (w.if-final_idx-len.branch) [
+        | inl wf ↦
+          elim (w.if-final_order-len.branch) [
+            | inl w3 ↦
+              let hg2 = get_or_of_get_elem w3.deref_mut-then-final_order-len.result.old known.coalesce_up-final_order.result.0 w3.element-value-3.value [] w3.element-value-3.is in
+              grind_qf
+            | inr w3 ↦ grind_qf
+          ]
+        | inr wf ↦
+          elim (w.if-final_order-len.branch) [
+            | inl w3 ↦
+              let hg2 = get_or_of_get_elem w3.deref_mut-then-final_order-len.result.old known.coalesce_up-final_order.result.0 w3.element-value-3.value [] w3.element-value-3.is in
+              grind_qf
+            | inr w3 ↦ grind_qf
+          ]
+      ]
+    | inr w ↦
+      elim (w.not-then-final_order-mo.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦ grind_qf
+      ]
+  ]
+
+pub impl-BuddyAllocator-is_allocated-returns : impl-BuddyAllocator-is_allocated-returns-goal
+impl-BuddyAllocator-is_allocated-returns known =
+  elim (known.after-if-idx-len.branch) [
+    | inl w ↦
+      let hg = get_or_of_get_elem w.deref.result.now known.node_idx-idx.result w.element-value.value 0 w.element-value.is in
+      grind_qf
+    | inr w ↦
+      elim (w.not-then-idx-len.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦
+          let hg = get_or_of_get_elem w2.deref.result.now known.node_idx-idx.result w2.element-value.value 0 w2.element-value.is in
+          grind_qf
+      ]
+  ]

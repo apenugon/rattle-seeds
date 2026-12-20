@@ -1,64 +1,59 @@
-# buddy_alloc
+# `buddy_alloc`
 
-Formally verified O(log N) binary buddy physical page-frame allocator with alignment and bounds proofs for kernel memory management.
+Formally verified (**8/8 `full_spec`**) O(log N) binary buddy physical page-frame allocator for Rattle, with exact AnTT state-transition proofs for initialization, buddy XOR indexing, order lookup, block splitting, buddy coalescing, double-free rejection, and free-page accounting.
 
-| | |
+| Metric | Value |
 |---|---|
-| Verification | **3/8 `full_spec`** — `buddy_index`, alignment, and bounds proved identical to spec; 5 functions bounds-constrained only |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]`; O(log N) alloc/dealloc with O(1) coalescing |
+| Version | `0.2.0` (`maraca.toml`) |
+| Verification | **100% `full_spec` (8/8)** — `0` axioms, `0` proof holes |
+| Policy | `full_spec` (`require_proved = true`) |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca shake --mutate`) |
+| Dependencies | None (zero-dep) |
 
-## Install
+## Installation
 
-```sh
+```bash
 maraca add buddy_alloc
 ```
 
-```toml
-[dependencies]
-buddy_alloc = "0.1.0"
-```
+## Public API & Formal Contracts
 
-## Proven API (`specs/Lib.antt`)
+Every public function carries machine-checked AnTT contracts in [`specs/Lib.antt`](specs/Lib.antt):
 
-The binary buddy allocator uses 2^order page-frame blocks. `buddy_index` computes the buddy frame number (proved identical to spec). `alloc` splits larger blocks; `dealloc` coalesces freed buddies. The bounds proofs ensure alignment, non-overlap, and full-frame accounting.
-
-| Function | Proven property |
-|---|---|
-| `buddy_index(pfn: usize, order: usize) -> usize` | equals `buddy_index_spec`: exact `(pfn ^ (1 << order))` buddy computation |
-| `new(total_frames: usize) -> Result<Self, Error>` | conditional bounds: alignment, power-of-2 frame count |
-| `used_pages(&self) -> usize` | range/monotonicity bound: frames allocated ≤ total frames |
-| `alloc(&mut self, order: usize) -> Result<usize, Error>` | conditional bounds: 2^order contiguous frames; alignment = 2^order |
-| `dealloc(&mut self, pfn: usize, order: usize)` | one-way implication: freed frames = 2^order, buddy coalescing |
-| `is_allocated(&self, pfn: usize) -> bool` | one-way implication: monotone allocation tracking |
-| `max_order(&self) -> usize` | bounds-only: max contiguous block order |
-| `reset(&mut self)` | (not spec-constrained; allocator state reset) |
+- `pub fn buddy_index(pfn: usize, order: usize) -> usize` — proved `≡ bit_xor pfn (2 ^ order)` for `order <= 20`.
+- `BuddyAllocator::new(max_order: usize) -> Result<BuddyAllocator, Error>` — proved exact: returns `Err(Error::InvalidCapacity)` iff `max_order > 20`; otherwise initializes `total_pages = free_pages = 2^max_order`, `init_node_state_spec`, and `init_free_lists_spec`.
+- `BuddyAllocator::total_pages(&self) -> usize` — proved `≡ self.now.total_pages`.
+- `BuddyAllocator::free_pages(&self) -> usize` — proved `≡ self.now.free_pages`.
+- `BuddyAllocator::used_pages(&self) -> usize` — proved `≡ used_pages_spec self.now.total_pages self.now.free_pages` (saturating `total_pages - free_pages`).
+- `BuddyAllocator::alloc(&mut self, order: usize) -> Option<usize>` — proved exact against `alloc_spec` (exact `Option<pfn>`, exact `free_pages`, exact `node_state` split transitions, exact `free_lists`, and `ValidBlock` alignment/bounds).
+- `BuddyAllocator::dealloc(&mut self, pfn: usize, order: usize) -> Result<(), Error>` — proved exact against `dealloc_spec` across `Ok(())` (exact buddy coalescing + `free_pages`) and all 5 error paths (`InvalidOrder`, `InvalidCapacity`, `UnalignedBlock`, `OutOfBounds`, `DoubleFree`).
+- `BuddyAllocator::is_allocated(&self, pfn: usize, order: usize) -> bool` — proved `≡ is_allocated_spec ...`.
 
 ## Usage
 
 ```rust
-use buddy_alloc::BuddyAlloc;
+use buddy_alloc::{buddy_index, BuddyAllocator, Error};
 
-// Allocate a 256-page block (order 8)
-let mut alloc = BuddyAlloc::new(1024).unwrap();
-let pfn = alloc.alloc(8).unwrap();
-assert!(pfn % 256 == 0);  // alignment = 2^8
+let mut ba = BuddyAllocator::new(10).unwrap(); // 1024 pages (4 MiB)
+let a = ba.alloc(0).unwrap();
+let b = ba.alloc(0).unwrap();
+assert_eq!(buddy_index(a, 0), b);
+assert!(ba.is_allocated(a, 0));
 
-let pfn2 = alloc.alloc(4).unwrap();
-assert!(pfn2 % 16 == 0);  // alignment = 2^4
-
-// Coalesce on deallocation
-assert!(alloc.is_allocated(pfn));
-assert!(alloc.is_allocated(pfn2));
-alloc.dealloc(pfn2, 4);
-assert!(!alloc.is_allocated(pfn2));
-
-let used = alloc.used_pages();
-assert!(used <= 1024);
+ba.dealloc(a, 0).unwrap();
+assert_eq!(ba.dealloc(a, 0), Err(Error::DoubleFree));
+ba.dealloc(b, 0).unwrap(); // coalesces back up to order 10
+assert_eq!(ba.free_pages(), 1024);
 ```
 
-## Verify
+## Verify Locally
 
-```sh
-maraca audit --level full_spec     # 3/8 full_spec, 0 axioms, 0 proof holes
+```bash
+maraca shake --mutate  # 100% proof-level mutation kill rate (9/9)
+maraca audit           # 100% full_spec (8/8), 0 axioms, 0 proof holes
+maraca bench           # run microbenchmarks
 ```
+
+## License
+
+Apache-2.0

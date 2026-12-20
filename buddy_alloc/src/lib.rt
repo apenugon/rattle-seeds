@@ -1,21 +1,27 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified O(log N) binary buddy physical page-frame allocator.
+//! Formally verified (`8/8 full_spec`) O(log N) binary buddy physical page-frame allocator.
 //!
 //! Uses a flat implicit binary tree of order-indexed free-list bit-states (zero heap allocation
 //! during `alloc`/`dealloc`, zero pointer chasing, O(1) buddy XOR lookup `pfn ^ (1 << order)`).
-//! Every public function carries machine-checked AnTT contracts (`0` axioms, `0` proof holes).
+//! Every public function carries complete AnTT value-level state-transition contracts
+//! (`0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
 use std::vec::Vec;
 
+ghost { from Rattle.buddy_alloc.types use BuddyAllocator, Error };
 ghost {
-    from Rattle.buddy_alloc.specs use MaxOrder, ValidOrder, ValidBlock, buddy_spec
+    from Rattle.buddy_alloc.specs use
+        DeallocOutcome, MaxOrder, ValidBlock, ValidOrder,
+        alloc_spec, buddy_spec, coalesce_up_steps, dealloc_spec,
+        find_free_steps, init_free_lists_spec, init_node_state_spec,
+        is_allocated_spec, node_idx_spec, pop_valid_steps,
+        split_down_steps, used_pages_spec
 };
-ghost { from Rattle.buddy_alloc.types use BuddyAllocator };
 
 pub const MAX_ORDER: usize = 20;
 
@@ -61,11 +67,165 @@ fn node_idx(max_order: usize, order: usize, pfn: usize) -> usize
     requires { order ≤ max_order }
     requires { max_order ≤ 20 }
     requires { pfn < 1048576 }
+    ensures { result ≡ node_idx_spec max_order order pfn }
 {
     let level = max_order - order;
     let base = pow2_order(level);
     let block = pow2_order(order);
     base + (pfn / block)
+}
+
+#[total]
+#[inline(always)]
+fn pop_valid_free(
+    mo: usize,
+    cur_o: usize,
+    ns: &[u8],
+    fl: &mut Vec<usize>,
+) -> Option<usize>
+    requires { cur_o ≤ mo }
+    requires { mo ≤ 20 }
+    ensures {
+        (result, fl.new) ≡ pop_valid_steps (length fl.old) mo cur_o ns.now fl.old
+    }
+{
+    let expected = pow2_order(mo);
+    let cur_blk = pow2_order(cur_o);
+    let mut rem = fl.len();
+    while rem > 0 {
+        rem -= 1;
+        match fl.pop() {
+            None => return None,
+            Some(cand) => {
+                if cand < expected && (cand % cur_blk) == 0 {
+                    let idx = node_idx(mo, cur_o, cand);
+                    if idx < ns.len() && ns[idx] == 1 {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[total]
+#[inline(always)]
+fn find_free_block(
+    mo: usize,
+    order: usize,
+    ns: &[u8],
+    fls: &mut Vec<Vec<usize>>,
+) -> Option<(usize, usize)>
+    requires { order ≤ mo }
+    requires { mo ≤ 20 }
+    ensures {
+        (result, fls.new) ≡ find_free_steps (mo - order + 1) mo order ns.now fls.old
+    }
+{
+    let mut cur_o = order;
+    let mut rem = mo - order + 1;
+    while rem > 0 {
+        rem -= 1;
+        if cur_o > mo || cur_o >= fls.len() {
+            return None;
+        }
+        if let Some(cand) = pop_valid_free(mo, cur_o, ns, &mut fls[cur_o]) {
+            return Some((cur_o, cand));
+        }
+        cur_o += 1;
+    }
+    None
+}
+
+#[total]
+#[inline(always)]
+fn split_down(
+    mo: usize,
+    found_order: usize,
+    target_order: usize,
+    pfn: usize,
+    ns: &mut Vec<u8>,
+    fls: &mut Vec<Vec<usize>>,
+)
+    requires { target_order ≤ found_order }
+    requires { found_order ≤ mo }
+    requires { mo ≤ 20 }
+    requires { pfn < 2 ^ mo }
+    ensures {
+        (ns.new, fls.new) ≡ split_down_steps (found_order - target_order) mo found_order pfn ns.old fls.old
+    }
+    ensures { length ns.new ≡ length ns.old }
+    ensures { length fls.new ≡ length fls.old }
+{
+    let expected = pow2_order(mo);
+    let mut o = found_order;
+    let mut rem = found_order - target_order;
+    while rem > 0 {
+        rem -= 1;
+        if o == 0 || o > mo {
+            return;
+        }
+        let parent_idx = node_idx(mo, o, pfn);
+        if parent_idx < ns.len() {
+            ns[parent_idx] = 0;
+        }
+        o -= 1;
+        let half = pow2_order(o);
+        if pfn + half < expected {
+            let right_pfn = pfn + half;
+            let right_idx = node_idx(mo, o, right_pfn);
+            if right_idx < ns.len() {
+                ns[right_idx] = 1;
+            }
+            if o < fls.len() {
+                fls[o].push(right_pfn);
+            }
+        }
+    }
+}
+
+#[total]
+#[inline(always)]
+fn coalesce_up(
+    mo: usize,
+    start_order: usize,
+    start_pfn: usize,
+    ns: &mut Vec<u8>,
+) -> (usize, usize)
+    requires { start_order ≤ mo }
+    requires { mo ≤ 20 }
+    requires { start_pfn < 2 ^ mo }
+    ensures {
+        (result.0, result.1, ns.new) ≡ coalesce_up_steps (mo - start_order) mo start_order start_pfn ns.old
+    }
+    ensures { result.0 ≤ mo }
+    ensures { result.1 < 2 ^ mo }
+    ensures { length ns.new ≡ length ns.old }
+{
+    let expected = pow2_order(mo);
+    let mut cur_o = start_order;
+    let mut cur_pfn = start_pfn;
+    let mut rem = mo - start_order;
+    while rem > 0 {
+        rem -= 1;
+        if cur_o >= mo {
+            return (cur_o, cur_pfn);
+        }
+        let step = pow2_order(cur_o);
+        let b_pfn = cur_pfn ^ step;
+        if b_pfn >= expected {
+            return (cur_o, cur_pfn);
+        }
+        let b_idx = node_idx(mo, cur_o, b_pfn);
+        if b_idx >= ns.len() || ns[b_idx] != 1 {
+            return (cur_o, cur_pfn);
+        }
+        ns[b_idx] = 0;
+        cur_pfn = if cur_pfn < b_pfn { cur_pfn } else { b_pfn };
+        cur_o += 1;
+    }
+    (cur_o, cur_pfn)
 }
 
 /// O(log N) binary buddy physical page-frame allocator managing `2^max_order` pages.
@@ -83,8 +243,16 @@ impl BuddyAllocator {
     #[total]
     pub fn new(max_order: usize) -> Result<BuddyAllocator, Error>
         ensures {
-            (a : BuddyAllocator) → result ≡ Ok a →
-            (a.total_pages ≡ 2 ^ max_order) × (a.free_pages ≡ a.total_pages) × (a.max_order ≡ max_order)
+            elim result [
+              | Err e ↦ (MaxOrder < max_order) × (e ≡ Error.InvalidCapacity)
+              | Ok a ↦
+                  (max_order ≤ MaxOrder)
+                  × (a.total_pages ≡ 2 ^ max_order)
+                  × (a.free_pages ≡ 2 ^ max_order)
+                  × (a.max_order ≡ max_order)
+                  × (a.node_state ≡ init_node_state_spec max_order)
+                  × (a.free_lists ≡ init_free_lists_spec max_order)
+            ]
         }
     {
         if max_order > MAX_ORDER {
@@ -95,12 +263,12 @@ impl BuddyAllocator {
         let mut node_state = vec![0u8; tree_len];
         node_state[1] = 1;
         let mut free_lists: Vec<Vec<usize>> = Vec::with_capacity(max_order + 1);
-        for _ in 0..=max_order {
+        let mut i: usize = 0;
+        while i <= max_order {
             free_lists.push(Vec::new());
+            i += 1;
         }
-        if max_order < free_lists.len() {
-            free_lists[max_order].push(0);
-        }
+        free_lists[max_order].push(0);
         Ok(BuddyAllocator {
             total_pages,
             max_order,
@@ -129,18 +297,27 @@ impl BuddyAllocator {
     #[total]
     #[inline(always)]
     pub fn used_pages(&self) -> usize
-        ensures { result + self.now.free_pages ≤ self.now.total_pages ⊎ self.now.total_pages < self.now.free_pages }
+        ensures { result ≡ used_pages_spec self.now.total_pages self.now.free_pages }
     {
         self.total_pages.saturating_sub(self.free_pages)
     }
 
     /// Allocate a contiguous aligned block of `2^order` pages in O(log N) time.
+    /// Proved exact against `alloc_spec` (exact returned `Option<pfn>`, exact `free_pages`,
+    /// exact `node_state` tree transitions, exact `free_lists`, and `ValidBlock` alignment/bounds).
     #[total]
     #[inline]
     pub fn alloc(&mut self, order: usize) -> Option<usize>
         ensures {
-            (pfn : ℕ) → result ≡ Some pfn →
-            (order ≤ self.old.max_order) × ValidBlock self.old.total_pages pfn order
+            (result, self.new.free_pages, self.new.node_state, self.new.free_lists)
+            ≡ alloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists order
+        }
+        ensures { (self.new.total_pages ≡ self.old.total_pages) × (self.new.max_order ≡ self.old.max_order) }
+        ensures {
+            elim result [
+              | None ↦ ⊤
+              | Some pfn ↦ (order ≤ self.old.max_order) × ValidBlock self.old.total_pages pfn order
+            ]
         }
     {
         let mo = self.max_order;
@@ -159,37 +336,10 @@ impl BuddyAllocator {
             return None;
         }
 
-        let mut found_order: usize = mo + 1;
-        let mut found_pfn: usize = 0;
-        let span = mo - order;
-        for delta in 0..=span {
-            let cur_o = order.saturating_add(delta);
-            if cur_o > mo || cur_o >= self.free_lists.len() {
-                break;
-            }
-            let cur_blk = pow2_order(cur_o);
-            let max_pops = self.free_lists[cur_o].len();
-            let mut got = false;
-            for _ in 0..max_pops {
-                if cur_o >= self.free_lists.len() {
-                    break;
-                }
-                if let Some(cand) = self.free_lists[cur_o].pop() {
-                    if cand < expected_total && (cand % cur_blk) == 0 {
-                        let idx = node_idx(mo, cur_o, cand);
-                        if idx < self.node_state.len() && self.node_state[idx] == 1 {
-                            found_order = cur_o;
-                            found_pfn = cand;
-                            got = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if got {
-                break;
-            }
-        }
+        let (found_order, found_pfn) = match find_free_block(mo, order, self.node_state.as_slice(), &mut self.free_lists) {
+            Some(pair) => pair,
+            None => return None,
+        };
 
         if found_order > mo || found_order < order || found_pfn >= expected_total {
             return None;
@@ -198,47 +348,42 @@ impl BuddyAllocator {
             return None;
         }
 
-        // Split down from found_order to requested order
-        let mut o = found_order;
-        let pfn = found_pfn;
-        let splits = found_order - order;
-        for _ in 0..splits {
-            if o <= order || o > mo {
-                break;
-            }
-            let parent_idx = node_idx(mo, o, pfn);
-            if parent_idx < self.node_state.len() {
-                self.node_state[parent_idx] = 0;
-            }
-            o -= 1;
-            let half = pow2_order(o);
-            if pfn + half < expected_total {
-                let right_pfn = pfn + half;
-                let right_idx = node_idx(mo, o, right_pfn);
-                if right_idx < self.node_state.len() {
-                    self.node_state[right_idx] = 1;
-                }
-                if o < self.free_lists.len() {
-                    self.free_lists[o].push(right_pfn);
-                }
-            }
-        }
+        split_down(mo, found_order, order, found_pfn, &mut self.node_state, &mut self.free_lists);
 
-        let alloc_idx = node_idx(mo, order, pfn);
+        let alloc_idx = node_idx(mo, order, found_pfn);
         if alloc_idx < self.node_state.len() {
             self.node_state[alloc_idx] = 2;
         }
-        self.free_pages = self.free_pages.saturating_sub(block_pages);
-        Some(pfn)
+        self.free_pages = self.free_pages - block_pages;
+        Some(found_pfn)
     }
 
     /// Free an allocated block `(pfn, order)` and coalesce free buddies up the tree in O(log N) time.
+    /// Proved exact against `dealloc_spec` across all success and error paths.
     #[total]
     #[inline]
     pub fn dealloc(&mut self, pfn: usize, order: usize) -> Result<(), Error>
+        requires { self.old.free_pages + 1048576 < 2 ^ usize_bits }
+        ensures { (self.new.total_pages ≡ self.old.total_pages) × (self.new.max_order ≡ self.old.max_order) }
         ensures {
-            result ≡ Ok tt →
-            (order ≤ self.old.max_order) × ValidBlock self.old.total_pages pfn order
+            elim result [
+              | Ok _ ↦
+                  (dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order
+                   ≡ DeallocOutcome.DeOk self.new.free_pages self.new.node_state self.new.free_lists)
+                  × (order ≤ self.old.max_order)
+                  × ValidBlock self.old.total_pages pfn order
+              | Err e ↦
+                  (self.new.free_pages ≡ self.old.free_pages)
+                  × (self.new.node_state ≡ self.old.node_state)
+                  × (self.new.free_lists ≡ self.old.free_lists)
+                  × elim e [
+                      | Error.InvalidOrder ↦ dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order ≡ DeallocOutcome.DeInvalidOrder
+                      | Error.InvalidCapacity ↦ dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order ≡ DeallocOutcome.DeInvalidCapacity
+                      | Error.UnalignedBlock ↦ dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order ≡ DeallocOutcome.DeUnalignedBlock
+                      | Error.OutOfBounds ↦ dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order ≡ DeallocOutcome.DeOutOfBounds
+                      | Error.DoubleFree ↦ dealloc_spec self.old.total_pages self.old.max_order self.old.free_pages self.old.node_state self.old.free_lists pfn order ≡ DeallocOutcome.DeDoubleFree
+                    ]
+            ]
         }
     {
         let mo = self.max_order;
@@ -264,37 +409,18 @@ impl BuddyAllocator {
             return Err(Error::DoubleFree);
         }
 
-        let mut cur_pfn = pfn;
-        let mut cur_order = order;
         self.node_state[idx] = 0;
-        let max_merges = mo - order;
-        for _ in 0..max_merges {
-            if cur_order >= mo {
-                break;
-            }
-            let step = pow2_order(cur_order);
-            let b_pfn = cur_pfn ^ step;
-            if b_pfn >= expected_total {
-                break;
-            }
-            let b_idx = node_idx(mo, cur_order, b_pfn);
-            if b_idx >= self.node_state.len() || self.node_state[b_idx] != 1 {
-                break;
-            }
-            self.node_state[b_idx] = 0;
-            cur_pfn &= !step;
-            cur_order += 1;
-        }
-        if cur_order <= mo && cur_pfn < expected_total {
-            let final_idx = node_idx(mo, cur_order, cur_pfn);
+        let (final_order, final_pfn) = coalesce_up(mo, order, pfn, &mut self.node_state);
+        if final_order <= mo && final_pfn < expected_total {
+            let final_idx = node_idx(mo, final_order, final_pfn);
             if final_idx < self.node_state.len() {
                 self.node_state[final_idx] = 1;
             }
-            if cur_order < self.free_lists.len() {
-                self.free_lists[cur_order].push(cur_pfn);
+            if final_order < self.free_lists.len() {
+                self.free_lists[final_order].push(final_pfn);
             }
         }
-        self.free_pages = self.free_pages.saturating_add(block_pages);
+        self.free_pages = self.free_pages + block_pages;
         Ok(())
     }
 
@@ -303,8 +429,7 @@ impl BuddyAllocator {
     #[inline(always)]
     pub fn is_allocated(&self, pfn: usize, order: usize) -> bool
         ensures {
-            result ≡ true →
-            (order ≤ self.now.max_order) × ValidBlock self.now.total_pages pfn order
+            result ≡ is_allocated_spec self.now.total_pages self.now.max_order self.now.node_state pfn order
         }
     {
         let mo = self.max_order;
@@ -329,12 +454,14 @@ pub fn test_buddy_alloc_split_and_coalesce() {
     let mut ba = BuddyAllocator::new(10).unwrap();
     assert_eq!(ba.total_pages(), 1024);
     assert_eq!(ba.free_pages(), 1024);
+    assert_eq!(ba.used_pages(), 0);
 
     let a = ba.alloc(0).unwrap();
     let b = ba.alloc(0).unwrap();
     assert_eq!(buddy_index(a, 0), b);
     assert_eq!(buddy_index(b, 0), a);
     assert_eq!(ba.free_pages(), 1022);
+    assert_eq!(ba.used_pages(), 2);
     assert!(ba.is_allocated(a, 0));
 
     ba.dealloc(a, 0).unwrap();
@@ -345,7 +472,9 @@ pub fn test_buddy_alloc_split_and_coalesce() {
     let full = ba.alloc(10).unwrap();
     assert_eq!(full, 0);
     assert_eq!(ba.free_pages(), 0);
+    assert_eq!(ba.used_pages(), 1024);
     assert_eq!(ba.alloc(0), None);
     ba.dealloc(full, 10).unwrap();
     assert_eq!(ba.free_pages(), 1024);
+    assert_eq!(BuddyAllocator::new(21).is_err(), true);
 }
