@@ -1,0 +1,129 @@
+#![targets("x86_64-linux")]
+
+use siphash::{siphash13, siphash24, siphash24_u64};
+use std::time::Instant;
+
+const ITERS_64B: u64 = 200000;
+const ITERS_1KB: u64 = 20000;
+const ITERS_U64: u64 = 1000000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_siphash24_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let k0: u64 = 0x0706_0504_0302_0100;
+    let k1: u64 = 0x0f0e_0d0c_0b0a_0908;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(siphash24(k0, k1, data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("siphash24_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_siphash13_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let k0: u64 = 0x0706_0504_0302_0100;
+    let k1: u64 = 0x0f0e_0d0c_0b0a_0908;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(siphash13(k0, k1, data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("siphash13_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_siphash24_u64() {
+    let k0: u64 = 0x0706_0504_0302_0100;
+    let k1: u64 = 0x0f0e_0d0c_0b0a_0908;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U64 {
+        acc = acc.wrapping_add(siphash24_u64(k0, k1, i));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("siphash24_u64", ns, ITERS_U64);
+}
+
+#[unconfined]
+fn bench_siphash24_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let k0: u64 = 0x0706_0504_0302_0100;
+    let k1: u64 = 0x0f0e_0d0c_0b0a_0908;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(siphash24(k0, k1, data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("siphash24_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_siphash13_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let k0: u64 = 0x0706_0504_0302_0100;
+    let k1: u64 = 0x0f0e_0d0c_0b0a_0908;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(siphash13(k0, k1, data.as_slice()));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("siphash13_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_siphash24_64b();
+    bench_siphash13_64b();
+    bench_siphash24_u64();
+    bench_siphash24_1kb();
+    bench_siphash13_1kb();
+}

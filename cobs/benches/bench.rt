@@ -1,0 +1,231 @@
+#![targets("x86_64-linux")]
+
+use cobs::{decode, decode_framed, encode, encode_framed};
+use std::time::Instant;
+
+const ITERS_64B: u64 = 100000;
+const ITERS_1KB: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    data[8] = 0;
+    data[23] = 0;
+    data[40] = 0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        data[0] = (i & 0xff) as u8;
+        let encoded = encode(data.as_slice());
+        acc = acc.wrapping_add(encoded.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_decode_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    data[8] = 0;
+    data[23] = 0;
+    data[40] = 0;
+    let encoded = encode(data.as_slice());
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_64B {
+        match decode(encoded.as_slice()) {
+            Some(d) => acc = acc.wrapping_add(d.len() as u64).wrapping_add(d[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_encode_framed_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    data[8] = 0;
+    data[23] = 0;
+    data[40] = 0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        data[0] = (i & 0xff) as u8;
+        let frame = encode_framed(data.as_slice());
+        acc = acc.wrapping_add(frame.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_framed_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_decode_framed_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    data[8] = 0;
+    data[23] = 0;
+    data[40] = 0;
+    let frame = encode_framed(data.as_slice());
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_64B {
+        match decode_framed(frame.as_slice()) {
+            Some(d) => acc = acc.wrapping_add(d.len() as u64).wrapping_add(d[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_framed_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_encode_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    data[100] = 0;
+    data[255] = 0;
+    data[512] = 0;
+    data[777] = 0;
+    data[900] = 0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        let encoded = encode(data.as_slice());
+        acc = acc.wrapping_add(encoded.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_decode_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    data[100] = 0;
+    data[255] = 0;
+    data[512] = 0;
+    data[777] = 0;
+    data[900] = 0;
+    let encoded = encode(data.as_slice());
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_1KB {
+        match decode(encoded.as_slice()) {
+            Some(d) => acc = acc.wrapping_add(d.len() as u64).wrapping_add(d[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_encode_framed_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    data[100] = 0;
+    data[255] = 0;
+    data[512] = 0;
+    data[777] = 0;
+    data[900] = 0;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        let frame = encode_framed(data.as_slice());
+        acc = acc.wrapping_add(frame.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_framed_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_decode_framed_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    data[100] = 0;
+    data[255] = 0;
+    data[512] = 0;
+    data[777] = 0;
+    data[900] = 0;
+    let frame = encode_framed(data.as_slice());
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_1KB {
+        match decode_framed(frame.as_slice()) {
+            Some(d) => acc = acc.wrapping_add(d.len() as u64).wrapping_add(d[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_framed_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_64b();
+    bench_decode_64b();
+    bench_encode_framed_64b();
+    bench_decode_framed_64b();
+    bench_encode_1kb();
+    bench_decode_1kb();
+    bench_encode_framed_1kb();
+    bench_decode_framed_1kb();
+}
