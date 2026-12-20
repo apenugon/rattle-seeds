@@ -6,7 +6,9 @@ Formally verified RFC 4648 standard Base64 SIMD (`VPSHUFB`) encoder and decoder,
 |---|---|
 | Verification | **100% `full_spec` (8/8)** — every public function proved byte-for-byte equal to the exact RFC 4648 spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (7/7, `maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (7/7, `maraca audit --mutate`) |
+| Tests | 10/10 passing (`maraca verify`) |
+| Version | `0.4.0` |
 | Runtime | zero `unsafe`; SIMD fast path: 357 ns/1KB encode, 488 ns/1KB decode |
 
 ## Install
@@ -65,6 +67,7 @@ assert_eq!(decode(b"Zm9==="), Err(Error::InvalidPadding));
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate (7/7)
-maraca audit --level full_spec     # 100% full_spec (8/8), 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (7/7)
+maraca audit                        # 8/8 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 10/10 test passing
 ```

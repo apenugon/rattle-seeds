@@ -1,15 +1,20 @@
 # atoi
 
-**100% mathematically spec-verified** (`6/6 full_spec`, `0` axioms, `0` holes, `6/6` proof-level mutants killed = `100.0%`) SWAR 8-digit-at-a-time decimal & hex integer parser for Rattle. 64-bit SWAR folding is **proved bit-for-bit identical** to textbook digit-by-digit decimal arithmetic — 3 multiplications for 8 digits instead of 8 serial `mul 10` iterations.
+Formally verified SWAR 8-digit-at-a-time decimal and hex integer parser. 64-bit SWAR folding is **proved bit-for-bit identical** to textbook digit-by-digit decimal arithmetic. Zero `unsafe`, zero axioms, zero proof holes.
+
+| | |
+|---|---|
+| Version | `0.2.0` |
+| Verification | **6/6 `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (6/6, `maraca audit --mutate`) |
+| Tests | 1/1 passing (`maraca verify`) |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Highlights
 
-- **Formally Proved 64-bit SWAR 8-Digit Decimal Parser:** `parse_8_digits_swar` uses 3 SWAR multiplications (`*10`, `*100`, `*10000`) and 3 masks (`0x0F0F...`, `0x00FF...`, `0x0000_FFFF...`) to fold 8 ASCII digits in a single `u64`, machine-checked equal to `dec_val8` in AnTT.
-- **Exact Overflow & Sign Semantics:**
-  - `parse_u64` proved equal to `parse_u64_spec`: digit-by-digit `acc * 10 + d` with the exact `U64_MAX_SPEC = 18446744073709551615` bound (accepts `u64::MAX`, rejects `18446744073709551616`).
-  - `parse_i64` proved equal to `parse_i64_spec` over ℤ with `-`/`+` sign handling and the exact `i64::MIN = -2^63` edge case.
-  - `parse_u32`/`parse_i32` proved equal to their specs by exact range-check on the 64-bit result.
-  - `parse_hex_u64` proved equal to `parse_hex_u64_spec`: `0..=9`, `a..=f`, `A..=F`, no `0x` prefix, `U64_MAX_SPEC` overflow guard.
+- **SWAR 8-Digit Decimal Parser:** `parse_8_digits_swar` folds 8 ASCII digits via 3 SWAR multiplications, machine-checked equal to `dec_val8` in AnTT.
+- **Exact Overflow & Sign Semantics:** `parse_u64`/`parse_i64` proved equal to their specs with exact `u64::MAX`/`i64::MIN` edge cases; `parse_u32`/`parse_i32` via range-check; `parse_hex_u64` with no `0x` prefix and overflow guard.
 
 ## Quick Start
 
@@ -59,15 +64,6 @@ assert_eq!(parse_i32(b"-2147483648"), Some(i32::MIN));
 // Hex (no 0x prefix)
 assert_eq!(parse_hex_u64(b"DeadBeef01234567"), Some(0xdeadbeef01234567));
 ```
-
-## Verification Summary
-
-| Metric | Result |
-|---|---|
-| Policy Level | `full_spec` (`6/6` public functions — **100% Fully Spec-Verified**) |
-| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
-| Proof Mutation Testing | `6/6` mutants killed (`100.0%`) via `maraca audit --mutate` |
-| Unit Tests | `1/1` passing |
 
 ## Verify
 

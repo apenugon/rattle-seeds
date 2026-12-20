@@ -64,4 +64,5 @@ assert!(decode(b"MZXW6YT8").is_none());   // '8' not in Std Base32
 ```sh
 maraca audit --mutate               # 100% proof-level mutation kill rate (9/9)
 maraca audit                        # 9/9 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 3/3 test passing
 ```

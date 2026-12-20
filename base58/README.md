@@ -63,4 +63,5 @@ assert_eq!(decode_u64(b""), None);              // empty rejected
 ```sh
 maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
 maraca audit                        # 9/9 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 4/4 test passing
 ```

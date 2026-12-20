@@ -65,4 +65,5 @@ assert!(!validate_bencode(b"i42eX"));           // trailing garbage
 ```sh
 maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
 maraca audit                        # 8/8 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 1/1 test passing
 ```

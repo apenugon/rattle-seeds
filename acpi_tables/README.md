@@ -1,6 +1,15 @@
 # acpi_tables
 
-**100% mathematically spec-verified** (`6/6 full_spec`) ACPI firmware table parser: RSDP (v1/v2), 36-byte SDT header, MADT (APIC interrupt controller), and MCFG (PCIe ECAM) — with an exact mod-256 byte-sum checksum proved against `acpi_checksum_spec` in `specs/Lib.antt`.
+Formally verified ACPI RSDP (v1/v2), SDT header, MADT (APIC), and MCFG (PCIe ECAM) firmware table parser with exact mod-256 checksum verification. Zero `unsafe`, zero axioms, zero proof holes.
+
+| | |
+|---|---|
+| Version | `0.2.0` |
+| Verification | **6/6 `full_spec`** — every public function proved byte-for-byte equal to the exact spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (6/6, `maraca audit --mutate`) |
+| Tests | 1/1 passing (`maraca verify`) |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Highlights
 
@@ -55,7 +64,9 @@ match parse_rsdp(&rsdp_bytes) {
 ## Verify
 
 ```sh
-maraca audit    # 6/6 full_spec — Fully Spec-Verified, PASSED
+maraca audit --mutate               # 100% proof-level mutation kill rate (6/6)
+maraca audit                        # 6/6 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 1/1 test passing
 ```
 
 ## License

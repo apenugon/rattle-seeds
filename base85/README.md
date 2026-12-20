@@ -66,4 +66,5 @@ assert!(ascii85_decode(b"uuuuu").is_none()); // u32 overflow rejected
 ```sh
 maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
 maraca audit                        # 10/10 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 2/2 test passing
 ```

@@ -1,6 +1,15 @@
 # align_math
 
-**100% mathematically spec-verified** (`12/12 full_spec`) kernel page, cache-line, and DMA address alignment plus memory-region arithmetic: alignment predicates, overflow-checked rounding, PFN conversion, interval overlap/containment, and PCIe DMA boundary-crossing checks. Zero dependencies, zero `unsafe`, every function `#[total]`.
+Formally verified kernel page, cache-line, and DMA address alignment plus memory-region arithmetic: alignment predicates, overflow-checked rounding, PFN conversion, interval overlap/containment, and PCIe DMA boundary-crossing checks. Zero dependencies, zero `unsafe`, every function `#[total]`.
+
+| | |
+|---|---|
+| Version | `0.2.0` |
+| Verification | **12/12 `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (17/17, `maraca audit --mutate`) |
+| Tests | 2/2 passing (`maraca verify`) |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Highlights
 
@@ -56,7 +65,9 @@ assert!(dma_crosses_boundary(0xFFE, 0x40, 4096));
 ## Verify
 
 ```sh
-maraca audit    # 12/12 full_spec — Fully Spec-Verified, PASSED
+maraca audit --mutate               # 100% proof-level mutation kill rate (17/17)
+maraca audit                        # 12/12 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 2/2 test passing
 ```
 
 ## License

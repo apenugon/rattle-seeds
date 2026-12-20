@@ -70,4 +70,5 @@ assert_eq!(U256::from_u64(42).cmp_val(&U256::from_u128(1u128 << 64)), -1);
 ```sh
 maraca audit --mutate               # 100% proof-level mutation kill rate (4/4)
 maraca audit                        # 17/17 full_spec, 0 axioms, 0 proof holes, PASSED ✓
+maraca verify                       # VERIFIED ✔, 9/9 test passing
 ```
