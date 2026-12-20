@@ -54,7 +54,7 @@ assert_eq!(h.finalize(), crc64_nvme(b"123456789"));
 let _ = crc64_nvme_bytes_be(b"payload");
 
 // CRC-64/XZ (ECMA-182)
-assert_eq!(crc64_xz(b"123456789"), 0x995dc9bb6a8310c7);
+assert_eq!(crc64_xz(b"123456789"), 0x995d_c9bb_df19_39fa);
 ```
 
 ## Verification Summary
@@ -76,7 +76,4 @@ maraca audit --mutate       # 100% proof-level mutation kill rate (11/11)
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
-## License
-
-Apache-2.0 (declared in [`maraca.toml`](maraca.toml)).
+Apache-2.0 — see [LICENSE](../LICENSE).

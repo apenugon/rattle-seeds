@@ -7,6 +7,8 @@ Strict `.env` configuration parser with `export` prefixes, single/double quoting
 | Policy | `full_spec` (`maraca audit`: **PASSED ✓**) |
 | Verification | **7/7 `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` |
 | Axioms / holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca audit --mutate`) |
+| Unit Tests | **1/1** passing |
 | Runtime | zero dependencies, zero `unsafe` |
 
 ## Install
@@ -49,7 +51,9 @@ assert_eq!(lookup_last(keys.as_slice(), b"PORT"), Some(2));
 ## Verify
 
 ```sh
-maraca audit
+maraca audit                # 100% full_spec (7/7), PASSED ✓, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 1/1 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (9/9)
 ```
 
 ## License

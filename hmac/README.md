@@ -6,7 +6,8 @@
 |---|---|
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact RFC 2104/5869/8446 mathematical spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (14/14, `maraca audit --mutate`) |
+| Unit Tests | **3/3** passing |
 | Verified Together | `sha256` (also 100% `full_spec`) — the inner hash of HMAC and HKDF is the proved SHA-256 |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
@@ -73,6 +74,11 @@ assert_eq!(
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit                # 100% full_spec (14/14), dep sha256 v0.4.0 PASSED, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 3/3 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (14/14)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

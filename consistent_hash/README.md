@@ -76,7 +76,4 @@ maraca audit --mutate       # 100% proof-level mutation kill rate (8/8)
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
-## License
-
 Apache-2.0 (declared in [`maraca.toml`](maraca.toml)).

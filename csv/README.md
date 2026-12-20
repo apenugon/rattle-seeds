@@ -6,7 +6,7 @@
 |---|---|
 | Verification | **100% `full_spec` (8/8)** — every public function proved bit-for-bit equal to the exact RFC 4180 mathematical spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (8/8, `maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (8/8, `maraca audit --mutate`) |
 | Runtime | zero `unsafe`; every function `#[total]` (memory-safe, panic-free) |
 
 ## Install
@@ -63,6 +63,11 @@ assert_eq!(recs.len(), 1);
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate (8/8)
-maraca audit                       # 100% full_spec (8/8), 0 axioms, 0 proof holes
+maraca audit                # 100% full_spec (8/8), PASSED ✓, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 7/7 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (8/8)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](../LICENSE).

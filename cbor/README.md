@@ -24,7 +24,7 @@ cbor = "0.1.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Canonicality pinned exactly: shortest-form integers only (`ai=24..27` rejected if the value fits a smaller form), `ai >= 28` (indefinite/reserved) rejected, major type `6` (tags) rejected by the validator.
+Canonicality pinned exactly: shortest-form integers only (`ai=24..27` rejected if the value fits a smaller form), `ai >= 28` (indefinite/reserved) rejected, `ai` in `20..23` (simple values other than `false`/`true`/`null`/`undefined`) rejected by the validator.
 
 | Function | Proven property |
 |---|---|
@@ -38,7 +38,7 @@ Canonicality pinned exactly: shortest-form integers only (`ai=24..27` rejected i
 | `encode_null() -> u8` | equals `encode_null_spec`: exact `0xF6` |
 | `decode_bytes(bs, pos) -> Option<(Vec<u8>, usize)>` | equals `decode_bytes_spec`: two-sided Major 2 byte string |
 | `decode_bool(bs, pos) -> Option<(bool, usize)>` | equals `decode_bool_spec`: two-sided boolean simple value |
-| `validate_cbor(bs) -> bool` | equals `validate_cbor_spec`: non-recursive structural validity — canonical heads throughout, no trailing garbage, no indefinite-length forms |
+| `validate_cbor(bs) -> bool` | equals `validate_cbor_spec`: non-recursive structural validity — canonical heads throughout, no trailing garbage, no indefinite-length forms; accepts tags (major 6) and simple values `false`/`true`/`null`/`undefined` (`0xF4..0xF7`) |
 
 ## Usage
 

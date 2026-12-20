@@ -41,7 +41,7 @@ cidr = "0.1.0"
 ## Usage
 
 ```rust
-use cidr::{ipv4_from_octets, ipv4_to_octets, ipv4_mask, ipv4_network, ipv4_broadcast,
+use cidr::{ipv4_from_octets, ipv4_to_octets, ipv4_mask, ipv4_network,
            ipv4_contains, ipv4_host_count, ipv4_overlaps, ipv4_is_subset,
            ipv4_is_private, ipv4_is_loopback, ipv4_is_link_local,
            parse_ipv4, parse_ipv4_cidr};
@@ -49,9 +49,7 @@ use cidr::{ipv4_from_octets, ipv4_to_octets, ipv4_mask, ipv4_network, ipv4_broad
 let ip = ipv4_from_octets(192, 168, 1, 42);
 assert_eq!(ipv4_to_octets(ip), [192, 168, 1, 42]);
 assert_eq!(ipv4_mask(24), Some(0xFFFF_FF00));
-
 assert_eq!(ipv4_network(ip, 24), Some(ipv4_from_octets(192, 168, 1, 0)));
-assert_eq!(ipv4_broadcast(ip, 24), Some(ipv4_from_octets(192, 168, 1, 255)));
 assert_eq!(ipv4_contains(ipv4_from_octets(192, 168, 1, 0), 24, ip), Some(true));
 assert_eq!(ipv4_host_count(24), Some(256));
 
@@ -74,15 +72,6 @@ assert_eq!(parse_ipv4_cidr(b"10.20.3.42/24"), Some((ipv4_from_octets(10, 20, 3, 
 assert_eq!(parse_ipv4_cidr(b"10.0.0.0/33"), None);
 ```
 
-## Verification Summary
-
-| Metric | Result |
-|---|---|
-| Policy Level | `full_spec` (`14/14` public functions — **100% Fully Spec-Verified**) |
-| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
-| Proof Mutation Testing | `17/17` mutants killed (`100.0%`) via `maraca audit --mutate` |
-| Unit Tests | `1/1` passing |
-
 ## Verify
 
 ```sh
@@ -91,9 +80,6 @@ maraca verify               # VERIFIED ✔, 1/1 test passing
 maraca audit --mutate       # 100% proof-level mutation kill rate (17/17)
 ```
 
-## License
-
-Apache-2.0 — see [LICENSE](LICENSE).
 ## License
 
 Apache-2.0 (declared in [`maraca.toml`](maraca.toml)).

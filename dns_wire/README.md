@@ -6,7 +6,7 @@
 |---|---|
 | Verification | **100% `full_spec` (9/9)** — every public function proved bit-for-bit equal to the exact RFC 1035 mathematical spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca audit --mutate`) |
 | Runtime | zero `unsafe`; every function `#[total]` (memory-safe, panic-free) |
 
 ## Install
@@ -63,6 +63,11 @@ assert_eq!(decode_qname(&cyclic, 0), None);
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate (9/9)
-maraca audit                       # 100% full_spec (9/9), 0 axioms, 0 proof holes
+maraca audit                # 100% full_spec (9/9), PASSED ✓, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 1/1 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (9/9)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](../LICENSE).

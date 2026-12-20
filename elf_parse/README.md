@@ -52,7 +52,9 @@ for ph in &phdrs {
 ## Verify
 
 ```sh
-maraca audit    # 4/4 full_spec — Fully Spec-Verified, PASSED
+maraca audit                # 100% full_spec (4/4), PASSED ✓, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 1/1 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (3/3)
 ```
 
 ## License

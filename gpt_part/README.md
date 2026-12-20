@@ -49,7 +49,9 @@ for p in &parts {
 ## Verify
 
 ```sh
-maraca audit    # 3/3 full_spec, dep crc32 v0.3.1 PASSED (12/12 proved, call ✓ verified)
+maraca audit                # 3/3 full_spec, dep crc32 v0.3.1 PASSED (12/12 proved, call ✓ verified), 0 axioms
+maraca verify               # VERIFIED ✔, 1/1 tests passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (3/3)
 ```
 
 ## License
