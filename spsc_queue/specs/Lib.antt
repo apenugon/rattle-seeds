@@ -1,0 +1,83 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `spsc_queue` (power-of-two bounded
+-- Single-Producer Single-Consumer FIFO ring queue with batch producer/consumer ops).
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub MAX_CAP : ℕ
+MAX_CAP = 1048576
+
+abbrev pub idx_n : List ℕ → ℕ → ℕ
+idx_n xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+unfoldable pub rep_zero : ℕ → List ℕ
+rep_zero zero = []
+rep_zero (suc k) = 0 ∷ rep_zero k
+
+abbrev pub valid_cap_b : ℕ → Bool
+valid_cap_b c = leb 1 c && leb c MAX_CAP && eqb (bit_and c (c - 1)) 0
+
+abbrev pub ring_slot : ℕ → ℕ → ℕ → ℕ
+ring_slot head off cap =
+  cond (ltb (head + off) cap) (head + off) (head + off - cap)
+
+abbrev pub ring_next : ℕ → ℕ → ℕ
+ring_next head cap = cond (ltb (head + 1) cap) (head + 1) 0
+
+abbrev pub peek_spec : List ℕ → ℕ → ℕ → Option ℕ
+peek_spec buf head count =
+  cond (ltb 0 count && ltb head (length buf))
+    (some (idx_n buf head))
+    none
+
+-- Push one item: returns `(ok, buf', count')`
+abbrev pub push_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool × List ℕ × ℕ
+push_spec buf cap head count val =
+  cond (ltb count cap && eqb (length buf) cap && ltb head cap)
+    (let slot = ring_slot head count cap in
+     (true, set buf slot val, count + 1))
+    (false, buf, count)
+
+-- Pop one item: returns `(Option val, head', count')`
+abbrev pub pop_spec : List ℕ → ℕ → ℕ → ℕ → Option ℕ × ℕ × ℕ
+pop_spec buf cap head count =
+  cond (ltb 0 count && eqb (length buf) cap && ltb head cap)
+    (some (idx_n buf head), ring_next head cap, count - 1)
+    (none, head, count)
+
+-- Batch push `items[i..i+rem]` into ring: returns `(pushed_count, buf', count')`
+unfoldable pub push_slice_go : List ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ × List ℕ × ℕ
+push_slice_go buf _ _ count _ _ zero pushed = (pushed, buf, count)
+push_slice_go buf cap head count items i (suc rem) pushed =
+  let r = push_spec buf cap head count (idx_n items i) in
+  cond r.0
+    (push_slice_go r.1 cap head r.2 items (i + 1) rem (pushed + 1))
+    (pushed, buf, count)
+
+abbrev pub push_slice_spec : List ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ × List ℕ × ℕ
+push_slice_spec buf cap head count items =
+  push_slice_go buf cap head count items 0 (length items) 0
+
+-- Batch pop up to `rem` items: returns `(popped_list, head', count')`
+unfoldable pub pop_batch_go : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ × ℕ × ℕ
+pop_batch_go _ _ head count zero acc = (acc, head, count)
+pop_batch_go buf cap head count (suc rem) acc =
+  let r = pop_spec buf cap head count in
+  elim r.0 [
+    | none ↦ (acc, head, count)
+    | some v ↦ pop_batch_go buf cap r.1 r.2 rem (acc ++ (v ∷ []))
+  ]
+
+abbrev pub pop_batch_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ
+pop_batch_spec buf cap head count max_items =
+  let take = cond (leb max_items count) max_items count in
+  pop_batch_go buf cap head count take []

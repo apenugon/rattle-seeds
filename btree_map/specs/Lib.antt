@@ -1,0 +1,139 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `btree_map` (cache-friendly ordered map
+-- with exact O(log N) binary-search lower_bound / upper_bound / get / range_count,
+-- O(1) min/max, and exact insert/remove list splicing).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_n : List ℕ → ℕ → ℕ
+idx_n xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+unfoldable pub take_n : List ℕ → ℕ → List ℕ
+take_n _ zero = []
+take_n [] (suc _) = []
+take_n (x ∷ xs) (suc k) = x ∷ take_n xs k
+
+unfoldable pub drop_n : List ℕ → ℕ → List ℕ
+drop_n xs zero = xs
+drop_n [] (suc _) = []
+drop_n (_ ∷ xs) (suc k) = drop_n xs k
+
+-- Strict ascending sortedness check: `xs[0] < xs[1] < ... < xs[n-1]`
+unfoldable pub is_sorted_go : List ℕ → ℕ → ℕ → Bool
+is_sorted_go _ _ zero = true
+is_sorted_go xs i (suc rem) =
+  cond (ltb (idx_n xs i) (idx_n xs (i + 1)))
+    (is_sorted_go xs (i + 1) rem)
+    false
+
+abbrev pub is_sorted_spec : List ℕ → Bool
+is_sorted_spec xs =
+  cond (leb (length xs) 1)
+    true
+    (is_sorted_go xs 0 (length xs - 1))
+
+-- Exact binary search `lower_bound` over `[lo, hi)`: first index with `xs[i] >= target`
+unfoldable pub lower_bound_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lower_bound_go _ _ lo _ zero = lo
+lower_bound_go xs target lo hi (suc rem) =
+  cond (ltb lo hi)
+    (let mid = lo + (hi - lo) / 2 in
+     cond (ltb (idx_n xs mid) target)
+       (lower_bound_go xs target (mid + 1) hi rem)
+       (lower_bound_go xs target lo mid rem))
+    lo
+
+abbrev pub lower_bound_spec : List ℕ → ℕ → ℕ
+lower_bound_spec xs target = lower_bound_go xs target 0 (length xs) (length xs)
+
+-- Exact binary search `upper_bound` over `[lo, hi)`: first index with `xs[i] > target`
+unfoldable pub upper_bound_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+upper_bound_go _ _ lo _ zero = lo
+upper_bound_go xs target lo hi (suc rem) =
+  cond (ltb lo hi)
+    (let mid = lo + (hi - lo) / 2 in
+     cond (leb (idx_n xs mid) target)
+       (upper_bound_go xs target (mid + 1) hi rem)
+       (upper_bound_go xs target lo mid rem))
+    lo
+
+abbrev pub upper_bound_spec : List ℕ → ℕ → ℕ
+upper_bound_spec xs target = upper_bound_go xs target 0 (length xs) (length xs)
+
+abbrev pub get_spec : List ℕ → List ℕ → ℕ → Option ℕ
+get_spec ks vs key =
+  let i = lower_bound_spec ks key in
+  cond (ltb i (length ks) && ltb i (length vs) && eqb (idx_n ks i) key)
+    (some (idx_n vs i))
+    none
+
+abbrev pub contains_spec : List ℕ → List ℕ → ℕ → Bool
+contains_spec ks vs key =
+  elim (get_spec ks vs key) [ | none ↦ false | some _ ↦ true ]
+
+abbrev pub min_entry_spec : List ℕ → List ℕ → Option (ℕ × ℕ)
+min_entry_spec ks vs =
+  cond (ltb 0 (length ks) && ltb 0 (length vs))
+    (some (idx_n ks 0, idx_n vs 0))
+    none
+
+abbrev pub max_entry_spec : List ℕ → List ℕ → Option (ℕ × ℕ)
+max_entry_spec ks vs =
+  let n = length ks in
+  cond (ltb 0 n && eqb n (length vs))
+    (some (idx_n ks (n - 1), idx_n vs (n - 1)))
+    none
+
+abbrev pub range_count_spec : List ℕ → ℕ → ℕ → ℕ
+range_count_spec ks lo hi_excl =
+  cond (leb hi_excl lo)
+    0
+    (let a = lower_bound_spec ks lo in
+     let b = lower_bound_spec ks hi_excl in
+     cond (leb a b) (b - a) 0)
+
+-- Splice `val` into `xs` at position `pos`: `take_n xs pos ++ [val] ++ drop_n xs pos`
+unfoldable pub insert_at_tail : List ℕ → ℕ → ℕ → List ℕ → List ℕ
+insert_at_tail _ _ zero acc = acc
+insert_at_tail xs i (suc rem) acc =
+  insert_at_tail xs (i + 1) rem (acc ++ (idx_n xs i ∷ []))
+
+abbrev pub insert_at_spec : List ℕ → ℕ → ℕ → List ℕ
+insert_at_spec xs pos val =
+  insert_at_tail xs pos (length xs - pos) (take_n xs pos ++ (val ∷ []))
+
+-- Delete element at `pos` from `xs`
+abbrev pub remove_at_spec : List ℕ → ℕ → List ℕ
+remove_at_spec xs pos =
+  insert_at_tail xs (pos + 1) (length xs - (pos + 1)) (take_n xs pos)
+
+-- Ordered map insert: returns `(Option old_val, ks', vs')`
+abbrev pub insert_spec : List ℕ → List ℕ → ℕ → ℕ → Option ℕ × List ℕ × List ℕ
+insert_spec ks vs key val =
+  let n = length ks in
+  cond (eqb n (length vs))
+    (let i = lower_bound_spec ks key in
+     cond (ltb i n && eqb (idx_n ks i) key)
+       (some (idx_n vs i), ks, set vs i val)
+       (none, insert_at_spec ks i key, insert_at_spec vs i val))
+    (none, ks, vs)
+
+-- Ordered map remove: returns `(Option old_val, ks', vs')`
+abbrev pub remove_spec : List ℕ → List ℕ → ℕ → Option ℕ × List ℕ × List ℕ
+remove_spec ks vs key =
+  let n = length ks in
+  cond (eqb n (length vs))
+    (let i = lower_bound_spec ks key in
+     cond (ltb i n && eqb (idx_n ks i) key)
+       (some (idx_n vs i), remove_at_spec ks i, remove_at_spec vs i)
+       (none, ks, vs))
+    (none, ks, vs)

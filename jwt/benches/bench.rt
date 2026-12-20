@@ -1,12 +1,10 @@
 #![targets("x86_64-linux")]
 
-use jwt::{base64url_decode_nopad, base64url_encode_nopad, sign_hs256, verify_hs256};
+use jwt::{b64url_encode, b64url_decode, split_jwt, sign_hs256, verify_hs256, check_time_claims};
 use std::time::Instant;
 
-const ITERS_BASE64URL_ENCODE: u64 = 20000;
-const ITERS_BASE64URL_DECODE: u64 = 20000;
-const ITERS_SIGN_HS256: u64 = 2000;
-const ITERS_VERIFY_HS256: u64 = 2000;
+const ITERS: u64 = 20000;
+const ITERS_LARGE: u64 = 2000;
 
 #[unconfined]
 fn print_bench(name: &str, total_ns: u64, iters: u64) {
@@ -21,62 +19,90 @@ fn print_bench(name: &str, total_ns: u64, iters: u64) {
 }
 
 #[unconfined]
-fn bench_base64url_encode() {
+fn bench_b64url_encode() {
     let mut data: Vec<u8> = Vec::with_capacity(64);
     for i in 0..64 {
         data.push((i as u8).wrapping_mul(13));
     }
-    let mut acc: usize = 0;
+    let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_BASE64URL_ENCODE {
-        let enc = base64url_encode_nopad(data.as_slice());
-        acc += enc.len();
+    for i in 0..ITERS {
+        data[0] = (i & 0xff) as u8;
+        let enc = b64url_encode(data.as_slice());
+        acc = acc.wrapping_add(enc.len() as u64);
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("jwt_base64url_encode", ns, ITERS_BASE64URL_ENCODE);
+    print_bench("b64url_encode", ns, ITERS);
 }
 
 #[unconfined]
-fn bench_base64url_decode() {
+fn bench_b64url_decode() {
     let mut data: Vec<u8> = Vec::with_capacity(64);
     for i in 0..64 {
         data.push((i as u8).wrapping_mul(13));
     }
-    let enc = base64url_encode_nopad(data.as_slice());
-    let mut acc: usize = 0;
+    let mut enc = b64url_encode(data.as_slice());
+    let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_BASE64URL_DECODE {
-        match base64url_decode_nopad(enc.as_slice()) {
-            Ok(decoded) => acc += decoded.len(),
-            Err(_) => acc += 1,
+    for i in 0..ITERS {
+        enc[0] = (i & 0xff) as u8;
+        match b64url_decode(enc.as_slice()) {
+            Some(decoded) => acc = acc.wrapping_add(decoded.len() as u64),
+            None => acc = acc.wrapping_add(1),
         }
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("jwt_base64url_decode", ns, ITERS_BASE64URL_DECODE);
+    print_bench("b64url_decode", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_split_jwt() {
+    let header = b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    let payload = b"{\"sub\":\"1234567890\",\"name\":\"John Doe\"}";
+    let secret = b"secret";
+    let mut token = sign_hs256(header, payload, secret);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        token[0] = (i & 0xff) as u8;
+        match split_jwt(token.as_slice()) {
+            Some((d1, d2)) => acc = acc.wrapping_add(d1 as u64).wrapping_add(d2 as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("split_jwt", ns, ITERS);
 }
 
 #[unconfined]
 fn bench_sign_hs256() {
-    let header = b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    let mut header: Vec<u8> = Vec::with_capacity(64);
+    for i in 0..28 {
+        header.push(b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}"[i]);
+    }
     let payload = b"{\"sub\":\"1234567890\",\"name\":\"John Doe\"}";
     let secret = b"secret";
-    let mut acc: usize = 0;
+    let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_SIGN_HS256 {
-        let token = sign_hs256(header, payload, secret);
-        acc += token.len();
+    for i in 0..ITERS_LARGE {
+        header[0] = (i & 0xff) as u8;
+        let token = sign_hs256(header.as_slice(), payload, secret);
+        acc = acc.wrapping_add(token.len() as u64);
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("jwt_sign_hs256", ns, ITERS_SIGN_HS256);
+    print_bench("sign_hs256", ns, ITERS_LARGE);
 }
 
 #[unconfined]
@@ -84,26 +110,51 @@ fn bench_verify_hs256() {
     let header = b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
     let payload = b"{\"sub\":\"1234567890\",\"name\":\"John Doe\"}";
     let secret = b"secret";
-    let token = sign_hs256(header, payload, secret);
-    let mut acc: usize = 0;
+    let mut token = sign_hs256(header, payload, secret);
+    let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_VERIFY_HS256 {
+    for i in 0..ITERS_LARGE {
+        token[0] = (i & 0xff) as u8;
         match verify_hs256(token.as_slice(), secret) {
-            Ok(decoded) => acc += decoded.len(),
-            Err(_) => acc += 1,
+            Some((hdr, pay)) => acc = acc.wrapping_add(hdr.len() as u64).wrapping_add(pay.len() as u64),
+            None => acc = acc.wrapping_add(1),
         }
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("jwt_verify_hs256", ns, ITERS_VERIFY_HS256);
+    print_bench("verify_hs256", ns, ITERS_LARGE);
+}
+
+#[unconfined]
+fn bench_check_time_claims() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let now = (i as u64) ^ (acc as u64);
+        let exp = if (i & 1) == 0 { Some(now + 1000) } else { None };
+        let nbf = if (i & 2) == 0 { Some(now - 10) } else { None };
+        let leeway = (i as u64) % 10;
+        if check_time_claims(now, exp, nbf, leeway) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_sub(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("check_time_claims", ns, ITERS);
 }
 
 #[unconfined]
 pub fn main() {
-    bench_base64url_encode();
-    bench_base64url_decode();
+    bench_b64url_encode();
+    bench_b64url_decode();
+    bench_split_jwt();
     bench_sign_hs256();
     bench_verify_hs256();
+    bench_check_time_claims();
 }

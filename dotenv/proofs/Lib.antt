@@ -1,0 +1,290 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.dotenv.crate.needs use
+    copy_range-loop-i-init-goal,
+    copy_range-loop-i-preserved-goal,
+    copy_range-returns-goal,
+    is_valid_env_key-returns-then-not-is_key_cont-goal,
+    is_valid_env_key-loop-i-preserved-goal,
+    is_valid_env_key-returns-goal,
+    bytes_eq-returns-then-a-b-goal,
+    bytes_eq-loop-i-preserved-goal,
+    bytes_eq-returns-goal,
+    unescape_double_quoted-returns-then-i-n-goal,
+    unescape_double_quoted-returns-then-i-n-2-goal,
+    unescape_double_quoted-returns-else-e-eq36-goal,
+    unescape_double_quoted-loop-rem-preserved-goal,
+    unescape_double_quoted-returns-goal,
+    trim_left-returns-else-p-hi-goal,
+    trim_left-loop-rem-preserved-goal,
+    trim_left-returns-goal,
+    trim_right-returns-else-lo-p-goal,
+    trim_right-loop-rem-preserved-goal,
+    trim_right-returns-goal,
+    find_byte-returns-then-bs-target-goal,
+    find_byte-loop-rem-preserved-goal,
+    find_byte-returns-goal,
+    trim_unquoted_value-loop-i-preserved-goal,
+    trim_unquoted_value-returns-goal,
+    parse_dotenv-returns-in-None-goal,
+    parse_dotenv-returns-else-nl_pos-n-goal,
+    parse_dotenv-loop-rem-preserved-goal,
+    parse_dotenv-returns-goal,
+    lookup_last-loop-i-preserved-goal,
+    lookup_last-returns-goal
+from Rattle.dotenv.specs use
+    idx_u8, idx_bytes, take_range, is_ws_b, is_key_cont_b,
+    key_cont_go, bytes_eq_go, bytes_eq_spec, decode_esc_char, unescape_dq_go,
+    trim_left_go, trim_right_go, find_byte_go, find_byte_spec, find_inline_hash_go,
+    parse_line_spec, parse_dotenv_go, lookup_last_go
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_take_range : (bs : List ℕ) (start k : ℕ) → length (take_range bs start k) ≡ k
+unfolding take_range
+len_take_range _ _ zero = refl
+len_take_range bs start (suc k) = grind only (len_take_range bs (start + 1) k)
+
+take_range_snoc : (bs : List ℕ) (start k : ℕ)
+  → take_range bs start (k + 1) ≡ take_range bs start k ++ (idx_u8 bs (start + k) ∷ [])
+unfolding take_range
+take_range_snoc bs start zero = grind
+take_range_snoc bs start (suc k) = grind only (take_range_snoc bs (start + 1) k)
+
+key_cont_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → key_cont_go bs i rem ≡ cond (is_key_cont_b (idx_u8 bs i)) (key_cont_go bs (i + 1) (rem - 1)) false
+unfolding key_cont_go
+key_cont_step _ _ zero h = absurd (grind only h)
+key_cont_step _ _ (suc _) _ = grind
+
+bytes_eq_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → bytes_eq_go a b i rem ≡ cond (eqb (idx_u8 a i) (idx_u8 b i)) (bytes_eq_go a b (i + 1) (rem - 1)) false
+unfolding bytes_eq_go
+bytes_eq_step _ _ _ zero h = absurd (grind only h)
+bytes_eq_step _ _ _ (suc _) _ = grind
+
+unescape_dq_step : (bs : List ℕ) (i rem : ℕ) (acc : List ℕ) → 0 < rem
+  → unescape_dq_go bs i rem acc ≡
+      cond (leb (length bs) i)
+        (some acc)
+        (let b = idx_u8 bs i in
+         cond (eqb b 92)
+           (cond (ltb (i + 1) (length bs))
+             (elim (decode_esc_char (idx_u8 bs (i + 1))) [
+               | none ↦ none
+               | some ch ↦ unescape_dq_go bs (i + 2) (rem - 1) (acc ++ (ch ∷ []))
+             ])
+             none)
+           (unescape_dq_go bs (i + 1) (rem - 1) (acc ++ (b ∷ []))))
+unfolding unescape_dq_go
+unescape_dq_step _ _ zero _ h = absurd (grind only h)
+unescape_dq_step _ _ (suc _) _ _ = grind
+
+trim_left_step : (bs : List ℕ) (p hi rem : ℕ) → 0 < rem
+  → trim_left_go bs p hi rem ≡ cond (ltb p hi && is_ws_b (idx_u8 bs p)) (trim_left_go bs (p + 1) hi (rem - 1)) p
+unfolding trim_left_go
+trim_left_step _ _ _ zero h = absurd (grind only h)
+trim_left_step _ _ _ (suc _) _ = grind
+
+trim_right_step : (bs : List ℕ) (lo hi rem : ℕ) → 0 < rem
+  → trim_right_go bs lo hi rem ≡ cond (ltb lo hi && is_ws_b (idx_u8 bs (hi - 1))) (trim_right_go bs lo (hi - 1) (rem - 1)) hi
+unfolding trim_right_go
+trim_right_step _ _ _ zero h = absurd (grind only h)
+trim_right_step _ _ _ (suc _) _ = grind
+
+find_byte_step : (bs : List ℕ) (target i rem : ℕ) → 0 < rem
+  → find_byte_go bs target i rem ≡ cond (eqb (idx_u8 bs i) target) (some i) (find_byte_go bs target (i + 1) (rem - 1))
+unfolding find_byte_go
+find_byte_step _ _ _ zero h = absurd (grind only h)
+find_byte_step _ _ _ (suc _) _ = grind
+
+find_hash_step : (bs : List ℕ) (i hi rem : ℕ) → 0 < rem
+  → find_inline_hash_go bs i hi rem ≡
+      cond (eqb (idx_u8 bs i) 35 && (eqb i 0 || is_ws_b (idx_u8 bs (i - 1))))
+        i
+        (find_inline_hash_go bs (i + 1) hi (rem - 1))
+unfolding find_inline_hash_go
+find_hash_step _ _ _ zero h = absurd (grind only h)
+find_hash_step _ _ _ (suc _) _ = grind
+
+parse_dotenv_step : (src : List ℕ) (p rem : ℕ) (ks vs : List (List ℕ)) → 0 < rem
+  → parse_dotenv_go src p rem ks vs ≡
+      let n = length src in
+      cond (ltb n p)
+        (some (ks, vs))
+        (let nl_pos : ℕ = elim (find_byte_spec src 10 p n) [ | none ↦ n | some idx ↦ idx ] in
+         let line = take_range src p (nl_pos - p) in
+         elim (parse_line_spec line) [
+           | none ↦ none
+           | some entry ↦
+               let nks : List (List ℕ) = elim entry [ | none ↦ ks | some kv ↦ ks ++ (kv.0 ∷ []) ] in
+               let nvs : List (List ℕ) = elim entry [ | none ↦ vs | some kv ↦ vs ++ (kv.1 ∷ []) ] in
+               cond (ltb nl_pos n)
+                 (parse_dotenv_go src (nl_pos + 1) (rem - 1) nks nvs)
+                 (some (nks, nvs))
+         ])
+unfolding parse_dotenv_go
+parse_dotenv_step _ _ zero _ _ h = absurd (grind only h)
+parse_dotenv_step _ _ (suc _) _ _ _ = grind
+
+lookup_last_step : (ks : List (List ℕ)) (target : List ℕ) (i rem : ℕ) (best : Option ℕ) → 0 < rem
+  → lookup_last_go ks target i rem best ≡
+      let nb = cond (bytes_eq_spec (idx_bytes ks i) target) (some i) best in
+      lookup_last_go ks target (i + 1) (rem - 1) nb
+unfolding lookup_last_go
+lookup_last_step _ _ _ zero _ h = absurd (grind only h)
+lookup_last_step _ _ _ (suc _) _ _ = grind
+
+pub copy_range-loop-i-init : copy_range-loop-i-init-goal {𝓁}
+unfolding take_range
+copy_range-loop-i-init known = grind
+
+pub copy_range-loop-i-preserved : copy_range-loop-i-preserved-goal {𝓁}
+copy_range-loop-i-preserved known =
+  let hs = take_range_snoc known.args.src.now known.args.start known.loop-i.i in
+  grind (hs)
+
+pub copy_range-returns : copy_range-returns-goal {𝓁}
+copy_range-returns known = grind (len_take_range known.args.src.now known.args.start known.args.len)
+
+pub is_valid_env_key-returns-then-not-is_key_cont : is_valid_env_key-returns-then-not-is_key_cont-goal {𝓁}
+is_valid_env_key-returns-then-not-is_key_cont known =
+  let hs = key_cont_step known.args.key.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub is_valid_env_key-loop-i-preserved : is_valid_env_key-loop-i-preserved-goal {𝓁}
+is_valid_env_key-loop-i-preserved known =
+  let hs = key_cont_step known.args.key.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub is_valid_env_key-returns : is_valid_env_key-returns-goal {𝓁}
+unfolding key_cont_go
+is_valid_env_key-returns known = grind
+
+pub bytes_eq-returns-then-a-b : bytes_eq-returns-then-a-b-goal {𝓁}
+bytes_eq-returns-then-a-b known =
+  let hs = bytes_eq_step known.args.a.now known.args.b.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub bytes_eq-loop-i-preserved : bytes_eq-loop-i-preserved-goal {𝓁}
+bytes_eq-loop-i-preserved known =
+  let hs = bytes_eq_step known.args.a.now known.args.b.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub bytes_eq-returns : bytes_eq-returns-goal {𝓁}
+unfolding bytes_eq_go
+bytes_eq-returns known = grind
+
+pub unescape_double_quoted-returns-then-i-n : unescape_double_quoted-returns-then-i-n-goal {𝓁}
+unescape_double_quoted-returns-then-i-n known =
+  let hs = unescape_dq_step known.args.bs.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub unescape_double_quoted-returns-then-i-n-2 : unescape_double_quoted-returns-then-i-n-2-goal {𝓁}
+unescape_double_quoted-returns-then-i-n-2 known =
+  let hs = unescape_dq_step known.args.bs.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub unescape_double_quoted-returns-else-e-eq36 : unescape_double_quoted-returns-else-e-eq36-goal {𝓁}
+unescape_double_quoted-returns-else-e-eq36 known =
+  let hs = unescape_dq_step known.args.bs.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub unescape_double_quoted-loop-rem-preserved : unescape_double_quoted-loop-rem-preserved-goal {𝓁}
+unescape_double_quoted-loop-rem-preserved known =
+  let hs = unescape_dq_step known.args.bs.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub unescape_double_quoted-returns : unescape_double_quoted-returns-goal {𝓁}
+unfolding unescape_dq_go
+unescape_double_quoted-returns known = grind
+
+pub trim_left-returns-else-p-hi : trim_left-returns-else-p-hi-goal {𝓁}
+trim_left-returns-else-p-hi known =
+  let hs = trim_left_step known.args.bs.now known.loop-rem.p known.args.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub trim_left-loop-rem-preserved : trim_left-loop-rem-preserved-goal {𝓁}
+trim_left-loop-rem-preserved known =
+  let hs = trim_left_step known.args.bs.now known.loop-rem.p known.args.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub trim_left-returns : trim_left-returns-goal {𝓁}
+unfolding trim_left_go
+trim_left-returns known = grind
+
+pub trim_right-returns-else-lo-p : trim_right-returns-else-lo-p-goal {𝓁}
+trim_right-returns-else-lo-p known =
+  let hs = trim_right_step known.args.bs.now known.args.lo known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub trim_right-loop-rem-preserved : trim_right-loop-rem-preserved-goal {𝓁}
+trim_right-loop-rem-preserved known =
+  let hs = trim_right_step known.args.bs.now known.args.lo known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub trim_right-returns : trim_right-returns-goal {𝓁}
+unfolding trim_right_go
+trim_right-returns known = grind
+
+pub find_byte-returns-then-bs-target : find_byte-returns-then-bs-target-goal {𝓁}
+find_byte-returns-then-bs-target known =
+  let hs = find_byte_step known.args.bs.now known.args.target known.loop-rem.i known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub find_byte-loop-rem-preserved : find_byte-loop-rem-preserved-goal {𝓁}
+find_byte-loop-rem-preserved known =
+  let hs = find_byte_step known.args.bs.now known.args.target known.loop-rem.i known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub find_byte-returns : find_byte-returns-goal {𝓁}
+unfolding find_byte_go
+find_byte-returns known = grind
+
+pub trim_unquoted_value-loop-i-preserved : trim_unquoted_value-loop-i-preserved-goal {𝓁}
+trim_unquoted_value-loop-i-preserved known =
+  let hs = find_hash_step known.args.bs.now known.loop-i.i known.len-n.result (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub trim_unquoted_value-returns : trim_unquoted_value-returns-goal {𝓁}
+unfolding find_inline_hash_go
+trim_unquoted_value-returns known =
+  grind (find_hash_step)
+
+pub parse_dotenv-returns-in-None : parse_dotenv-returns-in-None-goal {𝓁}
+parse_dotenv-returns-in-None known =
+  let hs = parse_dotenv_step known.args.src.now known.loop-rem.p known.loop-rem.rem known.loop-rem.keys known.loop-rem.vals (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_dotenv-returns-else-nl_pos-n : parse_dotenv-returns-else-nl_pos-n-goal {𝓁}
+parse_dotenv-returns-else-nl_pos-n known =
+  let hs = parse_dotenv_step known.args.src.now known.loop-rem.p known.loop-rem.rem known.loop-rem.keys known.loop-rem.vals (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_dotenv-loop-rem-preserved : parse_dotenv-loop-rem-preserved-goal {𝓁}
+parse_dotenv-loop-rem-preserved known =
+  let hs = parse_dotenv_step known.args.src.now known.loop-rem.p known.loop-rem.rem known.loop-rem.keys known.loop-rem.vals (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_dotenv-returns : parse_dotenv-returns-goal {𝓁}
+unfolding parse_dotenv_go
+parse_dotenv-returns known = grind
+
+pub lookup_last-loop-i-preserved : lookup_last-loop-i-preserved-goal {𝓁}
+lookup_last-loop-i-preserved known =
+  let hs = lookup_last_step known.args.keys.now known.args.target.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.best (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub lookup_last-returns : lookup_last-returns-goal {𝓁}
+unfolding lookup_last_go
+lookup_last-returns known = grind

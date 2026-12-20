@@ -1,0 +1,126 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.dotenv.crate.given use
+    copy_range-given,
+    is_valid_env_key-given,
+    bytes_eq-given,
+    unescape_double_quoted-given,
+    trim_left-given,
+    trim_right-given,
+    find_byte-given,
+    trim_unquoted_value-given,
+    parse_dotenv-given,
+    lookup_last-given
+from Rattle.dotenv.specs use
+    take_range, key_cont_go, bytes_eq_go, unescape_dq_go,
+    trim_left_go, trim_right_go, find_byte_go, find_inline_hash_go,
+    parse_dotenv_go, lookup_last_go
+from native.List use length
+from std.List use []
+from std.Option use none
+from std.Path use ◌≡◌
+
+abbrev pub copy_range : copy_range-given {𝓁, _}
+copy_range = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.len)
+    × (now.out ≡ take_range now.args.src.now now.args.start now.i);
+  loop-i-measure = λ now. now.args.len - now.i;
+}
+
+abbrev pub is_valid_env_key : is_valid_env_key-given {𝓁, _}
+is_valid_env_key = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (key_cont_go now.args.key.now now.i (now.n - now.i)
+        ≡ key_cont_go now.args.key.now 1 (now.n - 1));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub bytes_eq : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (bytes_eq_go now.args.a.now now.args.b.now now.i (now.n - now.i)
+        ≡ bytes_eq_go now.args.a.now now.args.b.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub unescape_double_quoted : unescape_double_quoted-given {𝓁, _}
+unescape_double_quoted = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (now.i ≤ now.n)
+    × (unescape_dq_go now.args.bs.now now.i now.rem now.out
+        ≡ unescape_dq_go now.args.bs.now 0 now.n []);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub trim_left : trim_left-given {𝓁, _}
+trim_left = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.args.hi - now.args.lo)
+    × (now.args.lo ≤ now.p)
+    × (now.p + now.rem ≡ now.args.hi)
+    × (trim_left_go now.args.bs.now now.p now.args.hi now.rem
+        ≡ trim_left_go now.args.bs.now now.args.lo now.args.hi (now.args.hi - now.args.lo));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub trim_right : trim_right-given {𝓁, _}
+trim_right = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.args.hi - now.args.lo)
+    × (now.args.lo ≤ now.p)
+    × (now.p ≤ now.args.hi)
+    × (now.p ≡ now.args.lo + now.rem)
+    × (trim_right_go now.args.bs.now now.args.lo now.p now.rem
+        ≡ trim_right_go now.args.bs.now now.args.lo now.args.hi (now.args.hi - now.args.lo));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub find_byte : find_byte-given {𝓁, _}
+find_byte = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.args.hi - now.args.lo)
+    × (now.args.lo ≤ now.i)
+    × (now.i + now.rem ≡ now.args.hi)
+    × (find_byte_go now.args.bs.now now.args.target now.i now.rem
+        ≡ find_byte_go now.args.bs.now now.args.target now.args.lo (now.args.hi - now.args.lo));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub trim_unquoted_value : trim_unquoted_value-given {𝓁, _}
+trim_unquoted_value = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.cut ≡ now.n)
+    × (find_inline_hash_go now.args.bs.now now.i now.n (now.n - now.i)
+        ≡ find_inline_hash_go now.args.bs.now 0 now.n now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_dotenv : parse_dotenv-given {𝓁, _}
+parse_dotenv = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n + 1)
+    × (now.p ≤ now.n)
+    × (parse_dotenv_go now.args.src.now now.p now.rem now.keys now.vals
+        ≡ parse_dotenv_go now.args.src.now 0 (now.n + 1) [] []);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub lookup_last : lookup_last-given {𝓁, _}
+lookup_last = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (lookup_last_go now.args.keys.now now.args.target.now now.i (now.n - now.i) now.best
+        ≡ lookup_last_go now.args.keys.now now.args.target.now 0 now.n none);
+  loop-i-measure = λ now. now.n - now.i;
+}

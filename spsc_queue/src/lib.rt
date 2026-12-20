@@ -1,0 +1,284 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** power-of-two Single-Producer Single-Consumer
+//! (SPSC) bounded ring queue with O(1) branchless-wrap `push`/`pop`/`peek` and batch
+//! `push_slice`/`pop_batch` operations.
+//!
+//! Zero division/modulo in the hot path, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from native.List use set };
+ghost {
+    from Rattle.spsc_queue.specs use
+        MAX_CAP, idx_n, rep_zero, valid_cap_b, ring_slot, ring_next,
+        peek_spec, push_spec, pop_spec,
+        push_slice_go, push_slice_spec,
+        pop_batch_go, pop_batch_spec
+};
+
+/// Bounded power-of-two Single-Producer Single-Consumer FIFO ring queue of `u64` elements.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct SpscQueue {
+    buf: Vec<u64>,
+    cap: usize,
+    head: usize,
+    count: usize,
+}
+
+impl SpscQueue {
+    /// Allocate a new SPSC ring queue with power-of-two capacity `cap` (`1 <= cap <= 1_048_576`).
+    /// Returns `None` iff `cap == 0`, `cap > 1_048_576`, or `cap` is not a power of two.
+    #[total]
+    #[inline]
+    pub fn new(cap: usize) -> Option<SpscQueue>
+        ensures {
+            elim result [
+              | None ↦ valid_cap_b cap ≡ false
+              | Some q ↦
+                  (valid_cap_b cap ≡ true)
+                  × (q.buf ≡ rep_zero cap)
+                  × (length q.buf ≡ cap)
+                  × (q.cap ≡ cap)
+                  × (q.head ≡ 0)
+                  × (q.count ≡ 0)
+            ]
+        }
+    {
+        if cap == 0 || cap > 1_048_576 || (cap & (cap - 1)) != 0 {
+            return None;
+        }
+        let mut buf: Vec<u64> = Vec::with_capacity(cap);
+        let mut i: usize = 0;
+        while i < cap {
+            buf.push(0u64);
+            i = i + 1;
+        }
+        Some(SpscQueue {
+            buf,
+            cap,
+            head: 0,
+            count: 0,
+        })
+    }
+
+    /// Fixed ring capacity.
+    #[total]
+    #[inline(always)]
+    pub fn capacity(&self) -> usize
+        ensures { result ≡ self.now.cap }
+    {
+        self.cap
+    }
+
+    /// Number of items currently queued.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.count }
+    {
+        self.count
+    }
+
+    /// Free slots available for producer writes (`cap - count`, saturating at `0`).
+    #[total]
+    #[inline(always)]
+    pub fn available(&self) -> usize
+        ensures { result ≡ cond (leb self.now.count self.now.cap) (self.now.cap - self.now.count) 0 }
+    {
+        if self.count <= self.cap {
+            self.cap - self.count
+        } else {
+            0
+        }
+    }
+
+    /// Return `true` iff no items are queued.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb self.now.count 0 }
+    {
+        self.count == 0
+    }
+
+    /// Return `true` iff the ring buffer is full (`count >= cap`).
+    #[total]
+    #[inline(always)]
+    pub fn is_full(&self) -> bool
+        ensures { result ≡ leb self.now.cap self.now.count }
+    {
+        self.count >= self.cap
+    }
+
+    /// Inspect the oldest queued item without removing it.
+    #[total]
+    #[inline(always)]
+    pub fn peek(&self) -> Option<u64>
+        ensures { result ≡ peek_spec self.now.buf self.now.head self.now.count }
+    {
+        if self.count > 0 && self.head < self.buf.len() {
+            Some(self.buf[self.head])
+        } else {
+            None
+        }
+    }
+
+    /// Enqueue one value at the tail of the ring. Returns `false` if full.
+    #[total]
+    #[inline]
+    pub fn push(&mut self, val: u64) -> bool
+        ensures {
+            let r = push_spec self.old.buf self.old.cap self.old.head self.old.count val in
+            (result ≡ r.0)
+            × (self.new.buf ≡ r.1)
+            × (self.new.count ≡ r.2)
+            × (self.new.cap ≡ self.old.cap)
+            × (self.new.head ≡ self.old.head)
+            × (length self.new.buf ≡ length self.old.buf)
+        }
+    {
+        let cap = self.cap;
+        if self.count >= cap || self.buf.len() != cap || self.head >= cap {
+            return false;
+        }
+        let sum = self.head + self.count;
+        let slot = if sum < cap { sum } else { sum - cap };
+        self.buf[slot] = val;
+        self.count = self.count + 1;
+        true
+    }
+
+    /// Dequeue the oldest value from the head of the ring. Returns `None` if empty.
+    #[total]
+    #[inline]
+    pub fn pop(&mut self) -> Option<u64>
+        ensures {
+            let r = pop_spec self.old.buf self.old.cap self.old.head self.old.count in
+            (result ≡ r.0)
+            × (self.new.head ≡ r.1)
+            × (self.new.count ≡ r.2)
+            × (self.new.buf ≡ self.old.buf)
+            × (self.new.cap ≡ self.old.cap)
+        }
+    {
+        let cap = self.cap;
+        if self.count == 0 || self.buf.len() != cap || self.head >= cap {
+            return None;
+        }
+        let val = self.buf[self.head];
+        self.head = if self.head + 1 < cap { self.head + 1 } else { 0 };
+        self.count = self.count - 1;
+        Some(val)
+    }
+
+    /// Batch-enqueue as many values from `items` as fit in the ring, returning the count pushed.
+    #[total]
+    #[inline]
+    pub fn push_slice(&mut self, items: &[u64]) -> usize
+        ensures {
+            let r = push_slice_spec self.old.buf self.old.cap self.old.head self.old.count items.now in
+            (result ≡ r.0)
+            × (self.new.buf ≡ r.1)
+            × (self.new.count ≡ r.2)
+            × (self.new.cap ≡ self.old.cap)
+            × (self.new.head ≡ self.old.head)
+            × (length self.new.buf ≡ length self.old.buf)
+        }
+    {
+        let n = items.len();
+        let mut i: usize = 0;
+        let mut pushed: usize = 0;
+        while i < n {
+            if self.push(items[i]) {
+                pushed = pushed + 1;
+            } else {
+                return pushed;
+            }
+            i = i + 1;
+        }
+        pushed
+    }
+
+    /// Batch-dequeue up to `max_items` values in exact FIFO order.
+    #[total]
+    #[inline]
+    pub fn pop_batch(&mut self, max_items: usize) -> Vec<u64>
+        ensures {
+            let r = pop_batch_spec self.old.buf self.old.cap self.old.head self.old.count max_items in
+            (result ≡ r.0)
+            × (self.new.head ≡ r.1)
+            × (self.new.count ≡ r.2)
+            × (self.new.buf ≡ self.old.buf)
+            × (self.new.cap ≡ self.old.cap)
+        }
+    {
+        let take = if max_items <= self.count { max_items } else { self.count };
+        let mut out: Vec<u64> = Vec::with_capacity(take);
+        let mut rem: usize = take;
+        while rem > 0 {
+            match self.pop() {
+                Some(v) => out.push(v),
+                None => return out,
+            }
+            rem = rem - 1;
+        }
+        out
+    }
+
+    /// Discard all queued items and reset indices to `0`.
+    #[total]
+    #[inline(always)]
+    pub fn clear(&mut self)
+        ensures {
+            (self.new.buf ≡ self.old.buf)
+            × (self.new.cap ≡ self.old.cap)
+            × (self.new.head ≡ 0)
+            × (self.new.count ≡ 0)
+        }
+    {
+        self.head = 0;
+        self.count = 0;
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_spsc_queue_fifo_wraparound_and_batches() {
+    assert_eq!(SpscQueue::new(0), None);
+    assert_eq!(SpscQueue::new(3), None); // non-power-of-two rejected
+
+    let mut q = SpscQueue::new(4).unwrap();
+    assert_eq!(q.capacity(), 4);
+    assert!(q.is_empty());
+    assert_eq!(q.available(), 4);
+    assert_eq!(q.peek(), None);
+
+    // Fill to capacity
+    assert_eq!(q.push_slice(&[10, 20, 30, 40, 50]), 4);
+    assert!(q.is_full());
+    assert_eq!(q.len(), 4);
+    assert!(!q.push(99));
+    assert_eq!(q.peek(), Some(10));
+
+    // Pop 2, push 2 -> exercises ring wrap-around!
+    assert_eq!(q.pop(), Some(10));
+    assert_eq!(q.pop(), Some(20));
+    assert_eq!(q.available(), 2);
+    assert!(q.push(50));
+    assert!(q.push(60));
+    assert!(q.is_full());
+
+    // Batch drain in exact FIFO order across wrap boundary
+    let drained = q.pop_batch(10);
+    assert_eq!(drained, vec![30, 40, 50, 60]);
+    assert!(q.is_empty());
+
+    assert!(q.push(77));
+    q.clear();
+    assert!(q.is_empty());
+}

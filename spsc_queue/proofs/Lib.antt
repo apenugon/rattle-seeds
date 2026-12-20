@@ -1,0 +1,99 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.spsc_queue.crate.needs use
+    impl-SpscQueue-new-loop-i-preserved-goal,
+    impl-SpscQueue-new-returns-goal,
+    impl-SpscQueue-push_slice-returns-else-push-goal,
+    impl-SpscQueue-push_slice-loop-i-preserved-goal,
+    impl-SpscQueue-push_slice-returns-goal,
+    impl-SpscQueue-pop_batch-returns-in-None-goal,
+    impl-SpscQueue-pop_batch-loop-rem-preserved-goal,
+    impl-SpscQueue-pop_batch-returns-goal
+from Rattle.spsc_queue.specs use
+    idx_n, rep_zero, push_spec, pop_spec, push_slice_go, pop_batch_go
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
+
+append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+rep_zero_step : (rem : ℕ) → 0 < rem → rep_zero rem ≡ 0 ∷ rep_zero (rem - 1)
+unfolding rep_zero
+rep_zero_step zero h = absurd (grind only h)
+rep_zero_step (suc _) _ = grind
+
+push_slice_step : (buf : List ℕ) (cap head count : ℕ) (items : List ℕ) (i rem pushed : ℕ) → 0 < rem
+  → push_slice_go buf cap head count items i rem pushed ≡
+      let r = push_spec buf cap head count (idx_n items i) in
+      cond r.0
+        (push_slice_go r.1 cap head r.2 items (i + 1) (rem - 1) (pushed + 1))
+        (pushed, buf, count)
+unfolding push_slice_go
+push_slice_step _ _ _ _ _ _ zero _ h = absurd (grind only h)
+push_slice_step _ _ _ _ _ _ (suc _) _ _ = grind
+
+pop_batch_step : (buf : List ℕ) (cap head count rem : ℕ) (acc : List ℕ) → 0 < rem
+  → pop_batch_go buf cap head count rem acc ≡
+      let r = pop_spec buf cap head count in
+      elim r.0 [
+        | none ↦ (acc, head, count)
+        | some v ↦ pop_batch_go buf cap r.1 r.2 (rem - 1) (acc ++ (v ∷ []))
+      ]
+unfolding pop_batch_go
+pop_batch_step _ _ _ _ zero _ h = absurd (grind only h)
+pop_batch_step _ _ _ _ (suc _) _ _ = grind
+
+pub impl-SpscQueue-new-loop-i-preserved : impl-SpscQueue-new-loop-i-preserved-goal {𝓁}
+impl-SpscQueue-new-loop-i-preserved known =
+  let hr = rep_zero_step (known.args.cap - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hr, append_assoc, len_append)
+
+pub impl-SpscQueue-new-returns : impl-SpscQueue-new-returns-goal {𝓁}
+unfolding rep_zero
+impl-SpscQueue-new-returns known = grind (append_nil)
+
+pub impl-SpscQueue-push_slice-returns-else-push : impl-SpscQueue-push_slice-returns-else-push-goal {𝓁}
+impl-SpscQueue-push_slice-returns-else-push known =
+  let hs = push_slice_step known.loop-i.self.buf known.loop-i.self.cap known.loop-i.self.head known.loop-i.self.count known.args.items.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.pushed (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-SpscQueue-push_slice-loop-i-preserved : impl-SpscQueue-push_slice-loop-i-preserved-goal {𝓁}
+impl-SpscQueue-push_slice-loop-i-preserved known =
+  let hs = push_slice_step known.loop-i.self.buf known.loop-i.self.cap known.loop-i.self.head known.loop-i.self.count known.args.items.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.pushed (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-SpscQueue-push_slice-returns : impl-SpscQueue-push_slice-returns-goal {𝓁}
+unfolding push_slice_go
+impl-SpscQueue-push_slice-returns known = grind
+
+pub impl-SpscQueue-pop_batch-returns-in-None : impl-SpscQueue-pop_batch-returns-in-None-goal {𝓁}
+impl-SpscQueue-pop_batch-returns-in-None known =
+  let hs = pop_batch_step known.loop-rem.self.buf known.loop-rem.self.cap known.loop-rem.self.head known.loop-rem.self.count known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-SpscQueue-pop_batch-loop-rem-preserved : impl-SpscQueue-pop_batch-loop-rem-preserved-goal {𝓁}
+impl-SpscQueue-pop_batch-loop-rem-preserved known =
+  let hs = pop_batch_step known.loop-rem.self.buf known.loop-rem.self.cap known.loop-rem.self.head known.loop-rem.self.count known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-SpscQueue-pop_batch-returns : impl-SpscQueue-pop_batch-returns-goal {𝓁}
+unfolding pop_batch_go
+impl-SpscQueue-pop_batch-returns known = grind

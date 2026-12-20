@@ -1,0 +1,226 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `dotenv` (strict .env parser with
+-- POSIX key validation, `export` prefix, single/double quoting, escape decoding,
+-- inline comments, multi-line parsing, and last-wins lookup).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub idx_bytes : List (List ℕ) → ℕ → List ℕ
+idx_bytes xs i = elim (get_elem? xs i) [ | none ↦ [] | some v ↦ v ]
+
+unfoldable pub take_range : List ℕ → ℕ → ℕ → List ℕ
+take_range _ _ zero = []
+take_range bs i (suc rem) = idx_u8 bs i ∷ take_range bs (i + 1) rem
+
+abbrev pub is_ws_b : ℕ → Bool
+is_ws_b b = eqb b 32 || eqb b 9
+
+abbrev pub is_key_start_b : ℕ → Bool
+is_key_start_b b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 95
+
+abbrev pub is_key_cont_b : ℕ → Bool
+is_key_cont_b b = is_key_start_b b || (leb 48 b && leb b 57)
+
+-- POSIX env key: non-empty `[A-Za-z_][A-Za-z0-9_]*`
+unfoldable pub key_cont_go : List ℕ → ℕ → ℕ → Bool
+key_cont_go _ _ zero = true
+key_cont_go bs i (suc rem) =
+  cond (is_key_cont_b (idx_u8 bs i))
+    (key_cont_go bs (i + 1) rem)
+    false
+
+abbrev pub is_valid_env_key_spec : List ℕ → Bool
+is_valid_env_key_spec bs =
+  cond (eqb (length bs) 0)
+    false
+    (cond (is_key_start_b (idx_u8 bs 0))
+      (key_cont_go bs 1 (length bs - 1))
+      false)
+
+-- Exact byte slice equality
+unfoldable pub bytes_eq_go : List ℕ → List ℕ → ℕ → ℕ → Bool
+bytes_eq_go _ _ _ zero = true
+bytes_eq_go a b i (suc rem) =
+  cond (eqb (idx_u8 a i) (idx_u8 b i))
+    (bytes_eq_go a b (i + 1) rem)
+    false
+
+abbrev pub bytes_eq_spec : List ℕ → List ℕ → Bool
+bytes_eq_spec a b =
+  cond (eqb (length a) (length b))
+    (bytes_eq_go a b 0 (length a))
+    false
+
+-- Escape decoder for double-quoted `.env` values: `\n`, `\r`, `\t`, `\"`, `\\`, `\$`
+abbrev pub decode_esc_char : ℕ → Option ℕ
+decode_esc_char b =
+  cond (eqb b 110) (some 10)   -- \n
+    (cond (eqb b 114) (some 13) -- \r
+      (cond (eqb b 116) (some 9) -- \t
+        (cond (eqb b 34) (some 34) -- \"
+          (cond (eqb b 92) (some 92) -- \\
+            (cond (eqb b 36) (some 36) none))))) -- \$
+
+unfoldable pub unescape_dq_go : List ℕ → ℕ → ℕ → List ℕ → Option (List ℕ)
+unescape_dq_go _ _ zero acc = some acc
+unescape_dq_go bs i (suc rem) acc =
+  cond (leb (length bs) i)
+    (some acc)
+    (let b = idx_u8 bs i in
+     cond (eqb b 92) -- '\'
+       (cond (ltb (i + 1) (length bs))
+         (elim (decode_esc_char (idx_u8 bs (i + 1))) [
+           | none ↦ none
+           | some ch ↦ unescape_dq_go bs (i + 2) rem (acc ++ (ch ∷ []))
+         ])
+         none)
+       (unescape_dq_go bs (i + 1) rem (acc ++ (b ∷ []))))
+
+abbrev pub unescape_double_quoted_spec : List ℕ → Option (List ℕ)
+unescape_double_quoted_spec bs = unescape_dq_go bs 0 (length bs) []
+
+-- Trim leading/trailing ASCII space/tab from `bs[lo..hi]`
+unfoldable pub trim_left_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+trim_left_go _ p _ zero = p
+trim_left_go bs p hi (suc rem) =
+  cond (ltb p hi && is_ws_b (idx_u8 bs p))
+    (trim_left_go bs (p + 1) hi rem)
+    p
+
+abbrev pub trim_left_spec : List ℕ → ℕ → ℕ → ℕ
+trim_left_spec bs lo hi = trim_left_go bs lo hi (hi - lo)
+
+unfoldable pub trim_right_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+trim_right_go _ _ hi zero = hi
+trim_right_go bs lo hi (suc rem) =
+  cond (ltb lo hi && is_ws_b (idx_u8 bs (hi - 1)))
+    (trim_right_go bs lo (hi - 1) rem)
+    hi
+
+abbrev pub trim_right_spec : List ℕ → ℕ → ℕ → ℕ
+trim_right_spec bs lo hi = trim_right_go bs lo hi (hi - lo)
+
+-- Find first byte `target` in `bs[i..hi]`
+unfoldable pub find_byte_go : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+find_byte_go _ _ _ zero = none
+find_byte_go bs target i (suc rem) =
+  cond (eqb (idx_u8 bs i) target)
+    (some i)
+    (find_byte_go bs target (i + 1) rem)
+
+abbrev pub find_byte_spec : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+find_byte_spec bs target lo hi = find_byte_go bs target lo (hi - lo)
+
+-- Find inline comment `#` in unquoted value (at index 0 or immediately preceded by space/tab)
+unfoldable pub find_inline_hash_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+find_inline_hash_go _ _ hi zero = hi
+find_inline_hash_go bs i hi (suc rem) =
+  cond (eqb (idx_u8 bs i) 35 && (eqb i 0 || is_ws_b (idx_u8 bs (i - 1))))
+    i
+    (find_inline_hash_go bs (i + 1) hi rem)
+
+abbrev pub trim_unquoted_spec : List ℕ → List ℕ
+trim_unquoted_spec bs =
+  let n = length bs in
+  let cut = find_inline_hash_go bs 0 n n in
+  let lo = trim_left_spec bs 0 cut in
+  let hi = trim_right_spec bs lo cut in
+  take_range bs lo (hi - lo)
+
+-- Check if `bs[p..hi]` starts with `"export"` followed by space/tab
+abbrev pub has_export_prefix : List ℕ → ℕ → ℕ → Bool
+has_export_prefix bs p hi =
+  leb (p + 7) hi
+  && eqb (idx_u8 bs p) 101       -- e
+  && eqb (idx_u8 bs (p + 1)) 120 -- x
+  && eqb (idx_u8 bs (p + 2)) 112 -- p
+  && eqb (idx_u8 bs (p + 3)) 111 -- o
+  && eqb (idx_u8 bs (p + 4)) 114 -- r
+  && eqb (idx_u8 bs (p + 5)) 116 -- t
+  && is_ws_b (idx_u8 bs (p + 6))
+
+abbrev pub parse_value_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+parse_value_spec line eq_pos n =
+  let v_lo = trim_left_spec line (eq_pos + 1) n in
+  let v_hi = trim_right_spec line v_lo n in
+  cond (ltb v_lo v_hi && eqb (idx_u8 line v_lo) 39) -- single-quoted '...'
+    (cond (ltb (v_lo + 1) v_hi && eqb (idx_u8 line (v_hi - 1)) 39)
+      (some (take_range line (v_lo + 1) (v_hi - v_lo - 2)))
+      none)
+    (cond (ltb v_lo v_hi && eqb (idx_u8 line v_lo) 34) -- double-quoted "..."
+      (cond (ltb (v_lo + 1) v_hi && eqb (idx_u8 line (v_hi - 1)) 34)
+        (unescape_double_quoted_spec (take_range line (v_lo + 1) (v_hi - v_lo - 2)))
+        none)
+      (some (trim_unquoted_spec (take_range line (eq_pos + 1) (n - (eq_pos + 1))))))
+
+-- Parse one line (without trailing \n; strips trailing \r):
+-- `none` = syntax error
+-- `some none` = blank or comment line
+-- `some (some (key, val))` = parsed entry
+abbrev pub parse_line_spec : List ℕ → Option (Option (List ℕ × List ℕ))
+parse_line_spec line =
+  let raw_n = length line in
+  let n = cond (ltb 0 raw_n && eqb (idx_u8 line (raw_n - 1)) 13) (raw_n - 1) raw_n in
+  let p0 = trim_left_spec line 0 n in
+  cond (leb n p0 || eqb (idx_u8 line p0) 35)
+    (some none)
+    (let p1 = cond (has_export_prefix line p0 n) (trim_left_spec line (p0 + 7) n) p0 in
+     elim (find_byte_spec line 61 p1 n) [ -- '='
+       | none ↦ none
+       | some eq_pos ↦
+           let k_end = trim_right_spec line p1 eq_pos in
+           let key = take_range line p1 (k_end - p1) in
+           cond (is_valid_env_key_spec key)
+             (elim (parse_value_spec line eq_pos n) [
+               | none ↦ none
+               | some val ↦ some (some (key, val))
+             ])
+             none
+     ])
+
+-- Multi-line `.env` parser: splits on `\n` (10), strictly validates every line
+unfoldable pub parse_dotenv_go : List ℕ → ℕ → ℕ → List (List ℕ) → List (List ℕ) → Option (List (List ℕ) × List (List ℕ))
+parse_dotenv_go _ _ zero ks vs = some (ks, vs)
+parse_dotenv_go src p (suc rem) ks vs =
+  let n = length src in
+  cond (ltb n p)
+    (some (ks, vs))
+    (let nl_pos : ℕ = elim (find_byte_spec src 10 p n) [ | none ↦ n | some idx ↦ idx ] in
+     let line = take_range src p (nl_pos - p) in
+     elim (parse_line_spec line) [
+       | none ↦ none
+       | some entry ↦
+           let nks : List (List ℕ) = elim entry [ | none ↦ ks | some kv ↦ ks ++ (kv.0 ∷ []) ] in
+           let nvs : List (List ℕ) = elim entry [ | none ↦ vs | some kv ↦ vs ++ (kv.1 ∷ []) ] in
+           cond (ltb nl_pos n)
+             (parse_dotenv_go src (nl_pos + 1) rem nks nvs)
+             (some (nks, nvs))
+     ])
+
+abbrev pub parse_dotenv_spec : List ℕ → Option (List (List ℕ) × List (List ℕ))
+parse_dotenv_spec src =
+  cond (eqb (length src) 0)
+    (some ([], []))
+    (parse_dotenv_go src 0 (length src + 1) [] [])
+
+-- Last-wins key lookup: scans `keys` returning the highest index equal to `target`
+unfoldable pub lookup_last_go : List (List ℕ) → List ℕ → ℕ → ℕ → Option ℕ → Option ℕ
+lookup_last_go _ _ _ zero best = best
+lookup_last_go ks target i (suc rem) best =
+  let nb = cond (bytes_eq_spec (idx_bytes ks i) target) (some i) best in
+  lookup_last_go ks target (i + 1) rem nb
+
+abbrev pub lookup_last_spec : List (List ℕ) → List ℕ → Option ℕ
+lookup_last_spec ks target = lookup_last_go ks target 0 (length ks) none

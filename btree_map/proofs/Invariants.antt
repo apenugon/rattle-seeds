@@ -1,0 +1,76 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.btree_map.crate.given use
+    splice_insert-given,
+    splice_remove-given,
+    impl-BTreeMap-is_sorted-given,
+    impl-BTreeMap-lower_bound-given,
+    impl-BTreeMap-upper_bound-given
+from Rattle.btree_map.specs use
+    take_n, is_sorted_go, lower_bound_go, upper_bound_go, insert_at_tail
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub splice_insert : splice_insert-given {𝓁, _}
+splice_insert = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.pos)
+    × (now.out ≡ take_n now.args.xs.now now.i);
+  loop-i-measure = λ now. now.args.pos - now.i;
+  loop-j = λ now.
+    (now.args.pos ≤ now.j)
+    × (now.j ≤ now.n)
+    × (insert_at_tail now.args.xs.now now.j (now.n - now.j) now.out
+        ≡ insert_at_tail now.args.xs.now now.args.pos (now.n - now.args.pos) (take_n now.args.xs.now now.args.pos ++ (now.args.val ∷ [])));
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub splice_remove : splice_remove-given {𝓁, _}
+splice_remove = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.pos)
+    × (now.out ≡ take_n now.args.xs.now now.i);
+  loop-i-measure = λ now. now.args.pos - now.i;
+  loop-j = λ now.
+    (now.args.pos + 1 ≤ now.j)
+    × (now.j ≤ now.n)
+    × (insert_at_tail now.args.xs.now now.j (now.n - now.j) now.out
+        ≡ insert_at_tail now.args.xs.now (now.args.pos + 1) (now.n - (now.args.pos + 1)) (take_n now.args.xs.now now.args.pos));
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub impl-BTreeMap-is_sorted : impl-BTreeMap-is_sorted-given {𝓁, _}
+impl-BTreeMap-is_sorted = record {
+  loop-i = λ now.
+    (now.i ≤ now.limit)
+    × (is_sorted_go now.args.self.now.keys now.i (now.limit - now.i)
+        ≡ is_sorted_go now.args.self.now.keys 0 now.limit);
+  loop-i-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub impl-BTreeMap-lower_bound : impl-BTreeMap-lower_bound-given {𝓁, _}
+impl-BTreeMap-lower_bound = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (now.lo ≤ now.hi)
+    × (now.hi ≤ now.n)
+    × (lower_bound_go now.args.self.now.keys now.args.key now.lo now.hi now.rem
+        ≡ lower_bound_go now.args.self.now.keys now.args.key 0 now.n now.n);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub impl-BTreeMap-upper_bound : impl-BTreeMap-upper_bound-given {𝓁, _}
+impl-BTreeMap-upper_bound = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (now.lo ≤ now.hi)
+    × (now.hi ≤ now.n)
+    × (upper_bound_go now.args.self.now.keys now.args.key now.lo now.hi now.rem
+        ≡ upper_bound_go now.args.self.now.keys now.args.key 0 now.n now.n);
+  loop-rem-measure = λ now. now.rem;
+}

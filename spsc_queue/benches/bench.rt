@@ -1,0 +1,153 @@
+#![targets("x86_64-linux")]
+
+use spsc_queue::SpscQueue;
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+const ITERS_LARGE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new_256() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match SpscQueue::new(256) {
+            Some(q) => acc = acc.wrapping_add(q.capacity() as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("new_256", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_push_pop() {
+    let mut q = SpscQueue::new(256).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let val = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761);
+        if q.push(val) {
+            acc = acc.wrapping_add(val);
+        }
+        match q.pop() {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("push_pop", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_peek() {
+    let mut q = SpscQueue::new(256).unwrap();
+    for i in 0..128 {
+        let _ = q.push(i as u64);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match q.peek() {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+        // Cycle the queue to keep peek interesting
+        if (i & 0xff) == 0 {
+            let _ = q.pop();
+            let _ = q.push((i as u64).wrapping_mul(2654435761));
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("peek", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_push_slice_16() {
+    let mut q = SpscQueue::new(256).unwrap();
+    let mut items: [u64; 16] = [0u64; 16];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        // Vary input based on iteration
+        let mut j = 0;
+        while j < 16 {
+            items[j] = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761).wrapping_add(j as u64);
+            j = j + 1;
+        }
+        let pushed = q.push_slice(&items);
+        acc = acc.wrapping_add(pushed as u64);
+        // Drain to make room
+        if q.len() >= 16 {
+            let _ = q.pop_batch(16);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("push_slice_16", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_pop_batch_16() {
+    let mut q = SpscQueue::new(256).unwrap();
+    for i in 0..128 {
+        let _ = q.push(i as u64);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let batch = q.pop_batch(16);
+        let mut j = 0;
+        while j < batch.len() {
+            acc = acc.wrapping_add(batch[j]);
+            j = j + 1;
+        }
+        // Refill queue to keep it interesting
+        if q.len() < 16 {
+            let mut refill: [u64; 16] = [0u64; 16];
+            let mut k = 0;
+            while k < 16 {
+                refill[k] = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761).wrapping_add(k as u64);
+                k = k + 1;
+            }
+            let _ = q.push_slice(&refill);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("pop_batch_16", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new_256();
+    bench_push_pop();
+    bench_peek();
+    bench_push_slice_16();
+    bench_pop_batch_16();
+}

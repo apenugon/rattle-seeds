@@ -1,0 +1,182 @@
+#![targets("x86_64-linux")]
+
+use interval_tree::{Interval, stab_point, merge_sorted_intervals, total_covered_length};
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+const ITERS_LARGE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_overlaps() {
+    let a = Interval { start: 0, end: 100 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let b = Interval { 
+            start: ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761) % 150,
+            end: ((i as u64) ^ (acc as u64)).wrapping_mul(2246822519) % 150 + 1
+        };
+        if a.overlaps(b) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_sub(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("overlaps", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_intersection() {
+    let a = Interval { start: 10, end: 50 };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let b = Interval { 
+            start: ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761) % 60,
+            end: ((i as u64) ^ (acc as u64)).wrapping_mul(2246822519) % 60 + 1
+        };
+        match a.intersection(b) {
+            Some(iv) => acc = acc.wrapping_add(iv.len()),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("intersection", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_stab_point() {
+    let starts: [u64; 256] = {
+        let mut arr = [0u64; 256];
+        let mut i = 0;
+        while i < 256 {
+            arr[i] = i as u64 * 4;
+            i = i + 1;
+        }
+        arr
+    };
+    let ends: [u64; 256] = {
+        let mut arr = [0u64; 256];
+        let mut i = 0;
+        while i < 256 {
+            arr[i] = (i as u64) * 4 + 3;
+            i = i + 1;
+        }
+        arr
+    };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let x = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761) % 1024;
+        match stab_point(&starts, &ends, x) {
+            Some(idx) => acc = acc.wrapping_add(idx as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("stab_point", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_merge_sorted_intervals() {
+    let starts: [u64; 128] = {
+        let mut arr = [0u64; 128];
+        let mut i = 0;
+        while i < 128 {
+            arr[i] = (i as u64) * 3;
+            i = i + 1;
+        }
+        arr
+    };
+    let ends: [u64; 128] = {
+        let mut arr = [0u64; 128];
+        let mut i = 0;
+        while i < 128 {
+            arr[i] = (i as u64) * 3 + 5;
+            i = i + 1;
+        }
+        arr
+    };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LARGE {
+        match merge_sorted_intervals(&starts, &ends) {
+            Some((ms, me)) => {
+                acc = acc.wrapping_add(ms.len() as u64);
+                acc = acc.wrapping_add(me.len() as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("merge_sorted_intervals", ns, ITERS_LARGE);
+}
+
+#[unconfined]
+fn bench_total_covered_length() {
+    let starts: [u64; 128] = {
+        let mut arr = [0u64; 128];
+        let mut i = 0;
+        while i < 128 {
+            arr[i] = (i as u64) * 2;
+            i = i + 1;
+        }
+        arr
+    };
+    let ends: [u64; 128] = {
+        let mut arr = [0u64; 128];
+        let mut i = 0;
+        while i < 128 {
+            arr[i] = (i as u64) * 2 + 10;
+            i = i + 1;
+        }
+        arr
+    };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LARGE {
+        match total_covered_length(&starts, &ends) {
+            Some(len) => acc = acc.wrapping_add(len),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("total_covered_length", ns, ITERS_LARGE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_overlaps();
+    bench_intersection();
+    bench_stab_point();
+    bench_merge_sorted_intervals();
+    bench_total_covered_length();
+}

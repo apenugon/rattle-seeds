@@ -1,0 +1,155 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.btree_map.crate.needs use
+    splice_insert-loop-i-init-goal,
+    splice_insert-loop-i-preserved-goal,
+    splice_insert-loop-j-preserved-goal,
+    splice_insert-returns-goal,
+    splice_remove-loop-i-init-goal,
+    splice_remove-loop-i-preserved-goal,
+    splice_remove-loop-j-preserved-goal,
+    splice_remove-returns-goal,
+    impl-BTreeMap-is_sorted-returns-then-deref-deref-goal,
+    impl-BTreeMap-is_sorted-loop-i-preserved-goal,
+    impl-BTreeMap-is_sorted-returns-goal,
+    impl-BTreeMap-lower_bound-returns-else-lo-hi-goal,
+    impl-BTreeMap-lower_bound-loop-rem-preserved-goal,
+    impl-BTreeMap-lower_bound-returns-goal,
+    impl-BTreeMap-upper_bound-returns-else-lo-hi-goal,
+    impl-BTreeMap-upper_bound-loop-rem-preserved-goal,
+    impl-BTreeMap-upper_bound-returns-goal
+from Rattle.btree_map.specs use
+    idx_n, take_n, is_sorted_go, lower_bound_go, upper_bound_go, insert_at_tail
+from native.Bool use leb, ltb
+from native.List use get_elem?
+from std.Bool use false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+take_n_snoc : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ some v
+  → take_n xs (i + 1) ≡ take_n xs i ++ (v ∷ [])
+unfolding take_n
+take_n_snoc [] _ _ h = absurd (grind only h)
+take_n_snoc (x ∷ xs) zero v h = grind only h
+take_n_snoc (x ∷ xs) (suc i) v h = grind only (take_n_snoc xs i v (grind only h))
+
+insert_tail_step : (xs : List ℕ) (i rem : ℕ) (acc : List ℕ) → 0 < rem
+  → insert_at_tail xs i rem acc ≡ insert_at_tail xs (i + 1) (rem - 1) (acc ++ (idx_n xs i ∷ []))
+unfolding insert_at_tail
+insert_tail_step _ _ zero _ h = absurd (grind only h)
+insert_tail_step _ _ (suc _) _ _ = grind
+
+is_sorted_step : (xs : List ℕ) (i rem : ℕ) → 0 < rem
+  → is_sorted_go xs i rem ≡ cond (ltb (idx_n xs i) (idx_n xs (i + 1))) (is_sorted_go xs (i + 1) (rem - 1)) false
+unfolding is_sorted_go
+is_sorted_step _ _ zero h = absurd (grind only h)
+is_sorted_step _ _ (suc _) _ = grind
+
+lower_bound_step : (xs : List ℕ) (target lo hi rem : ℕ) → 0 < rem
+  → lower_bound_go xs target lo hi rem ≡
+      cond (ltb lo hi)
+        (let mid = lo + (hi - lo) / 2 in
+         cond (ltb (idx_n xs mid) target)
+           (lower_bound_go xs target (mid + 1) hi (rem - 1))
+           (lower_bound_go xs target lo mid (rem - 1)))
+        lo
+unfolding lower_bound_go
+lower_bound_step _ _ _ _ zero h = absurd (grind only h)
+lower_bound_step _ _ _ _ (suc _) _ = grind
+
+upper_bound_step : (xs : List ℕ) (target lo hi rem : ℕ) → 0 < rem
+  → upper_bound_go xs target lo hi rem ≡
+      cond (ltb lo hi)
+        (let mid = lo + (hi - lo) / 2 in
+         cond (leb (idx_n xs mid) target)
+           (upper_bound_go xs target (mid + 1) hi (rem - 1))
+           (upper_bound_go xs target lo mid (rem - 1)))
+        lo
+unfolding upper_bound_go
+upper_bound_step _ _ _ _ zero h = absurd (grind only h)
+upper_bound_step _ _ _ _ (suc _) _ = grind
+
+pub splice_insert-loop-i-init : splice_insert-loop-i-init-goal {𝓁}
+unfolding take_n
+splice_insert-loop-i-init known = grind
+
+pub splice_insert-loop-i-preserved : splice_insert-loop-i-preserved-goal {𝓁}
+splice_insert-loop-i-preserved known =
+  let hs = take_n_snoc known.args.xs.now known.loop-i.i known.element-xs.value known.element-xs.is in
+  grind (hs)
+
+pub splice_insert-loop-j-preserved : splice_insert-loop-j-preserved-goal {𝓁}
+splice_insert-loop-j-preserved known =
+  let hs = insert_tail_step known.args.xs.now known.loop-j.j (known.len-n.result - known.loop-j.j) known.loop-j.out (grind only (known.loop-j-test.is)) in
+  grind (hs)
+
+pub splice_insert-returns : splice_insert-returns-goal {𝓁}
+unfolding insert_at_tail
+splice_insert-returns known = grind
+
+pub splice_remove-loop-i-init : splice_remove-loop-i-init-goal {𝓁}
+unfolding take_n
+splice_remove-loop-i-init known = grind
+
+pub splice_remove-loop-i-preserved : splice_remove-loop-i-preserved-goal {𝓁}
+splice_remove-loop-i-preserved known =
+  let hs = take_n_snoc known.args.xs.now known.loop-i.i known.element-xs.value known.element-xs.is in
+  grind (hs)
+
+pub splice_remove-loop-j-preserved : splice_remove-loop-j-preserved-goal {𝓁}
+splice_remove-loop-j-preserved known =
+  let hs = insert_tail_step known.args.xs.now known.loop-j.j (known.len-n.result - known.loop-j.j) known.loop-j.out (grind only (known.loop-j-test.is)) in
+  grind (hs)
+
+pub splice_remove-returns : splice_remove-returns-goal {𝓁}
+unfolding insert_at_tail
+splice_remove-returns known = grind
+
+pub impl-BTreeMap-is_sorted-returns-then-deref-deref : impl-BTreeMap-is_sorted-returns-then-deref-deref-goal {𝓁}
+impl-BTreeMap-is_sorted-returns-then-deref-deref known =
+  let hs = is_sorted_step known.args.self.now.keys known.loop-i.i (known.limit.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-is_sorted-loop-i-preserved : impl-BTreeMap-is_sorted-loop-i-preserved-goal {𝓁}
+impl-BTreeMap-is_sorted-loop-i-preserved known =
+  let hs = is_sorted_step known.args.self.now.keys known.loop-i.i (known.limit.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-is_sorted-returns : impl-BTreeMap-is_sorted-returns-goal {𝓁}
+unfolding is_sorted_go
+impl-BTreeMap-is_sorted-returns known = grind
+
+pub impl-BTreeMap-lower_bound-returns-else-lo-hi : impl-BTreeMap-lower_bound-returns-else-lo-hi-goal {𝓁}
+impl-BTreeMap-lower_bound-returns-else-lo-hi known =
+  let hs = lower_bound_step known.args.self.now.keys known.args.key known.loop-rem.lo known.loop-rem.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-lower_bound-loop-rem-preserved : impl-BTreeMap-lower_bound-loop-rem-preserved-goal {𝓁}
+impl-BTreeMap-lower_bound-loop-rem-preserved known =
+  let hs = lower_bound_step known.args.self.now.keys known.args.key known.loop-rem.lo known.loop-rem.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-lower_bound-returns : impl-BTreeMap-lower_bound-returns-goal {𝓁}
+unfolding lower_bound_go
+impl-BTreeMap-lower_bound-returns known = grind
+
+pub impl-BTreeMap-upper_bound-returns-else-lo-hi : impl-BTreeMap-upper_bound-returns-else-lo-hi-goal {𝓁}
+impl-BTreeMap-upper_bound-returns-else-lo-hi known =
+  let hs = upper_bound_step known.args.self.now.keys known.args.key known.loop-rem.lo known.loop-rem.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-upper_bound-loop-rem-preserved : impl-BTreeMap-upper_bound-loop-rem-preserved-goal {𝓁}
+impl-BTreeMap-upper_bound-loop-rem-preserved known =
+  let hs = upper_bound_step known.args.self.now.keys known.args.key known.loop-rem.lo known.loop-rem.hi known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-BTreeMap-upper_bound-returns : impl-BTreeMap-upper_bound-returns-goal {𝓁}
+unfolding upper_bound_go
+impl-BTreeMap-upper_bound-returns known = grind

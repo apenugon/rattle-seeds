@@ -1,0 +1,49 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.spsc_queue.crate.given use
+    impl-SpscQueue-new-given,
+    impl-SpscQueue-push_slice-given,
+    impl-SpscQueue-pop_batch-given
+from Rattle.spsc_queue.specs use
+    rep_zero, push_slice_go, pop_batch_go
+from native.List use length
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub impl-SpscQueue-new : impl-SpscQueue-new-given {𝓁, _}
+impl-SpscQueue-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.cap)
+    × (length now.buf ≡ now.i)
+    × (now.buf ++ rep_zero (now.args.cap - now.i) ≡ rep_zero now.args.cap);
+  loop-i-measure = λ now. now.args.cap - now.i;
+}
+
+abbrev pub impl-SpscQueue-push_slice : impl-SpscQueue-push_slice-given {𝓁, _}
+impl-SpscQueue-push_slice = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.pushed ≤ now.i)
+    × (now.self.old.cap ≡ now.args.self.old.cap)
+    × (now.self.old.head ≡ now.args.self.old.head)
+    × (length now.self.old.buf ≡ length now.args.self.old.buf)
+    × (push_slice_go now.self.old.buf now.self.old.cap now.self.old.head now.self.old.count now.args.items.now now.i (now.n - now.i) now.pushed
+        ≡ push_slice_go now.args.self.old.buf now.args.self.old.cap now.args.self.old.head now.args.self.old.count now.args.items.now 0 now.n 0);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-SpscQueue-pop_batch : impl-SpscQueue-pop_batch-given {𝓁, _}
+impl-SpscQueue-pop_batch = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.take)
+    × (now.self.old.buf ≡ now.args.self.old.buf)
+    × (now.self.old.cap ≡ now.args.self.old.cap)
+    × (pop_batch_go now.self.old.buf now.self.old.cap now.self.old.head now.self.old.count now.rem now.out
+        ≡ pop_batch_go now.args.self.old.buf now.args.self.old.cap now.args.self.old.head now.args.self.old.count now.take []);
+  loop-rem-measure = λ now. now.rem;
+}

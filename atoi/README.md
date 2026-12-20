@@ -1,35 +1,70 @@
-# atoi ★ Fully Functionally Verified
+# atoi
 
-Formally verified SWAR 8-digit-at-a-time decimal and hexadecimal integer parser with parallel validation and folding using 64-bit bit-parallel arithmetic.
+Formally verified SWAR 8-digit-at-a-time decimal and hexadecimal integer parser with parallel validation and folding using 64-bit bit-parallel arithmetic. Zero axioms, zero proof holes, all public functions carry machine-checked AnTT contracts.
 
-**Zero axioms · Zero proof holes · 100% of public functions carry AnTT contracts**
+| | |
+|---|---|
+| Verification | **100% contract-verified** — every public function carries AnTT `requires`/`ensures` contracts; no `full_spec` level declared |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
 
-```bash
+```sh
 maraca add atoi
 ```
 
-## Exported Public Functions
+```toml
+[dependencies]
+atoi = "0.1.1"
+```
 
-| Function | Contract |
-|----------|----------|
-| `parse_8_digits_swar(chunk: &[u8]) -> Option<u64>` | Validate and parse exactly 8 ASCII decimal digits. Proof: `Some(v)` only if all 8 bytes are digits `0..9`, result `< 100_000_000`. |
-| `parse_u64(src: &[u8]) -> Option<u64>` | Parse unsigned 64-bit decimal. Proof: rejects empty/non-digit/overflow, SWAR acceleration for first 8 digits. |
-| `parse_i64(src: &[u8]) -> Option<i64>` | Parse signed 64-bit decimal. Proof: correct sign handling, `i64::MIN` edge case. |
-| `parse_u32(src: &[u8]) -> Option<u32>` | Parse unsigned 32-bit decimal. Proof: in-range `0..=4294967295`. |
-| `parse_i32(src: &[u8]) -> Option<i32>` | Parse signed 32-bit decimal. Proof: in-range `-2147483648..=2147483647`. |
-| `parse_hex_u64(src: &[u8]) -> Option<u64>` | Parse unsigned hex (no `0x` prefix). Proof: valid hex digits, no overflow, length bounded. |
+## Proven API (`specs/Lib.antt`)
 
-## Performance Design
+SWAR 8-digit parallel validation: 3 multiplications instead of 8 serial iterations; early overflow detection via `checked_mul`/`checked_add`; all indexing proven via AnTT.
 
-- **SWAR 8-digit parallelism**: validates 8 ASCII digits and folds them using 3 multiplications instead of 8 serial `mul 10` iterations.
-- **Bit-parallel ASCII check**: `(b & 0xF0) == 0x30 && ((b + 6) & 0xF0) == 0x30` verifies all bytes are decimal digits simultaneously.
-- **Early overflow detection**: `checked_mul` / `checked_add` reject values > `u64::MAX` immediately.
-- **Zero bounds checks**: all indexing proven via AnTT.
+| Function | Proven property |
+|---|---|
+| `parse_8_digits_swar(chunk) -> Option<u64>` | `None` if `len < 8`; else `Some(v)` iff all 8 bytes are ASCII digits, `v < 100_000_000` (`EightDigitBound`) |
+| `parse_u64(src) -> Option<u64>` | `None` if empty; `Some` if valid decimal, no overflow; SWAR fast-path for first 8/16 digits |
+| `parse_i64(src) -> Option<i64>` | `None` if empty; handles `-`/`+` signs; `i64::MIN` edge case exact |
+| `parse_u32(src) -> Option<u32>` | `None` if empty or `> u32::MAX`; else valid decimal in `0..=4294967295` |
+| `parse_i32(src) -> Option<i32>` | `None` if empty or out of range; else valid decimal in `-2147483648..=2147483647` |
+| `parse_hex_u64(src) -> Option<u64>` | `None` if empty or invalid hex; else `Some` with no overflow (1..=16 hex digits) |
 
-📖 [Full API reference](https://maraca.dev/seeds/atoi)
+## Usage
 
-## License
+```rust
+use atoi::{parse_8_digits_swar, parse_u64, parse_i64, parse_u32, parse_i32, parse_hex_u64};
 
-Apache-2.0
+// SWAR 8-digit parallel validation
+assert_eq!(parse_8_digits_swar(b"12345678"), Some(12345678));
+assert_eq!(parse_8_digits_swar(b"00000000"), Some(0));
+assert_eq!(parse_8_digits_swar(b"99999999"), Some(99999999));
+assert_eq!(parse_8_digits_swar(b"1234a678"), None);
+
+// u64 decimal with overflow detection
+assert_eq!(parse_u64(b""), None);
+assert_eq!(parse_u64(b"0"), Some(0));
+assert_eq!(parse_u64(b"18446744073709551615"), Some(u64::MAX));
+assert_eq!(parse_u64(b"18446744073709551616"), None);
+
+// Signed i64 with MIN edge case
+assert_eq!(parse_i64(b"-9223372036854775808"), Some(i64::MIN));
+assert_eq!(parse_i64(b"-9223372036854775809"), None);
+assert_eq!(parse_i64(b"9223372036854775807"), Some(i64::MAX));
+
+// u32/i32 range checks
+assert_eq!(parse_u32(b"4294967295"), Some(u32::MAX));
+assert_eq!(parse_i32(b"-2147483648"), Some(i32::MIN));
+
+// Hex parsing (no 0x prefix)
+assert_eq!(parse_hex_u64(b"DeadBeef01234567"), Some(0xdeadbeef01234567));
+```
+
+## Verify
+
+```sh
+maraca shake --mutate              # proof-level mutation kill rate
+maraca audit                       # contract-verified, 0 axioms, 0 proof holes
+```

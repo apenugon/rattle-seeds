@@ -1,0 +1,407 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** strict `.env` configuration parser.
+//!
+//! Supports `#` comment lines, `export KEY=VAL`, strict POSIX identifier validation
+//! (`[A-Za-z_][A-Za-z0-9_]*`), single-quoted literals, double-quoted escapes
+//! (`\n`, `\r`, `\t`, `\"`, `\\`, `\$`), unquoted inline `#` comments, CRLF/LF lines,
+//! and last-wins key lookup. Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.dotenv.specs use
+        idx_u8, idx_bytes, take_range, is_ws_b, is_key_start_b, is_key_cont_b,
+        key_cont_go, is_valid_env_key_spec, bytes_eq_go, bytes_eq_spec,
+        decode_esc_char, unescape_dq_go, unescape_double_quoted_spec,
+        trim_left_go, trim_left_spec, trim_right_go, trim_right_spec,
+        find_byte_go, find_byte_spec, find_inline_hash_go, trim_unquoted_spec,
+        has_export_prefix, parse_value_spec, parse_line_spec, parse_dotenv_go, parse_dotenv_spec,
+        lookup_last_go, lookup_last_spec
+};
+
+#[total]
+#[inline(always)]
+fn is_ws(b: u8) -> bool
+    ensures { result ≡ is_ws_b b }
+{
+    b == 32 || b == 9
+}
+
+#[total]
+#[inline(always)]
+fn is_key_start(b: u8) -> bool
+    ensures { result ≡ is_key_start_b b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+#[total]
+#[inline(always)]
+fn is_key_cont(b: u8) -> bool
+    ensures { result ≡ is_key_cont_b b }
+{
+    is_key_start(b) || (b >= 48 && b <= 57)
+}
+
+#[total]
+#[inline]
+fn copy_range(src: &[u8], start: usize, len: usize) -> Vec<u8>
+    requires { start + len ≤ length src.now }
+    ensures { (result ≡ take_range src.now start len) × (length result ≡ len) }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let mut i: usize = 0;
+    while i < len {
+        out.push(src[start + i]);
+        i = i + 1;
+    }
+    out
+}
+
+/// Validate a POSIX environment variable key (`[A-Za-z_][A-Za-z0-9_]*`).
+#[total]
+#[inline]
+pub fn is_valid_env_key(key: &[u8]) -> bool
+    ensures { result ≡ is_valid_env_key_spec key.now }
+{
+    let n = key.len();
+    if n == 0 || !is_key_start(key[0]) {
+        return false;
+    }
+    let mut i: usize = 1;
+    while i < n {
+        if !is_key_cont(key[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Exact byte-slice equality helper.
+#[total]
+#[inline]
+pub fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ bytes_eq_spec a.now b.now }
+{
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Decode backslash escapes inside a double-quoted `.env` value (`\n`, `\r`, `\t`, `\"`, `\\`, `\$`).
+/// Returns `None` on trailing `\` or unknown escape sequence.
+#[total]
+#[inline]
+pub fn unescape_double_quoted(bs: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ unescape_double_quoted_spec bs.now }
+{
+    let n = bs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i: usize = 0;
+    let mut rem: usize = n;
+    while rem > 0 {
+        if i >= n {
+            return Some(out);
+        }
+        let b = bs[i];
+        if b == 92 {
+            if i + 1 >= n {
+                return None;
+            }
+            let e = bs[i + 1];
+            let ch: u8 = if e == 110 {
+                10
+            } else if e == 114 {
+                13
+            } else if e == 116 {
+                9
+            } else if e == 34 {
+                34
+            } else if e == 92 {
+                92
+            } else if e == 36 {
+                36
+            } else {
+                return None;
+            };
+            out.push(ch);
+            i = i + 2;
+        } else {
+            out.push(b);
+            i = i + 1;
+        }
+        rem = rem - 1;
+    }
+    Some(out)
+}
+
+#[total]
+#[inline]
+fn trim_left(bs: &[u8], lo: usize, hi: usize) -> usize
+    requires { lo ≤ hi }
+    requires { hi ≤ length bs.now }
+    ensures { (result ≡ trim_left_spec bs.now lo hi) × (lo ≤ result) × (result ≤ hi) }
+{
+    let mut p = lo;
+    let mut rem = hi - lo;
+    while rem > 0 {
+        if p < hi && is_ws(bs[p]) {
+            p = p + 1;
+        } else {
+            return p;
+        }
+        rem = rem - 1;
+    }
+    p
+}
+
+#[total]
+#[inline]
+fn trim_right(bs: &[u8], lo: usize, hi: usize) -> usize
+    requires { lo ≤ hi }
+    requires { hi ≤ length bs.now }
+    ensures { (result ≡ trim_right_spec bs.now lo hi) × (lo ≤ result) × (result ≤ hi) }
+{
+    let mut p = hi;
+    let mut rem = hi - lo;
+    while rem > 0 {
+        if lo < p && is_ws(bs[p - 1]) {
+            p = p - 1;
+        } else {
+            return p;
+        }
+        rem = rem - 1;
+    }
+    p
+}
+
+#[total]
+#[inline]
+fn find_byte(bs: &[u8], target: u8, lo: usize, hi: usize) -> Option<usize>
+    requires { lo ≤ hi }
+    requires { hi ≤ length bs.now }
+    ensures {
+        (result ≡ find_byte_spec bs.now target lo hi)
+        × elim result [ | None ↦ ⊤ | Some idx ↦ (lo ≤ idx) × (idx < hi) ]
+    }
+{
+    let mut i = lo;
+    let mut rem = hi - lo;
+    while rem > 0 {
+        if bs[i] == target {
+            return Some(i);
+        }
+        i = i + 1;
+        rem = rem - 1;
+    }
+    None
+}
+
+/// Strip inline `#` comment (at index 0 or preceded by space/tab) and trim surrounding whitespace
+/// from an unquoted `.env` value.
+#[total]
+#[inline]
+pub fn trim_unquoted_value(bs: &[u8]) -> Vec<u8>
+    ensures { result ≡ trim_unquoted_spec bs.now }
+{
+    let n = bs.len();
+    let mut cut = n;
+    let mut i: usize = 0;
+    while i < n {
+        if bs[i] == 35 && (i == 0 || is_ws(bs[i - 1])) {
+            cut = i;
+            break;
+        }
+        i = i + 1;
+    }
+    let lo = trim_left(bs, 0, cut);
+    let hi = trim_right(bs, lo, cut);
+    copy_range(bs, lo, hi - lo)
+}
+
+#[total]
+#[inline]
+fn check_export_prefix(line: &[u8], p0: usize, n: usize) -> bool
+    requires { p0 ≤ n }
+    requires { n ≤ length line.now }
+    ensures { result ≡ has_export_prefix line.now p0 n }
+{
+    p0 + 7 <= n
+        && line[p0] == 101
+        && line[p0 + 1] == 120
+        && line[p0 + 2] == 112
+        && line[p0 + 3] == 111
+        && line[p0 + 4] == 114
+        && line[p0 + 5] == 116
+        && is_ws(line[p0 + 6])
+}
+
+#[total]
+#[inline]
+fn parse_value(line: &[u8], eq_pos: usize, n: usize) -> Option<Vec<u8>>
+    requires { eq_pos < n }
+    requires { n ≤ length line.now }
+    ensures { result ≡ parse_value_spec line.now eq_pos n }
+{
+    let v_lo = trim_left(line, eq_pos + 1, n);
+    let v_hi = trim_right(line, v_lo, n);
+    if v_lo < v_hi && line[v_lo] == 39 {
+        if v_lo + 1 < v_hi && line[v_hi - 1] == 39 {
+            Some(copy_range(line, v_lo + 1, v_hi - v_lo - 2))
+        } else {
+            None
+        }
+    } else if v_lo < v_hi && line[v_lo] == 34 {
+        if v_lo + 1 < v_hi && line[v_hi - 1] == 34 {
+            let inner = copy_range(line, v_lo + 1, v_hi - v_lo - 2);
+            unescape_double_quoted(inner.as_slice())
+        } else {
+            None
+        }
+    } else {
+        let raw_val = copy_range(line, eq_pos + 1, n - (eq_pos + 1));
+        Some(trim_unquoted_value(raw_val.as_slice()))
+    }
+}
+
+/// Parse a single `.env` line (without trailing `\n`, optional trailing `\r` stripped).
+/// Returns:
+/// - `None` on syntax error (missing `=`, invalid key, unclosed quote, bad escape)
+/// - `Some(None)` on blank or `#` comment line
+/// - `Some(Some((key, value)))` on valid assignment
+#[total]
+#[inline]
+pub fn parse_line(line: &[u8]) -> Option<Option<(Vec<u8>, Vec<u8>)>>
+    ensures { result ≡ parse_line_spec line.now }
+{
+    let raw_n = line.len();
+    let n = if raw_n > 0 && line[raw_n - 1] == 13 { raw_n - 1 } else { raw_n };
+    let p0 = trim_left(line, 0, n);
+    if p0 >= n || line[p0] == 35 {
+        return Some(None);
+    }
+    let p1 = if check_export_prefix(line, p0, n) {
+        trim_left(line, p0 + 7, n)
+    } else {
+        p0
+    };
+    let eq_pos = match find_byte(line, 61, p1, n) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    let k_end = trim_right(line, p1, eq_pos);
+    let key = copy_range(line, p1, k_end - p1);
+    if !is_valid_env_key(key.as_slice()) {
+        return None;
+    }
+    match parse_value(line, eq_pos, n) {
+        Some(val) => Some(Some((key, val))),
+        None => None,
+    }
+}
+
+/// Parse a complete multi-line `.env` document into parallel `(keys, values)` vectors.
+/// Returns `None` on any syntax error.
+#[total]
+#[inline]
+pub fn parse_dotenv(src: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)>
+    requires { length src.now < 1000000000 }
+    ensures { result ≡ parse_dotenv_spec src.now }
+{
+    let n = src.len();
+    if n == 0 {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let mut keys: Vec<Vec<u8>> = Vec::new();
+    let mut vals: Vec<Vec<u8>> = Vec::new();
+    let mut p: usize = 0;
+    let mut rem: usize = n + 1;
+    while rem > 0 {
+        if p > n {
+            return Some((keys, vals));
+        }
+        let nl_pos = match find_byte(src, 10, p, n) {
+            Some(idx) => idx,
+            None => n,
+        };
+        let line = copy_range(src, p, nl_pos - p);
+        let entry = match parse_line(line.as_slice()) {
+            Some(e) => e,
+            None => return None,
+        };
+        if let Some((k, v)) = entry {
+            keys.push(k);
+            vals.push(v);
+        }
+        if nl_pos < n {
+            p = nl_pos + 1;
+        } else {
+            return Some((keys, vals));
+        }
+        rem = rem - 1;
+    }
+    Some((keys, vals))
+}
+
+/// Find the index of the LAST occurrence of `target` in `keys` (last-wins `.env` semantics).
+#[total]
+#[inline]
+pub fn lookup_last(keys: &[Vec<u8>], target: &[u8]) -> Option<usize>
+    ensures { result ≡ lookup_last_spec keys.now target.now }
+{
+    let n = keys.len();
+    let mut best: Option<usize> = None;
+    let mut i: usize = 0;
+    while i < n {
+        if bytes_eq(keys[i].as_slice(), target) {
+            best = Some(i);
+        }
+        i = i + 1;
+    }
+    best
+}
+
+#[test]
+#[unconfined]
+pub fn test_dotenv_parsing_quotes_escapes_and_comments() {
+    assert!(is_valid_env_key(b"DATABASE_URL"));
+    assert!(is_valid_env_key(b"_PRIVATE_2"));
+    assert!(!is_valid_env_key(b"2BAD"));
+    assert!(!is_valid_env_key(b""));
+    assert!(!is_valid_env_key(b"A-B"));
+
+    let doc = b"# Application config\nexport PORT = 8080 # inline comment\r\nHOST='literal\\nvalue'\nMSG=\"hello\\nworld\\t!\"\nPORT=9090\n";
+    let (keys, vals) = parse_dotenv(doc).unwrap();
+    assert_eq!(keys.len(), 4);
+    assert_eq!(vals.len(), 4);
+    assert_eq!(vals[0].as_slice(), b"8080");
+    assert_eq!(vals[1].as_slice(), b"literal\\nvalue");
+    assert_eq!(vals[2].as_slice(), b"hello\nworld\t!");
+    assert_eq!(vals[3].as_slice(), b"9090");
+
+    // Last-wins override lookup
+    assert_eq!(lookup_last(keys.as_slice(), b"PORT"), Some(3));
+    assert_eq!(lookup_last(keys.as_slice(), b"HOST"), Some(1));
+    assert_eq!(lookup_last(keys.as_slice(), b"MISSING"), None);
+
+    // Syntax errors rejected
+    assert_eq!(parse_line(b"NO_EQUALS_SIGN"), None);
+    assert_eq!(parse_line(b"123=bad_key"), None);
+    assert_eq!(parse_line(b"A=\"unclosed"), None);
+    assert_eq!(parse_line(b"A=\"bad\\qescape\""), None);
+}

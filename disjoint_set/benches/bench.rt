@@ -1,0 +1,132 @@
+#![targets("x86_64-linux")]
+
+use disjoint_set::DisjointSet;
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+const ITERS_LARGE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_new_256() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let ds = DisjointSet::new(256);
+        acc = acc.wrapping_add(ds.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("new_256", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_find() {
+    let mut ds = DisjointSet::new(1024);
+    for i in 0..512 {
+        let _ = ds.union(i, i + 512);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let x = ((i as usize) ^ (acc as usize)).wrapping_mul(2654435761) % 1024;
+        match ds.find(x) {
+            Some(root) => acc = acc.wrapping_add(root as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("find", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_find_compress() {
+    let mut ds = DisjointSet::new(1024);
+    for i in 0..512 {
+        let _ = ds.union(i, i + 512);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LARGE {
+        let x = ((i as usize) ^ (acc as usize)).wrapping_mul(2654435761) % 1024;
+        match ds.find_compress(x) {
+            Some(root) => acc = acc.wrapping_add(root as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("find_compress", ns, ITERS_LARGE);
+}
+
+#[unconfined]
+fn bench_connected() {
+    let mut ds = DisjointSet::new(1024);
+    for i in 0..256 {
+        let _ = ds.union(i, i + 256);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let a = ((i as usize) ^ (acc as usize)).wrapping_mul(2654435761) % 512;
+        let b = ((i as usize) ^ (acc as usize)).wrapping_mul(2246822519) % 512;
+        if ds.connected(a, b) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_sub(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("connected", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_union() {
+    let mut ds = DisjointSet::new(1024);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LARGE {
+        let a = ((i as usize) ^ (acc as usize)).wrapping_mul(2654435761) % 1024;
+        let b = ((i as usize) ^ (acc as usize)).wrapping_mul(2246822519) % 1024;
+        match ds.union(a, b) {
+            Some(true) => acc = acc.wrapping_add(1),
+            Some(false) => acc = acc.wrapping_sub(1),
+            None => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("union", ns, ITERS_LARGE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_new_256();
+    bench_find();
+    bench_find_compress();
+    bench_connected();
+    bench_union();
+}
