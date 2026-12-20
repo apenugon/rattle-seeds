@@ -1,0 +1,167 @@
+#![targets("x86_64-linux")]
+
+use diff_lcs::{common_prefix_len, hamming_distance, is_subsequence, lcs_len, levenshtein, edit_distance_within};
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 200000;
+const ITERS_MED: u64 = 50000;
+const ITERS_LCS: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_common_prefix_len() {
+    let a = b"maraca_core_is_verified";
+    let b = b"maraca_planner_is_robust";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let mut buf = [0u8; 26];
+        buf[0..13].copy_from_slice(&a[0..13]);
+        buf[13..26].copy_from_slice(&b[13..26]);
+        // Vary the input by XORing a byte
+        buf[0] = (buf[0] ^ (i & 0xff) as u8);
+        acc = acc.wrapping_add(common_prefix_len(buf.as_slice(), b) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("common_prefix_len", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_hamming_distance() {
+    let a = [b'k'; 64];
+    let b = [b'x'; 64];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let mut tmp_a = [0u8; 64];
+        let mut tmp_b = [0u8; 64];
+        for j in 0..64 {
+            tmp_a[j] = a[j] ^ ((i & 0xff) as u8);
+            tmp_b[j] = b[j] ^ (((i >> 8) & 0xff) as u8);
+        }
+        // Introduce a few differences
+        tmp_a[0] = tmp_a[0].wrapping_add(1);
+        tmp_a[17] = tmp_a[17].wrapping_add(1);
+        tmp_a[42] = tmp_a[42].wrapping_add(1);
+        match hamming_distance(tmp_a.as_slice(), tmp_b.as_slice()) {
+            Some(d) => acc = acc.wrapping_add(d as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("hamming_distance", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_is_subsequence() {
+    let haystack = b"abcdeffghijkkllmnnoooppppqqq";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let mut needle = [0u8; 5];
+        needle[0] = (b'a' + (i & 0xf) as u8) % 26 + b'a';
+        needle[1] = (b'c' + ((i >> 4) & 0xf) as u8) % 26 + b'a';
+        needle[2] = (b'e' + ((i >> 8) & 0xf) as u8) % 26 + b'a';
+        needle[3] = (b'g' + ((i >> 12) & 0xf) as u8) % 26 + b'a';
+        needle[4] = (b'k' + ((i >> 16) & 0xf) as u8) % 26 + b'a';
+        if is_subsequence(needle.as_slice(), haystack) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_subsequence", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_lcs_len() {
+    let a = b"AGGTAB";
+    let b = b"GXTXAYB";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LCS {
+        let mut tmp_a = [0u8; 6];
+        tmp_a.copy_from_slice(a);
+        // Vary input
+        tmp_a[0] = (tmp_a[0] ^ (i & 0xff) as u8).wrapping_add(1);
+        acc = acc.wrapping_add(lcs_len(tmp_a.as_slice(), b) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lcs_len", ns, ITERS_LCS);
+}
+
+#[unconfined]
+fn bench_levenshtein() {
+    let a = b"kitten";
+    let b = b"sitting";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LCS {
+        let mut tmp_a = [0u8; 6];
+        tmp_a.copy_from_slice(a);
+        tmp_a[0] = (tmp_a[0] ^ (i & 0xff) as u8).wrapping_add(1);
+        acc = acc.wrapping_add(levenshtein(tmp_a.as_slice(), b) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("levenshtein", ns, ITERS_LCS);
+}
+
+#[unconfined]
+fn bench_edit_distance_within() {
+    let a = b"kitten";
+    let b = b"sitting";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LCS {
+        let mut tmp_a = [0u8; 6];
+        tmp_a.copy_from_slice(a);
+        tmp_a[0] = (tmp_a[0] ^ (i & 0xff) as u8).wrapping_add(1);
+        if edit_distance_within(tmp_a.as_slice(), b, 3) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("edit_distance_within", ns, ITERS_LCS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_common_prefix_len();
+    bench_hamming_distance();
+    bench_is_subsequence();
+    bench_lcs_len();
+    bench_levenshtein();
+    bench_edit_distance_within();
+}

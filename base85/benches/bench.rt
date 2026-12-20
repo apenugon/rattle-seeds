@@ -1,0 +1,177 @@
+#![targets("x86_64-linux")]
+
+use base85::{z85_encode_u32, z85_decode_u32, z85_encode, z85_decode, ascii85_encode, ascii85_decode};
+use std::time::Instant;
+
+const ITERS_U32: u64 = 200000;
+const ITERS_256B: u64 = 50000;
+const ITERS_1KB: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_z85_encode_u32() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U32 {
+        let v = ((i as u32) ^ (acc as u32)).wrapping_mul(2654435761);
+        let enc = z85_encode_u32(v);
+        acc = acc.wrapping_add(enc[0] as u64)
+            .wrapping_add(enc[1] as u64)
+            .wrapping_add(enc[2] as u64)
+            .wrapping_add(enc[3] as u64)
+            .wrapping_add(enc[4] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("z85_encode_u32", ns, ITERS_U32);
+}
+
+#[unconfined]
+fn bench_z85_decode_u32() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_U32 {
+        let v = ((i as u32) ^ (acc as u32)).wrapping_mul(2654435761);
+        let c0 = (v % 85) as u8;
+        let c1 = ((v / 85) % 85) as u8;
+        let c2 = ((v / 7225) % 85) as u8;
+        let c3 = ((v / 614125) % 85) as u8;
+        let c4 = ((v / 52200625) % 85) as u8;
+        match z85_decode_u32(
+            (if c3 < 85 { c3 } else { 84 }) + b'0',
+            (if c3 < 85 { c3 } else { 84 }) + b'0',
+            (if c2 < 85 { c2 } else { 84 }) + b'0',
+            (if c1 < 85 { c1 } else { 84 }) + b'0',
+            (if c0 < 85 { c0 } else { 84 }) + b'0',
+        ) {
+            Some(d) => acc = acc.wrapping_add(d as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("z85_decode_u32", ns, ITERS_U32);
+}
+
+#[unconfined]
+fn bench_z85_encode_256b() {
+    let mut data = [0u8; 256];
+    for i in 0usize..256 {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_256B {
+        data[0] = (i & 0xff) as u8;
+        match z85_encode(data.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("z85_encode_256b", ns, ITERS_256B);
+}
+
+#[unconfined]
+fn bench_z85_decode_320b() {
+    // 320 bytes of Z85 = 256 raw bytes
+    let mut input = [0u8; 320];
+    let mut raw = [0u8; 256];
+    for i in 0usize..256 {
+        raw[i] = (i as u8).wrapping_mul(13);
+    }
+    // Encode once to get valid input
+    let enc = z85_encode(raw.as_slice()).unwrap();
+    for i in 0usize..320 {
+        input[i] = enc[i];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_256B {
+        input[0] = (i & 0xff) as u8;
+        match z85_decode(input.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("z85_decode_320b", ns, ITERS_256B);
+}
+
+#[unconfined]
+fn bench_ascii85_encode_256b() {
+    let mut data = [0u8; 256];
+    for i in 0usize..256 {
+        data[i] = (i as u8).wrapping_mul(17);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_256B {
+        data[0] = (i & 0xff) as u8;
+        let enc = ascii85_encode(data.as_slice());
+        acc = acc.wrapping_add(enc[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ascii85_encode_256b", ns, ITERS_256B);
+}
+
+#[unconfined]
+fn bench_ascii85_decode_320b() {
+    let mut raw = [0u8; 256];
+    for i in 0usize..256 {
+        raw[i] = (i as u8).wrapping_mul(17);
+    }
+    let enc = ascii85_encode(raw.as_slice());
+    let mut input = [0u8; 320];
+    for i in 0usize..320 {
+        input[i] = enc[i];
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_256B {
+        input[0] = (i & 0xff) as u8;
+        match ascii85_decode(input.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v[0] as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ascii85_decode_320b", ns, ITERS_256B);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_z85_encode_u32();
+    bench_z85_decode_u32();
+    bench_z85_encode_256b();
+    bench_z85_decode_320b();
+    bench_ascii85_encode_256b();
+    bench_ascii85_decode_320b();
+}

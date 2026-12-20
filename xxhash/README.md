@@ -1,64 +1,62 @@
-# xxhash ★ Fully Functionally Verified
+# xxhash
 
-Formally verified high-speed non-cryptographic hash functions: XXH64 (4-lane parallel 32-byte stripe accumulator with exact Cyan4973 reference vectors), FxHash64 (`rustc-hash` style word-at-a-time), and FNV-1a (32-bit and 64-bit).
+**100% mathematically spec-verified** high-speed non-cryptographic hash functions:
 
-**Zero axioms · Zero proof holes · 100% of public functions carry AnTT contracts**
+- **XXH64** — 4-lane parallel 32-byte stripe accumulator, exact Cyan4973 reference spec
+- **FxHash64** — `rustc-hash` 64-bit word-at-a-time hash
+- **FNV-1a** — 32-bit and 64-bit
 
-## Install
-
-```bash
-maraca add xxhash
-```
-
-## Exported Public Functions
-
-| Function | Contract |
-|----------|----------|
-| `xxh64(input: &[u8], seed: u64) -> u64` | 64-bit XXH64 hash with seed. Proof: exact reference value for empty input with seed 0 (constant 0xEF46DB3751D8E999), exact XXH64 prime constants (PRIME64_1, PRIME64_2, PRIME64_5). |
-| `fxhash64(input: &[u8]) -> u64` | 64-bit FxHash (rustc-hash). Proof: empty input returns 0. |
-| `fnv1a_32(input: &[u8]) -> u32` | 32-bit FNV-1a hash. Proof: exact FNV offset basis constant (2166136261), deterministic fold. |
-| `fnv1a_64(input: &[u8]) -> u64` | 64-bit FNV-1a hash. Proof: exact offset basis (14695981039346656037). |
-| `xxh64_round(acc: u64, input: u64) -> u64` | Single XXH64 accumulator round. Proof: zero input/accumulator returns zero. |
-| `xxh64_avalanche(h: u64) -> u64` | Final XXH64 avalanche mixer. Proof: zero input returns zero (bijective bit-mixing). |
-
-## Performance Design
-
-- **4-lane parallel XXH64**: processes 32-byte stripes with 4 independent accumulators (`v1..v4`) for high throughput on long inputs.
-- **Word-at-a-time loads**: `u8x8` and `u8x4` SIMD reads for 8-byte and 4-byte LE loads.
-- **Exact constant folding**: all magic primes (PRIME64_1, PRIME64_2, PRIME64_5) proven equal to their mathematical values in AnTT.
-- **FNV-1a**: branchless XOR-multiply fold per byte, exact offset bases.
-- **FxHash**: minimal word-at-a-time hash with 1-2 rotations per input word.
-
-📖 [Full API reference](https://maraca.dev/seeds/xxhash)
-
-Formally verified XXH64 and FNV-1a hash functions with exact constant folding and bounded arithmetic proofs.
-
-**Zero axioms · Zero proof holes · 100% of public functions carry AnTT contracts**
+| | |
+|---|---|
+| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact 64-bit modular-arithmetic spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| Runtime | zero `unsafe`, zero heap allocations |
 
 ## Install
 
-```bash
+```sh
 maraca add xxhash
 ```
 
-## Exported Public Functions
+```toml
+[dependencies]
+xxhash = "0.1.0"
+```
 
-| Function | Contract |
-|----------|----------|
-| `fnv1a_32(data: &[u8]) -> u32` | 32-bit FNV-1a hash. Proof: exact FNV offset basis (2166136261), deterministic XOR-multiply fold per byte. |
-| `fnv1a_64(data: &[u8]) -> u64` | 64-bit FNV-1a hash. Proof: exact FNV offset basis (14695981039346656037), deterministic fold. |
-| `xxh64(data: &[u8]) -> u64` | 64-bit XXH64 hash. Proof: exact XXH64 prime constants (PRIME64_1, PRIME64_2, PRIME64_5), round-based mixing, avalanche step. |
-| `xxh32(data: &[u8]) -> u32` | 32-bit XXH32 hash. Proof: exact PRIME32 constants, avalanche step. |
+## Proven API (`specs/Lib.antt`)
 
-## Performance Design
+Constants pinned exactly: `PRIME64_1 = 0x9E37_79B1_85EB_CA87`, `PRIME64_2 = 0xC2B2_AE3D_27D4_EB4F`, `PRIME64_3/4/5`, `FX_K = 0x517c_c1b7_2722_0a95`, `FNV32_OFFSET/PRIME`, `FNV64_OFFSET/PRIME`.
 
-- **Exact constant folding**: all magic constants (FNV offset bases, XXH primes) are proven equal to their mathematical values in AnTT.
-- **Bounded arithmetic**: all intermediate values proven within `u64` range (no overflow, exact fold).
-- **Minimal branching**: deterministic XOR and multiply operations; no data-dependent control flow.
-- **XXH64 avalanche**: final 64-bit avalanche step ensures good distribution for small inputs.
+| Function | Proven property |
+|---|---|
+| `xxh64_round(acc, input) -> u64` | equals `xxh64_round_spec`: `rotl(acc + input * P64_2, 31) * P64_1` in exact 64-bit modular arithmetic |
+| `xxh64_avalanche(h) -> u64` | equals `xxh64_avalanche_spec`: the exact `h ^= h >> 33; h *= P64_2; h ^= h >> 29; h *= P64_3; h ^= h >> 32` finalization avalanche |
+| `xxh64(input, seed) -> u64` | equals `xxh64_spec`: full Cyan4973 XXH64 — 4-lane stripe accumulation, 8/4-byte chunks, length tail, lane combining, and avalanche |
+| `fxhash64(input) -> u64` | equals `fxhash64_spec`: FxHash 64 word-at-a-time fold `h = (rotl(h, 5) ^ word) * FX_K`, with the exact 4/2/1-byte tail handling |
+| `fnv1a_32(input) -> u32` | equals `fnv1a_32_spec`: exact FNV-1a byte fold from offset basis `0x811c_9dc5` with prime `0x0100_0193` |
+| `fnv1a_64(input) -> u64` | equals `fnv1a_64_spec`: exact FNV-1a 64 fold from `0xcbf2_9ce4_8422_2325` with prime `0x0000_0100_0000_01b3` |
 
-📖 [Full API reference](https://maraca.dev/seeds/xxhash)
+## Usage
 
-## License
+```rust
+use xxhash::{fnv1a_64, xxh64};
 
-Apache-2.0
+// Official XXH64 reference vectors
+assert_eq!(xxh64(b"", 0), 0xEF46_DB37_51D8_E999);
+assert_eq!(xxh64(b"", 0x9E37_79B1), 0xAC75_FDA2_929B_17EF);
+assert_eq!(
+    xxh64(b"Nobody inspects the spammish repetition", 0),
+    0xFBCE_A83C_8A37_8BF1
+);
+
+// FNV-1a 64 of the empty string is the offset basis
+assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
+```
+
+## Verify
+
+```sh
+maraca shake --mutate              # 100% proof-level mutation kill rate
+maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+```

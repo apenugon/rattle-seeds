@@ -1,0 +1,161 @@
+#![targets("x86_64-linux")]
+
+use geohash::{morton_interleave, morton_deinterleave_lon, morton_deinterleave_lat, encode_bits, decode_bits, encode_microdeg, neighbor_code};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+const ITERS_CODE: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_morton_interleave() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mask = 0x3FFF_FFFFu32;
+        let lon = ((i as u32).wrapping_mul(2654435761)) & mask;
+        let lat = (((i as u32) ^ (acc as u32)).wrapping_mul(2246822519)) & mask;
+        acc = acc.wrapping_add(morton_interleave(lon, lat));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("morton_interleave", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_morton_deinterleave_lon() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mask = 0x3FFF_FFFFu32;
+        let lon = ((i as u32).wrapping_mul(2654435761)) & mask;
+        let lat = (((i as u32) ^ (acc as u32)).wrapping_mul(2246822519)) & mask;
+        let code = morton_interleave(lon, lat);
+        acc = acc.wrapping_add(morton_deinterleave_lon(code) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("morton_deinterleave_lon", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_bits() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mask = 0x3FFF_FFFFu32;
+        let lon = ((i as u32).wrapping_mul(2654435761)) & mask;
+        let lat = (((i as u32) ^ (acc as u32)).wrapping_mul(2246822519)) & mask;
+        let code = morton_interleave(lon, lat);
+        match encode_bits(code, 9) {
+            Some(v) => {
+                for &b in v.as_slice() {
+                    acc = acc.wrapping_add(b as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_bits", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_decode_bits() {
+    // Precompute a valid hash for decoding
+    let hash = b"ezs42";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let h0 = (hash[0] + (i & 0x1f) as u8) % 32 + b'0';
+        let mut buf = [0u8; 5];
+        buf[0] = h0;
+        buf[1] = hash[1];
+        buf[2] = hash[2];
+        buf[3] = hash[3];
+        buf[4] = hash[4];
+        match decode_bits(buf.as_slice()) {
+            Some(code) => acc = acc.wrapping_add(code),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_bits", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_encode_microdeg() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CODE {
+        let lat = (i as i64).wrapping_mul(1000) % 90_000_000 - 45_000_000;
+        let lon = ((i as i64) ^ (acc as i64)).wrapping_mul(1000) % 180_000_000 - 90_000_000;
+        match encode_microdeg(lat, lon, 7) {
+            Some(v) => {
+                for &b in v.as_slice() {
+                    acc = acc.wrapping_add(b as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_microdeg", ns, ITERS_CODE);
+}
+
+#[unconfined]
+fn bench_neighbor_code() {
+    let mask = 0x3FFF_FFFFu32;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CODE {
+        let lon = ((i as u32).wrapping_mul(2654435761)) & mask;
+        let lat = (((i as u32) ^ (acc as u32)).wrapping_mul(2246822519)) & mask;
+        let code = morton_interleave(lon, lat);
+        let dlon: i8 = ((i % 3) as i8) - 1; // -1, 0, or 1
+        let dlat: i8 = (((i / 3) % 3) as i8) - 1;
+        match neighbor_code(code, 9, dlon, dlat) {
+            Some(n) => acc = acc.wrapping_add(n),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("neighbor_code", ns, ITERS_CODE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_morton_interleave();
+    bench_morton_deinterleave_lon();
+    bench_encode_bits();
+    bench_decode_bits();
+    bench_encode_microdeg();
+    bench_neighbor_code();
+}
