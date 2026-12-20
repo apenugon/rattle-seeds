@@ -1,9 +1,9 @@
-[package]
+[seed]
 name = "jwt"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified RFC 7519 JSON Web Token (JWT) HS256 signing, verification, base64url, and exp/nbf claim validation on verified hmac and sha256."
+description = "Formally verified RFC 7519 JSON Web Token (JWT) HS256 signing, verification, base64url, and exp/nbf claim validation composing verified hmac v0.4 and sha256 v0.4 (100% full_spec)."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
 keywords = ["jwt", "rfc7519", "hs256", "json-web-token", "crypto", "verified"]
@@ -12,6 +12,9 @@ keywords = ["jwt", "rfc7519", "hs256", "json-web-token", "crypto", "verified"]
 rattle = "0.1.0"
 require_proved = true
 
+[policy]
+level = "full_spec"
+
 [dependencies]
-hmac = "0.3.1"
-sha256 = "0.3.1"
+hmac = "^0.4.0"
+sha256 = "^0.4.0"
