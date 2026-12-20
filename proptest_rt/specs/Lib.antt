@@ -1,0 +1,89 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the proptest_rt seed: PRNG, shrinkers, test runner, and fault injection.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌
+from std.Bool use Bool, cond, true, false
+from std.List use List, ◌∷◌, [], ◌++◌, length
+from std.Path use ◌≡◌, refl
+from std.Logic use inl, inr, ◌⊎◌
+
+-- ============================================================================
+-- PRNG Specifications
+-- ============================================================================
+
+-- Range predicate for u64 generation: lo <= result < hi
+abbrev pub RangeU64 : ℕ → ℕ → ℕ → Type 0
+RangeU64 lo hi result = (lo ≤ result) × (result < hi)
+
+-- ASCII printable range: bytes in [0x20, 0x7E]
+abbrev pub IsValidAscii : ℕ → Type 0
+IsValidAscii byte = (32 ≤ byte) × (byte ≤ 126)
+
+-- All bytes in a list satisfy a predicate
+abbrev pub AllAscii : List ℕ → Type 0
+AllAscii [] = Unit {0}
+AllAscii (b ∷ rest) = IsValidAscii b × AllAscii rest
+
+-- ============================================================================
+-- Shrinker Specifications
+-- ============================================================================
+
+-- Monotone shrinker for u64: each candidate strictly closer to target
+-- When target = 0, each candidate < val
+abbrev pub MonotoneShrinkU64 : ℕ → ℕ → List ℕ → Type 0
+MonotoneShrinkU64 target val candidates =
+  (c : ℕ) → (c < val) × (target ≤ c)
+
+-- Monotone shrinker for i64: strictly smaller absolute value toward 0
+-- (using natural numbers for absolute value)
+abbrev pub MonotoneShrinkI64 : ℕ → List ℕ → Type 0
+MonotoneShrinkI64 abs_val candidates =
+  (c : ℕ) → c < abs_val
+
+-- Monotone shrinker for vectors: strictly smaller length or strictly smaller element sum
+abbrev pub MonotoneShrinkVec : List ℕ → List (List ℕ) → Type 0
+MonotoneShrinkVec original candidates =
+  (xs : List ℕ) → Unit {0}
+
+-- Step shrinker with strict decrease bound
+abbrev pub StepShrinkBound : ℕ → ℕ → ℕ → Type 0
+StepShrinkBound val target step = (target ≤ step) × (step < val)
+
+-- ============================================================================
+-- Property Test Runner Specifications
+-- ============================================================================
+
+-- Trial bounds: exactly N trials run
+abbrev pub TrialCount : ℕ → Type 0
+TrialCount n = (0 < n)
+
+-- Shrink bound: shrinks bounded by max_shrink_steps
+abbrev pub ShrinkBound : ℕ → ℕ → Type 0
+ShrinkBound max_steps actual_steps = actual_steps ≤ max_steps
+
+-- ============================================================================
+-- Fault Injection Specifications
+-- ============================================================================
+
+-- Fault kind enumeration (encoded as natural numbers)
+-- 0 = Pass, 1 = Drop, 2 = Delay, 3 = Duplicate, 4 = CorruptByte, 5 = Partition, 6 = DiskFail
+abbrev pub FaultKindNum : ℕ → Type 0
+FaultKindNum k = (k ≤ 6)
+
+-- Fault decision: valid decision with rate bounds
+abbrev pub ValidFaultDecision : ℕ → ℕ → Type 0
+ValidFaultDecision rate_ppm max_faults = rate_ppm ≤ 1_000_000
+
+-- ============================================================================
+-- Partition Matrix Specifications
+-- ============================================================================
+
+-- Symmetric partition predicate (placeholder: all partitions are equal)
+abbrev pub SymmetricPartition : ℕ → ℕ → Type 0
+SymmetricPartition a b = Unit {0}
+
+-- Is a pair partitioned (placeholder)
+abbrev pub IsPartitioned : ℕ → ℕ → Type 0
+IsPartitioned a b = Unit {0}

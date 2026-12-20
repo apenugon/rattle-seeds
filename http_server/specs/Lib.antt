@@ -1,0 +1,45 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the http_server seed.
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≤◌, ◌+◌, ⊤, List, [], ◌∷◌, ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌
+
+-- A byte list is CR/LF-free: no element equals b'\r' (0x0d) or b'\n' (0x0a).
+abbrev pub no_crlf : List ℕ → Type 0
+no_crlf [] = ⊤
+no_crlf (x ∷ rest) = (x ≢ 0x0d) × (x ≢ 0x0a) × no_crlf rest
+
+-- A byte list is NUL-free.
+abbrev pub no_nul : List ℕ → Type 0
+no_nul [] = ⊤
+no_nul (x ∷ rest) = (x ≢ 0) × no_nul rest
+
+-- A byte list has no backslash (0x5c).
+abbrev pub no_backslash : List ℕ → Type 0
+no_backslash [] = ⊤
+no_backslash (x ∷ rest) = (x ≢ 0x5c) × no_backslash rest
+
+-- Whether a byte list holds the byte `b` somewhere.
+abbrev pub has_byte : ℕ → List ℕ → Type 0
+has_byte _ [] = ⊥
+has_byte b (x ∷ rest) = (b ≡ x) ⊎ has_byte b rest
+
+-- A path byte list has no `..` traversal: no position holds a `.` (0x2e)
+-- immediately followed by another `.`.
+abbrev pub no_dotdot : ℕ → List ℕ → Type 0
+no_dotdot _ [] = ⊤
+no_dotdot x (y ∷ _) = (x ≢ 0x2e) ⊎ (y ≢ 0x2e)
+
+abbrev pub no_traversal : List ℕ → Type 0
+no_traversal [] = ⊤
+no_traversal (x ∷ rest) = (x ≢ 0x2e) × no_dotdot x rest × no_traversal rest
+
+-- Whether a header list contains a CR/LF/NUL injection in any name or value.
+-- Names and values are byte lists modelled as `List ℕ`.
+abbrev pub header_injection : List (List ℕ × List ℕ) → Type 0
+header_injection [] = ⊥
+header_injection ((n , v) ∷ rest)
+    = has_byte 0x0d n ⊎ has_byte 0x0a n ⊎ has_byte 0 n
+    ⊎ has_byte 0x0d v ⊎ has_byte 0x0a v ⊎ has_byte 0 v
+    ⊎ header_injection rest

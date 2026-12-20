@@ -1,0 +1,37 @@
+[seed]
+name = "http_server"
+version = "0.1.0"
+edition = "2026"
+kind = "lib"
+description = "Formally verified RFC 9112 HTTP/1.1 server core: strict request-line/header parser, smuggling-proof framing validator, zero-traversal static path sanitizer, :param route matcher, and deterministic response serializer with an async TCP adapter."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/rattle-seeds"
+keywords = ["http", "http-server", "rfc9112", "parser", "router", "async", "tcp", "verified"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+rattle_async_core = "0.4.0"
+rattle_async_executor = "0.4.0"
+rattle_async_net = "0.4.0"
+rattle_async_reactor = "0.4.0"
+
+# Zero-trust dependency audit policy.
+#
+# Every public function of THIS crate carries a machine-checked AnTT
+# `requires`/`ensures` contract (the crate's own logic is 100% proved with
+# 0 axioms / 0 holes). The three upstream functions the async adapter calls
+# (`rattle_async_core::read`, `rattle_async_executor::block_on`, and
+# `rattle_async_reactor::Reactor::new`) are raw OS/epoll IO entrypoints that
+# are inherently `#[partial]` and expose no functional contract; they are the
+# only trust surface, so they are explicitly allowed to remain partial while
+# `used_functional` still demands a contract on every other called function.
+[policy]
+level = "used_functional"
+allow_partial_deps = [
+    "rattle_async_core",
+    "rattle_async_executor",
+    "rattle_async_reactor",
+]

@@ -1,0 +1,58 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.proptest_rt.crate.given use
+  impl-RngState-gen_bytes-given,
+  impl-RngState-gen_ascii_string-given,
+  shrink_u64-given,
+  impl-FaultInjector-corrupt_byte_at-given,
+  impl-PartitionTable-heal_all-given,
+  impl-PartitionTable-new-given,
+  run_u64_prop-given,
+  run_pair_u64_prop-given
+from native.List use length
+
+abbrev pub impl-RngState-gen_bytes : impl-RngState-gen_bytes-given {𝓁, _}
+impl-RngState-gen_bytes = record {
+  loop-_i = λ now. length now.out ≡ now._i;
+}
+
+abbrev pub impl-RngState-gen_ascii_string : impl-RngState-gen_ascii_string-given {𝓁, _}
+impl-RngState-gen_ascii_string = record {
+  loop-_i = λ now. length now.out ≡ now._i;
+}
+
+abbrev pub shrink_u64 : shrink_u64-given {𝓁, _}
+shrink_u64 = record {
+  loop-_i = λ now. length now.candidates ≤ now._i;
+}
+
+abbrev pub impl-FaultInjector-corrupt_byte_at : impl-FaultInjector-corrupt_byte_at-given {𝓁, _}
+impl-FaultInjector-corrupt_byte_at = record {
+  loop-i = λ now. length now.out ≡ now.i;
+}
+
+abbrev pub impl-PartitionTable-heal_all : impl-PartitionTable-heal_all-given {𝓁, _}
+impl-PartitionTable-heal_all = record {
+  loop-i = λ now. (length now.self.old.partitioned ≡ now.n) × (now.self.old.num_nodes ≡ now.args.self.old.num_nodes);
+}
+
+abbrev pub impl-PartitionTable-new : impl-PartitionTable-new-given {𝓁, _}
+impl-PartitionTable-new = record {
+  loop-_i = λ now. length now.partitioned ≡ now._i;
+}
+
+abbrev pub run_u64_prop : (generics : _) → run_u64_prop-given {𝓁, _} generics
+run_u64_prop generics = record {
+  loop-_trial = λ now. (now.trials_run ≡ now._trial) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+  loop-k = λ now. (now.trials_run ≤ now.args.config.num_trials) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+}
+
+abbrev pub run_pair_u64_prop : (generics : _) → run_pair_u64_prop-given {𝓁, _} generics
+run_pair_u64_prop generics = record {
+  loop-_trial = λ now. (now.trials_run ≡ now._trial) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+  loop-k = λ now. (now.trials_run ≤ now.args.config.num_trials) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+}

@@ -1,0 +1,24 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loop invariants for the http_server seed.
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≤◌
+from native.List use length
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.http_server.crate.given use match_route-given, count_params-given, count_literals-given
+
+abbrev pub match_route : match_route-given {𝓁, _}
+match_route = record {
+  loop-i = λ ctx. length ctx.params ≤ ctx.i;
+}
+
+abbrev pub count_params : count_params-given {𝓁, _}
+count_params = record {
+  loop-i = λ ctx. ctx.n ≤ ctx.i;
+}
+
+abbrev pub count_literals : count_literals-given {𝓁, _}
+count_literals = record {
+  loop-i = λ ctx. ctx.n ≤ ctx.i;
+}

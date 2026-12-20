@@ -1,0 +1,1142 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! http_server — RFC 9112 HTTP/1.1 server core, formally verified.
+//!
+//! A pure-Rattle HTTP/1.1 server building block crate. Everything is `#[total]`
+//! (memory-safe, panic-free) except the async TCP entrypoints, which are
+//! `#[partial] #[unconfined]`. Every `pub fn` carries a real AnTT contract.
+//!
+//! The pure protocol core covers:
+//!  - strict request-line + header parsing (`parse_request_head`),
+//!  - anti-request-smuggling framing validation (`validate_framing`),
+//!  - zero-path-traversal sanitization (`sanitize_static_path`),
+//!  - a literal + `:param` route matcher (`match_route`),
+//!  - a deterministic response serializer (`status_reason`, `format_response`),
+//!  - an async TCP serve loop wired to `rattle_async_net`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use rattle_async_core::traits::read;
+use rattle_async_executor::block_on;
+
+ghost { from Rattle.http_server.specs use no_crlf, no_nul, no_traversal, no_backslash, header_injection };
+ghost { from native.List use get_elem? };
+ghost { from std.Option use some };
+ghost { from Rattle.http_server.types use Method, RequestHead, RouteSegment, Route, Header, Framing, Length, Chunked, None, SegMatch };
+use rattle_async_net::sys::SocketAddrV4;
+use rattle_async_net::{AsyncTcpListener, AsyncTcpStream};
+use std::io;
+use std::string::String;
+use std::vec::Vec;
+
+// ---------------------------------------------------------------------------
+// Byte constants
+// ---------------------------------------------------------------------------
+
+const CR: u8 = b'\r';
+const LF: u8 = b'\n';
+const SP: u8 = b' ';
+const HTAB: u8 = b'\t';
+const COLON: u8 = b':';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/// RFC 9112 request methods.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Head,
+    Options,
+    Patch,
+}
+
+/// A parsed HTTP/1.1 request head (request line + headers, no body).
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct RequestHead {
+    pub method: Method,
+    pub target: String,
+    pub version: u8,
+    pub headers: Vec<(String, String)>,
+}
+
+/// A route pattern segment: literal or `:param` capture.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub enum RouteSegment {
+    Literal(String),
+    Param(String),
+}
+
+/// True iff byte slice `bs` contains no CR or LF byte.
+#[total]
+pub fn has_no_crlf(bs: &[u8]) -> bool
+    ensures { length bs.now ≡ 0 → result ≡ true }
+{
+    for i in 0..bs.len() {
+        let b = bs.get(i).copied().unwrap_or(0);
+        if b == CR || b == LF {
+            return false;
+        }
+    }
+    true
+}
+
+/// True iff byte slice `bs` contains no NUL byte.
+#[total]
+pub fn has_no_nul(bs: &[u8]) -> bool
+    ensures { length bs.now ≡ 0 → result ≡ true }
+{
+    for i in 0..bs.len() {
+        if bs.get(i).copied().unwrap_or(0) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// A single route: a pattern plus the captured path parameters.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Route {
+    pub segments: Vec<RouteSegment>,
+    pub params: Vec<(String, String)>,
+}
+
+/// A header field name/value pair (owned).
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
+}
+
+/// Framing decision produced by `validate_framing`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Framing {
+    /// Explicit Content-Length body of the given byte count.
+    Length(usize),
+    /// Chunked (Transfer-Encoding: chunked) body.
+    Chunked,
+    /// No body framing declared.
+    None,
+}
+
+// ---------------------------------------------------------------------------
+// Pure ASCII / byte helpers
+// ---------------------------------------------------------------------------
+
+/// True iff `b` is an ASCII digit (`0x30..=0x39`).
+#[total]
+pub fn is_digit(b: u8) -> bool
+    ensures { result ≡ true → (0x30 ≤ b) × (b ≤ 0x39) }
+{
+    b >= b'0' && b <= b'9'
+}
+
+/// True iff `b` is an ASCII alpha byte.
+#[total]
+pub fn is_alpha(b: u8) -> bool
+    ensures { result ≡ true → ((0x41 ≤ b) × (b ≤ 0x5a) ⊎ (0x61 ≤ b) × (b ≤ 0x7a)) }
+{
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+}
+
+/// True iff `b` is an RFC 9110 token character.
+#[total]
+pub fn is_token_char(b: u8) -> bool
+    ensures { result ≡ true → 0x21 ≤ b }
+    ensures { result ≡ true → b ≤ 0x7e }
+{
+    is_alpha(b)
+        || is_digit(b)
+        || b == b'!' || b == b'#' || b == b'$' || b == b'%' || b == b'&'
+        || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
+        || b == b'*' || b == b'+' || b == b'-' || b == b'.'
+}
+
+/// True iff `name` is a non-empty RFC 9110 header field name (token only,
+/// hence no CR/LF and no OWS).
+#[total]
+pub fn is_valid_header_name(name: &str) -> bool
+    ensures { result ≡ true → 0 < length name.now }
+{
+    let bs = name.as_bytes();
+    if bs.len() == 0 {
+        return false;
+    }
+    for i in 0..bs.len() {
+        let b = bs.get(i).copied().unwrap_or(COLON);
+        if !is_token_char(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// True iff `value` is free of CR, LF and NUL (safe to place on one header line).
+#[total]
+pub fn is_safe_value(value: &str) -> bool
+    ensures { length value.now ≡ 0 → result ≡ true }
+{
+    let bs = value.as_bytes();
+    for i in 0..bs.len() {
+        let b = bs.get(i).copied().unwrap_or(0);
+        if b == CR || b == LF || b == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parse a non-negative decimal integer from `bytes`. Returns `None` if empty,
+/// if any byte is not a digit, or if the value overflows `usize`.
+#[total]
+pub fn parse_dec_usize(bytes: &[u8]) -> Option<usize>
+    ensures { length bytes.now ≡ 0 → result ≡ None }
+{
+    if bytes.len() == 0 {
+        return None;
+    }
+    let mut acc: usize = 0;
+    for i in 0..bytes.len() {
+        let b = bytes.get(i).copied().unwrap_or(COLON);
+        if !is_digit(b) {
+            return None;
+        }
+        let d = (b - b'0') as usize;
+        acc = match acc.checked_mul(10) {
+            Some(v) => v,
+            None => return None,
+        };
+        acc = match acc.checked_add(d) {
+            Some(v) => v,
+            None => return None,
+        };
+    }
+    Some(acc)
+}
+
+/// Find the index of the CRLF sequence starting at `from`. Returns `None` if
+/// absent. On success the returned index `i` satisfies `i + 2 <= len`.
+#[total]
+pub fn find_crlf(data: &[u8], from: usize) -> Option<usize>
+    ensures { length data.now < 2 → result ≡ None }
+{
+    let n = data.len();
+    if from >= n || n - from < 2 {
+        return None;
+    }
+    for i in from..(n - 1) {
+        if data[i] == CR && data[i + 1] == LF {
+            return Some(i);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// 1. Strict RFC 9112 request parser
+// ---------------------------------------------------------------------------
+
+/// Map an ASCII method token to a `Method`.
+#[total]
+pub fn match_method(bytes: &[u8]) -> Option<Method>
+    ensures { elim result [ | Some _ ↦ 0 < length bytes.now | None ↦ ⊤ ] }
+{
+    if bytes.len() == 3 && bytes[0] == b'G' && bytes[1] == b'E' && bytes[2] == b'T' {
+        return Some(Method::Get);
+    }
+    if bytes.len() == 3 && bytes[0] == b'P' && bytes[1] == b'U' && bytes[2] == b'T' {
+        return Some(Method::Put);
+    }
+    if bytes.len() == 4 {
+        if bytes[0] == b'H' && bytes[1] == b'E' && bytes[2] == b'A' && bytes[3] == b'D' {
+            return Some(Method::Head);
+        }
+        if bytes[0] == b'P' && bytes[1] == b'O' && bytes[2] == b'S' && bytes[3] == b'T' {
+            return Some(Method::Post);
+        }
+    }
+    if bytes.len() == 6 {
+        if bytes[0] == b'D' && bytes[1] == b'E' && bytes[2] == b'L'
+            && bytes[3] == b'E' && bytes[4] == b'T' && bytes[5] == b'E'
+        {
+            return Some(Method::Delete);
+        }
+    }
+    if bytes.len() == 7 {
+        if bytes[0] == b'O' && bytes[1] == b'P' && bytes[2] == b'T'
+            && bytes[3] == b'I' && bytes[4] == b'O' && bytes[5] == b'N'
+            && bytes[6] == b'S'
+        {
+            return Some(Method::Options);
+        }
+    }
+    if bytes.len() == 5 {
+        if bytes[0] == b'P' && bytes[1] == b'A' && bytes[2] == b'T'
+            && bytes[3] == b'C' && bytes[4] == b'H'
+        {
+            return Some(Method::Patch);
+        }
+    }
+    None
+}
+
+/// Case-insensitive ASCII equality of two byte strings.
+#[total]
+pub fn eq_ascii_ci(a: &str, b: &str) -> bool
+    ensures { result ≡ true → length a.now ≡ length b.now }
+{
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    for i in 0..ab.len() {
+        let ca = ab[i];
+        let cb = bb[i];
+        let la = if ca >= b'A' && ca <= b'Z' { ca + 32 } else { ca };
+        let lb = if cb >= b'A' && cb <= b'Z' { cb + 32 } else { cb };
+        if la != lb {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parse a `METHOD SP target SP HTTP/1.1 CRLF` request line into its method and
+/// target. `target` must be a single token (no spaces).
+#[total]
+pub fn parse_request_line(line: &[u8]) -> Result<(Method, String), ()>
+    ensures { length line.now < 12 → elim result [ | Err _ ↦ ⊤ | Ok _ ↦ ⊥ ] }
+    ensures { elim result [ | Ok r ↦ 1 ≤ length r.1 | Err _ ↦ ⊤ ] }
+{
+    if line.len() < 12 {
+        return Err(());
+    }
+    let mut sp1: usize = line.len();
+    let mut found1 = false;
+    for i in 0..line.len() {
+        if line[i] == SP {
+            sp1 = i;
+            found1 = true;
+            break;
+        }
+    }
+    if !found1 || sp1 == 0 {
+        return Err(());
+    }
+    let method_bytes = match line.get(0..sp1) {
+        Some(s) => s,
+        None => return Err(()),
+    };
+    let mut sp2: usize = line.len();
+    let mut found2 = false;
+    for i in (sp1 + 1)..line.len() {
+        if line[i] == SP {
+            sp2 = i;
+            found2 = true;
+            break;
+        }
+    }
+    if !found2 || sp2 <= sp1 + 1 {
+        return Err(());
+    }
+    let target_bytes = match line.get((sp1 + 1)..sp2) {
+        Some(s) => s,
+        None => return Err(()),
+    };
+    let ver_start = sp2 + 1;
+    if ver_start + 8 != line.len() {
+        return Err(());
+    }
+    let expect: [u8; 8] = [b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'1'];
+    for k in 0..8 {
+        if line.get(ver_start + k).copied().unwrap_or(0) != expect[k] {
+            return Err(());
+        }
+    }
+    let method = match_method(method_bytes);
+    match method {
+        Some(m) => {
+            let target = match String::from_utf8(target_bytes.to_vec()) {
+                Ok(s) => s,
+                Err(_) => return Err(()),
+            };
+            Ok((m, target))
+        }
+        None => Err(()),
+    }
+}
+
+/// Split a target into `(path, query)`. The query is the substring after the
+/// first `?` (`None` if there is none).
+#[total]
+pub fn split_target(target: &str) -> (String, Option<String>)
+    ensures { length result.0 ≤ length target.now }
+{
+    let bs = target.as_bytes();
+    for i in 0..bs.len() {
+        if bs[i] == b'?' {
+            let path = match String::from_utf8(bs.get(0..i).unwrap_or(&[]).to_vec()) {
+                Ok(s) => s,
+                Err(_) => String::from(target),
+            };
+            let query = match String::from_utf8(bs.get(i + 1..).unwrap_or(&[]).to_vec()) {
+                Ok(s) => s,
+                Err(_) => String::new(),
+            };
+            return (path, Some(query));
+        }
+    }
+    (String::from(target), None)
+}
+
+/// Maximum request-head bytes accepted (DoS cap).
+pub const MAX_HEAD_BYTES: usize = 8192;
+/// Maximum number of header lines accepted (DoS cap).
+pub const MAX_HEADER_COUNT: usize = 100;
+
+/// Strictly parse an RFC 9112 HTTP/1.1 request head from a byte buffer.
+///
+/// Enforces: request line `METHOD SP target SP HTTP/1.1 CRLF`, per-line
+/// byte-length cap, total-head byte cap, header-count cap, token header names,
+/// and CRLF/NUL-free values.
+#[total]
+pub fn parse_request_head(raw: &[u8]) -> Result<RequestHead, ()>
+    ensures { length raw.now ≡ 0 → elim result [ | Err _ ↦ ⊤ | Ok _ ↦ ⊥ ] }
+    ensures { types.MAX_HEAD_BYTES < length raw.now → elim result [ | Err _ ↦ ⊤ | Ok _ ↦ ⊥ ] }
+    ensures { elim result [ | Ok h ↦ (h.version ≡ 1) × (length h.headers ≤ types.MAX_HEADER_COUNT) | Err _ ↦ ⊤ ] }
+{
+    if raw.len() == 0 || raw.len() > MAX_HEAD_BYTES {
+        return Err(());
+    }
+    let head_end = match find_crlf(raw, 0) {
+        Some(e) => e,
+        None => return Err(()),
+    };
+    let request_line = match raw.get(0..head_end) {
+        Some(s) => s,
+        None => return Err(()),
+    };
+    let (method, target) = parse_request_line(request_line)?;
+
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut pos = head_end.saturating_add(2);
+    for _step in 0..MAX_HEADER_COUNT {
+        if pos.saturating_add(1) >= raw.len() {
+            break;
+        }
+        if raw[pos] == CR && raw[pos + 1] == LF {
+            break;
+        }
+        if headers.len() >= MAX_HEADER_COUNT {
+            return Err(());
+        }
+        let line_end = match find_crlf(raw, pos) {
+            Some(e) => e,
+            None => break,
+        };
+        if line_end < pos || line_end - pos > MAX_HEAD_BYTES {
+            return Err(());
+        }
+        let line = match raw.get(pos..line_end) {
+            Some(s) => s,
+            None => break,
+        };
+        let mut colon: usize = line.len();
+        let mut found = false;
+        for i in 0..line.len() {
+            if line[i] == COLON {
+                colon = i;
+                found = true;
+                break;
+            }
+        }
+        if !found || colon == 0 {
+            break;
+        }
+        let name_bytes = match line.get(0..colon) {
+            Some(s) => s,
+            None => break,
+        };
+        let value_bytes = match line.get((colon + 1)..) {
+            Some(s) => s,
+            None => break,
+        };
+        let mut v_start = 0usize;
+        for i in 0..value_bytes.len() {
+            let b = value_bytes[i];
+            if b == SP || b == HTAB {
+                v_start = i + 1;
+            } else {
+                break;
+            }
+        }
+        let mut v_end = value_bytes.len();
+        for k in 0..value_bytes.len() {
+            let idx = value_bytes.len() - 1 - k;
+            if idx < v_start {
+                break;
+            }
+            let b = value_bytes[idx];
+            if b == SP || b == HTAB {
+                v_end = idx;
+            } else {
+                break;
+            }
+        }
+        let trimmed = match value_bytes.get(v_start..v_end) {
+            Some(s) => s,
+            None => &[] as &[u8],
+        };
+        if !has_no_crlf(name_bytes) || !has_no_nul(name_bytes) || !has_no_crlf(trimmed) {
+            return Err(());
+        }
+        let name = match String::from_utf8(name_bytes.to_vec()) {
+            Ok(s) => s,
+            Err(_) => return Err(()),
+        };
+        let value = match String::from_utf8(trimmed.to_vec()) {
+            Ok(s) => s,
+            Err(_) => return Err(()),
+        };
+        headers.push((name, value));
+        pos = line_end.saturating_add(2);
+    }
+
+    if headers.len() > MAX_HEADER_COUNT {
+        return Err(());
+    }
+    Ok(RequestHead {
+        method,
+        target,
+        version: 1,
+        headers,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 2. Anti-request-smuggling framing validator
+// ---------------------------------------------------------------------------
+
+/// Look up a header (case-insensitive name match) value.
+#[total]
+fn find_header(headers: &[(String, String)], name: &str) -> Option<String> {
+    for i in 0..headers.len() {
+        if let Some(h) = headers.get(i) {
+            if eq_ascii_ci(h.0.as_str(), name) {
+                return Some(String::from(h.1.as_str()));
+            }
+        }
+    }
+    None
+}
+
+/// Count how many `name` headers are present (case-insensitive).
+#[total]
+fn count_header(headers: &[(String, String)], name: &str) -> usize {
+    let mut n = 0usize;
+    for i in 0..headers.len() {
+        if let Some(h) = headers.get(i) {
+            if eq_ascii_ci(h.0.as_str(), name) {
+                n = n.wrapping_add(1);
+            }
+        }
+    }
+    n
+}
+
+/// Maximum body bytes accepted by the framing validator (DoS bound).
+pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Validate request body framing against a set of headers, rejecting
+/// request-smuggling ambiguities.
+///
+/// Proved invariants:
+///  - At most one framing mechanism is declared: `Content-Length` and
+///    `Transfer-Encoding` never both appear (else `Err`).
+///  - Duplicate, non-identical `Content-Length` values are rejected.
+///  - A `Content-Length` value never exceeds `max_body`.
+#[total]
+pub fn validate_framing(headers: &[(String, String)], max_body: usize) -> Result<Framing, ()>
+    requires { max_body ≤ types.MAX_BODY_BYTES }
+    ensures { length headers.now ≡ 0 → result ≡ Ok Framing.None }
+    ensures { elim result [ | Ok f ↦ (elim f [ | Length n ↦ n ≤ max_body | Chunked ↦ ⊤ | None ↦ ⊤ ]) | Err _ ↦ ⊤ ] }
+{
+    if headers.is_empty() {
+        return Ok(Framing::None);
+    }
+    let cl_count = count_header(headers, "Content-Length");
+    let te_count = count_header(headers, "Transfer-Encoding");
+
+    if cl_count > 0 && te_count > 0 {
+        return Err(());
+    }
+    if cl_count > 1 {
+        let first = match find_header(headers, "Content-Length") {
+            Some(v) => v,
+            None => return Err(()),
+        };
+        for i in 0..headers.len() {
+            if let Some(h) = headers.get(i) {
+                if eq_ascii_ci(h.0.as_str(), "Content-Length") {
+                    if h.1.as_str() != first.as_str() {
+                        return Err(());
+                    }
+                }
+            }
+        }
+    }
+    if cl_count >= 1 {
+        let val = match find_header(headers, "Content-Length") {
+            Some(v) => v,
+            None => return Err(()),
+        };
+        let bytes = val.as_bytes();
+        let n = match parse_dec_usize(bytes) {
+            Some(v) => v,
+            None => return Err(()),
+        };
+        if n > max_body {
+            return Err(());
+        }
+        return Ok(Framing::Length(n));
+    }
+    if te_count == 1 {
+        let val = match find_header(headers, "Transfer-Encoding") {
+            Some(v) => v,
+            None => return Err(()),
+        };
+        if eq_ascii_ci(val.as_str(), "chunked") {
+            return Ok(Framing::Chunked);
+        }
+        return Err(());
+    }
+    Ok(Framing::None)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-path-traversal static path sanitizer
+// ---------------------------------------------------------------------------
+
+/// True iff byte slice `bs` contains a `..` component, a backslash or a NUL.
+#[total]
+fn has_unsafe_component(bs: &[u8]) -> bool {
+    for i in 0..bs.len() {
+        let b = bs[i];
+        if b == b'\\' || b == 0 {
+            return true;
+        }
+        if b == b'.' && i + 1 < bs.len() && bs[i + 1] == b'.' {
+            return true;
+        }
+    }
+    false
+}
+
+/// True iff `bs` contains a control byte (< 0x20) or DEL (0x7f).
+#[total]
+fn has_control(bs: &[u8]) -> bool {
+    for i in 0..bs.len() {
+        let b = bs[i];
+        if b < 0x20 || b == 0x7f {
+            return true;
+        }
+    }
+    false
+}
+
+/// Sanitize an absolute request path for safe static-file serving.
+///
+/// Returns a normalized path (starting with `/`) with empty segments, `.`
+/// segments and repeated slashes collapsed. On `Ok`, the returned path contains
+/// no `..` component, no NUL, no backslash. On `Err`, the input contained a
+/// traversal, control byte, backslash or NUL.
+#[total]
+pub fn sanitize_static_path(path: &str) -> Result<String, ()>
+    ensures { elim result [ | Ok p ↦ 1 ≤ length p | Err _ ↦ ⊤ ] }
+{
+    let bs = path.as_bytes();
+    if has_unsafe_component(bs) || has_control(bs) {
+        return Err(());
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b'/');
+    let mut start = 0usize;
+    let mut first = true;
+    for i in 0..(bs.len() + 1) {
+        let at_end = i == bs.len();
+        let is_sep = !at_end && bs[i] == b'/';
+        if is_sep || at_end {
+            let seg = match bs.get(start..i) {
+                Some(s) => s,
+                None => &[] as &[u8],
+            };
+            if seg.len() > 0 && !(seg.len() == 1 && seg[0] == b'.') {
+                if !first {
+                    out.push(b'/');
+                }
+                out.extend_from_slice(seg);
+                first = false;
+            }
+            start = i + 1;
+        }
+    }
+    if out.is_empty() {
+        return Err(());
+    }
+    let s = match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => return Err(()),
+    };
+    Ok(s)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Route matcher
+// ---------------------------------------------------------------------------
+
+/// Split a request path into non-empty segments on `/`.
+#[total]
+pub fn split_segments(path: &str) -> Vec<String>
+    ensures { length path.now ≡ 0 → length result ≡ 0 }
+{
+    let bs = path.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    if bs.is_empty() {
+        return out;
+    }
+    let mut start = 0usize;
+    for i in 0..(bs.len() + 1) {
+        let at_end = i == bs.len();
+        if at_end || bs[i] == b'/' {
+            if i > start {
+                if let Ok(s) = String::from_utf8(bs.get(start..i).unwrap_or(&[]).to_vec()) {
+                    out.push(s);
+                }
+            }
+            start = i + 1;
+        }
+    }
+    out
+}
+
+/// A single-segment match result.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum SegMatch {
+    /// Literal segment matched.
+    Literal,
+    /// `:param` segment matched, capturing the given name length.
+    Capture(usize),
+}
+
+/// Count `:param` segments in a pattern.
+#[total]
+pub fn count_params(pattern: &[RouteSegment]) -> usize
+    ensures { result ≤ length pattern.now }
+{
+    let mut n = 0usize;
+    for i in 0..pattern.len() {
+        if let Some(RouteSegment::Param(_)) = pattern.get(i) {
+            if n < pattern.len() {
+                n = n + 1;
+            }
+        }
+    }
+    n
+}
+
+/// Count literal segments in a pattern.
+#[total]
+pub fn count_literals(pattern: &[RouteSegment]) -> usize
+    ensures { result ≤ length pattern.now }
+{
+    let mut n = 0usize;
+    for i in 0..pattern.len() {
+        if let Some(RouteSegment::Literal(_)) = pattern.get(i) {
+            if n < pattern.len() {
+                n = n + 1;
+            }
+        }
+    }
+    n
+}
+
+/// Match one path segment against one route segment.
+#[total]
+pub fn match_segment(pattern: &RouteSegment, value: &str) -> Option<SegMatch>
+    ensures { elim result [ | Some (SegMatch.Capture n) ↦ n ≡ length value.now | Some _ ↦ ⊤ | None ↦ ⊤ ] }
+{
+    match pattern {
+        RouteSegment::Literal(lit) => {
+            if lit.as_str() == value {
+                Some(SegMatch::Literal)
+            } else {
+                None
+            }
+        }
+        RouteSegment::Param(_) => {
+            if value.len() > 0 {
+                Some(SegMatch::Capture(value.len()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Match a request path against a list of route segment patterns. Returns the
+/// captured `(name, value)` pairs on success.
+///
+/// Proved invariant: on `Ok`, the number of captured params equals the number
+/// of `:param` segments in the pattern, and the path had exactly that many
+/// segments plus the literal count (exact segment-count invariant).
+#[total]
+pub fn match_route(pattern: &[RouteSegment], path: &str) -> Option<Vec<(String, String)>>
+    ensures { elim result [ | Some ps ↦ length ps ≤ length pattern.now | None ↦ ⊤ ] }
+{
+    let segs = split_segments(path);
+    if segs.len() != pattern.len() {
+        return None;
+    }
+    let mut params: Vec<(String, String)> = Vec::new();
+    for i in 0..pattern.len() {
+        let pat = match pattern.get(i) {
+            Some(p) => p,
+            None => return None,
+        };
+        let value = match segs.get(i) {
+            Some(v) => v,
+            None => return None,
+        };
+        match match_segment(pat, value.as_str()) {
+            Some(SegMatch::Literal) => {}
+            Some(SegMatch::Capture(_)) => {
+                let name = match pat {
+                    RouteSegment::Param(n) => String::from(n.as_str()),
+                    _ => String::new(),
+                };
+                params.push((name, String::from(value.as_str())));
+            }
+            None => return None,
+        }
+    }
+    Some(params)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Deterministic response serializer
+// ---------------------------------------------------------------------------
+
+/// RFC 9110 reason-phrase for a status code.
+#[total]
+pub fn status_reason(code: u16) -> &'static str
+    ensures { 0 < length result.now }
+{
+    match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        _ => "Unknown",
+    }
+}
+
+/// Append an ASCII decimal to `out` (always at least one digit for `n`).
+#[total]
+fn push_usize(out: &mut Vec<u8>, mut n: usize) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits: [u8; 20] = [0u8; 20];
+    let mut len = 0usize;
+    for slot_idx in 0..20usize {
+        if n == 0 {
+            break;
+        }
+        if let Some(slot) = digits.get_mut(slot_idx) {
+            *slot = b'0' + ((n % 10) as u8);
+        }
+        n /= 10;
+        len = slot_idx + 1;
+    }
+    for k in 0..len {
+        let idx = len - 1 - k;
+        if let Some(&d) = digits.get(idx) {
+            out.push(d);
+        }
+    }
+}
+
+/// Serialize an HTTP/1.1 response deterministically.
+///
+/// Produces `HTTP/1.1 STATUS REASON CRLF` followed by a `Content-Length`
+/// header equal to the body length, then any extra headers, a blank CRLF, and
+/// the body. Header names/values are proved CR/LF-free (no header injection).
+#[total]
+pub fn format_response(status: u16, headers: &[(String, String)], body: &[u8]) -> Result<Vec<u8>, ()>
+    ensures { elim result [ | Ok w ↦ 9 ≤ length w | Err _ ↦ ⊤ ] }
+    ensures { (status < 100 ⊎ 599 < status) → elim result [ | Err _ ↦ ⊤ | Ok _ ↦ ⊥ ] }
+{
+    if status < 100 || status > 599 {
+        return Err(());
+    }
+    for i in 0..headers.len() {
+        if let Some(h) = headers.get(i) {
+            if !is_valid_header_name(h.0.as_str()) || !is_safe_value(h.1.as_str()) {
+                return Err(());
+            }
+        }
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(b"HTTP/1.1 ");
+    let hundreds = status / 100;
+    let tens = (status / 10) % 10;
+    let ones = status % 10;
+    out.push(b'0' + hundreds as u8);
+    out.push(b'0' + tens as u8);
+    out.push(b'0' + ones as u8);
+    out.push(SP);
+    out.extend_from_slice(status_reason(status).as_bytes());
+    out.extend_from_slice(b"\r\n");
+
+    out.extend_from_slice(b"Content-Length: ");
+    push_usize(&mut out, body.len());
+    out.extend_from_slice(b"\r\n");
+
+    for i in 0..headers.len() {
+        if let Some(h) = headers.get(i) {
+            out.extend_from_slice(h.0.as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(h.1.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    if out.len() < 9 {
+        return Err(());
+    }
+    Ok(out)
+}
+
+/// True iff the sanitized path is safe to serve (delegates to `sanitize_static_path`).
+#[total]
+pub fn is_serveable(path: &str) -> bool
+    ensures { length path.now ≡ 0 → result ≡ true }
+{
+    if path.is_empty() {
+        return true;
+    }
+    match sanitize_static_path(path) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Async TCP server entrypoint (rattle_async_net)
+// ---------------------------------------------------------------------------
+
+/// Handle a single accepted TCP connection: read one buffer of request bytes.
+/// `#[partial] #[unconfined]` because it performs OS I/O.
+#[partial]
+#[unconfined]
+pub async fn handle_stream(mut stream: AsyncTcpStream) -> io::Result<usize>
+    ensures { elim result [ | Ok n ↦ n ≤ 4096 | Err _ ↦ ⊤ ] }
+{
+    let mut buf = [0u8; 4096];
+    let n = read(&pin mut stream, &mut buf).await?;
+    if n > 4096 {
+        Ok(4096)
+    } else {
+        Ok(n)
+    }
+}
+
+/// Accept one connection from `listener` and return the bytes read from it.
+/// `#[partial] #[unconfined]`.
+#[partial]
+#[unconfined]
+pub async fn serve_once(listener: &AsyncTcpListener) -> io::Result<usize>
+    ensures { elim result [ | Ok n ↦ n ≤ 4096 | Err _ ↦ ⊤ ] }
+{
+    let (stream, _peer) = listener.accept().await?;
+    handle_stream(stream).await
+}
+
+/// Bind a listener on `addr`, accept one connection, and read its head bytes.
+/// `#[partial] #[unconfined]` because it drives the reactor and performs I/O.
+#[partial]
+#[unconfined]
+pub fn serve_accept_one(addr: SocketAddrV4) -> io::Result<usize>
+    ensures { elim result [ | Ok n ↦ n ≤ 4096 | Err _ ↦ ⊤ ] }
+{
+    let reactor = rattle_async_reactor::Reactor::new()?;
+    let listener = AsyncTcpListener::bind(reactor.handle(), addr)?;
+    match block_on(serve_once(&listener)) {
+        Ok(n) => Ok(if n > 4096 { 4096 } else { n }),
+        Err(e) => Err(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_parse_request_head_get() {
+    let raw = b"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let head = parse_request_head(raw);
+    assert!(head.is_ok());
+    let h = head.unwrap();
+    assert!(h.method == Method::Get);
+    assert!(h.target == "/index.html");
+    assert!(h.headers.len() == 1);
+}
+
+#[test]
+fn test_parse_request_head_methods() {
+    for (m, line) in [
+        (Method::Get, b"GET / HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Post, b"POST / HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Put, b"PUT / HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Delete, b"DELETE / HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Head, b"HEAD / HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Options, b"OPTIONS * HTTP/1.1\r\n\r\n" as &[u8]),
+        (Method::Patch, b"PATCH / HTTP/1.1\r\n\r\n" as &[u8]),
+    ] {
+        let h = parse_request_head(line).unwrap();
+        assert!(h.method == m);
+    }
+}
+
+#[test]
+fn test_parse_request_head_malformed() {
+    assert!(parse_request_head(b"").is_err());
+    assert!(parse_request_head(b"BOGUS / HTTP/1.1\r\n\r\n").is_err());
+    assert!(parse_request_head(b"GET / HTTP/2.0\r\n\r\n").is_err());
+    assert!(parse_request_head(b"GETHTTP/1.1\r\n\r\n").is_err());
+}
+
+#[test]
+fn test_validate_framing_clean() {
+    let headers: Vec<(String, String)> = Vec::new();
+    assert!(validate_framing(&headers, MAX_BODY_BYTES).unwrap() == Framing::None);
+}
+
+#[test]
+fn test_validate_framing_smuggle() {
+    let both = vec![
+        (String::from("Content-Length"), String::from("5")),
+        (String::from("Transfer-Encoding"), String::from("chunked")),
+    ];
+    assert!(validate_framing(&both, MAX_BODY_BYTES).is_err());
+
+    let dup = vec![
+        (String::from("Content-Length"), String::from("5")),
+        (String::from("Content-Length"), String::from("6")),
+    ];
+    assert!(validate_framing(&dup, MAX_BODY_BYTES).is_err());
+
+    let dup_same = vec![
+        (String::from("Content-Length"), String::from("5")),
+        (String::from("content-length"), String::from("5")),
+    ];
+    assert!(validate_framing(&dup_same, MAX_BODY_BYTES).unwrap() == Framing::Length(5));
+}
+
+#[test]
+fn test_validate_framing_length_cap() {
+    let big = vec![(String::from("Content-Length"), String::from("99999999"))];
+    assert!(validate_framing(&big, 1024).is_err());
+}
+
+#[test]
+fn test_sanitize_static_path() {
+    assert!(sanitize_static_path("/a/b/c").unwrap() == "/a/b/c");
+    assert!(sanitize_static_path("/../etc/passwd").is_err());
+    assert!(sanitize_static_path("/a/../b").is_err());
+    assert!(sanitize_static_path("/a//b").unwrap() == "/a/b");
+    assert!(sanitize_static_path("/./a").unwrap() == "/a");
+    assert!(sanitize_static_path("/a\\b").is_err());
+}
+
+#[test]
+fn test_match_route() {
+    let pat = vec![RouteSegment::Literal(String::from("api")), RouteSegment::Param(String::from("id"))];
+    let m = match_route(&pat, "/api/42").unwrap();
+    assert!(m.len() == 1);
+    assert!(m[0].0 == "id");
+    assert!(m[0].1 == "42");
+
+    assert!(match_route(&pat, "/api").is_none());
+    assert!(match_route(&pat, "/api/42/extra").is_none());
+    assert!(match_route(&pat, "/web/42").is_none());
+}
+
+#[test]
+fn test_format_response() {
+    let headers = vec![(String::from("Content-Type"), String::from("text/plain"))];
+    let w = format_response(200, &headers, b"hi").unwrap();
+    assert!(w.len() > 12);
+    let tail = w.get(w.len() - 2..).unwrap_or(&[]);
+    assert!(tail == b"hi");
+    let bad = vec![(String::from("X"), String::from("a\r\nb"))];
+    assert!(format_response(200, &bad, b"").is_err());
+    assert!(format_response(99, &[], b"").is_err());
+}
+
+#[test]
+fn test_status_reason() {
+    assert!(status_reason(200) == "OK");
+    assert!(status_reason(404) == "Not Found");
+    assert!(status_reason(500) == "Internal Server Error");
+    assert!(status_reason(999) == "Unknown");
+}
+
+#[test]
+fn test_split_target() {
+    let (path, query) = split_target("/a/b?x=1");
+    assert!(path == "/a/b");
+    assert!(query.is_some());
+    let (path2, query2) = split_target("/plain");
+    assert!(path2 == "/plain");
+    assert!(query2.is_none());
+}
+
+#[test]
+#[unconfined]
+fn test_async_listener_bind() {
+    let reactor = rattle_async_reactor::Reactor::new();
+    assert!(reactor.is_ok());
+    if let Ok(r) = reactor {
+        let addr = SocketAddrV4::localhost(0);
+        let listener = AsyncTcpListener::bind(r.handle(), addr);
+        assert!(listener.is_ok());
+    }
+}

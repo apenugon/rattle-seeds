@@ -1,0 +1,47 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the `url` seed.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌*◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false,
+    length, leb, ltb, not, pos, true,
+    ◌&&◌, ◌≡◌, ◌↔◌, ◌⊎◌, ◌≢◌
+from native.List use get_elem?
+from std.List use ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- Byte-value predicates ------------------------------------------------------
+
+-- ASCII digit byte (RFC 3986 `DIGIT`).
+abbrev pub IsDigit : ℕ → Type 0
+IsDigit b = ((48 ≤ b) × (b < 58))
+
+-- ASCII alpha byte.
+abbrev pub IsAlpha : ℕ → Type 0
+IsAlpha b = ((65 ≤ b) × (b < 91)) ⊎ ((97 ≤ b) × (b < 123))
+
+-- Scheme character: ALPHA DIGIT '+' '-' '.'.
+abbrev pub IsSchemeChar : ℕ → Type 0
+IsSchemeChar b = IsAlpha b ⊎ ((48 ≤ b × b < 58)) ⊎ (b ≡ 43) ⊎ (b ≡ 45) ⊎ (b ≡ 46)
+
+-- List predicates ------------------------------------------------------------
+
+-- `bs` has no NUL byte.
+abbrev pub NoNul : List ℕ → Type 0
+NoNul bs = (i : ℕ) → i < length bs → get_elem? bs i ≢ Some 0
+
+-- Normalized path: starts with `/`, no NUL, and no `..` segment
+-- unless it is the entire (single) segment.
+abbrev pub NormalPath : List ℕ → Type 0
+NormalPath p =
+  (length p ≡ 0)
+  ⊎ ((get_elem? p 0 ≡ Some 47)
+     × NoNul p
+     × ((p ≡ [ 46, 46 ])
+        ⊎ ((i : ℕ) → i < length p → i + 2 < length p → get_elem? p i ≢ Some 46 ⊎ get_elem? p (i + 1) ≢ Some 46 ⊎ get_elem? p (i + 2) ≢ Some 46)))
+
+-- Valid port bound.
+abbrev pub ValidPort : ℕ → Type 0
+ValidPort p = p < 65536

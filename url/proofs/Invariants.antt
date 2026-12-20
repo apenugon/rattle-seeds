@@ -1,0 +1,34 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, ◌≥◌, ◌+◌, Some, None
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.url.crate.given use ascii_slice_to_string-given, push_decimal-given, last_slash-given, parse_url_query_start-given, parse_query_pairs-given
+from native.List use length
+
+abbrev pub ascii_slice_to_string : ascii_slice_to_string-given {𝓁, _}
+ascii_slice_to_string = record {
+  loop-i = λ now. length now.out ≡ now.i;
+}
+
+abbrev pub parse_query_pairs : parse_query_pairs-given {𝓁, _}
+parse_query_pairs = record {
+  loop-i = λ now. length now.pairs ≤ now.i;
+}
+
+abbrev pub last_slash : last_slash-given {𝓁, _}
+last_slash = record {
+  loop-i = λ now. now.idx ≤ now.i;
+}
+
+abbrev pub parse_url_query_start : parse_url_query_start-given {𝓁, _}
+parse_url_query_start = record {
+  loop-k = λ now. elim now.qs [ | Some k ↦ k ≤ length now.relative.now | None ↦ ⊤ ];
+}
+
+abbrev pub push_decimal : push_decimal-given {𝓁, _}
+push_decimal = record {
+  loop-i = λ now. length now.out.old ≡ length now.args.out.old;
+  loop-j = λ now. length now.out.old ≥ length now.args.out.old + 1;
+}
