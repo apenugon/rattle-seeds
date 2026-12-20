@@ -1,0 +1,18 @@
+[seed]
+name = "lz4"
+version = "0.2.0"
+edition = "2026"
+kind = "lib"
+description = "Formally verified (5/5 full_spec) wire-compatible LZ4 block compressor & zip-bomb-proof decompressor — machine-checked lossless roundtrip `decompress(compress(x)) == Some(x)` with 64-bit XOR+TZCNT SIMD match scanning."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/rattle-seeds"
+keywords = ["lz4", "compression", "decompression", "block", "fast"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[policy]
+level = "full_spec"
+
+[dependencies]

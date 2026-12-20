@@ -1,0 +1,86 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lz4.specs use
+    DecodesAs, copy_match_spec, ext_len_bytes, ext_len_go, lz4_decode_loop,
+    read_ext_len
+from RattleGenerated.Prelude use None, Some, ThisTarget, [], ◌≡◌
+from native.List use drop, length, take
+from std.List use ◌++◌
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.lz4.crate.given use
+    compress_block_into-given, copy_match-given, decompress_block_into-given,
+    extend_match-given, read_extra_len-given, write_extra_len-given
+
+abbrev pub write_extra_len : write_extra_len-given {𝓁, _}
+write_extra_len = record {
+  loop-k = λ now.
+    (length now.dst.old ≡ length now.args.dst.old)
+    × (now.op ≡ now.args.op + now.k)
+    × (now.op ≤ length now.args.dst.old)
+    × (now.rem + 255 * now.k ≡ now.args.rem)
+    × (now.k ≤ now.full)
+    × (take now.op now.dst.old ++ ext_len_go (now.full - now.k + 1) now.rem
+       ≡ take now.args.op now.args.dst.old ++ ext_len_bytes now.args.rem);
+}
+
+abbrev pub read_extra_len : read_extra_len-given {𝓁, _}
+read_extra_len = record {
+  loop-ip = λ now.
+    (now.args.start_ip ≤ now.ip)
+    × (now.acc ≤ now.args.cap + 255 * (now.ip - now.args.start_ip) + now.args.acc)
+    × (elim (read_ext_len now.acc now.cap (drop now.ip now.src.now)) [
+         | None ↦ read_ext_len now.args.acc now.cap (drop now.args.start_ip now.src.now) ≡ None
+         | Some p ↦
+             (read_ext_len now.args.acc now.cap (drop now.args.start_ip now.src.now)
+              ≡ Some ((now.ip - now.args.start_ip) + p.0, p.1))
+             × (now.ip + p.0 ≤ length now.src.now)
+       ]);
+}
+
+abbrev pub copy_match : copy_match-given {𝓁, _}
+copy_match = record {
+  loop-i = λ now.
+    (length now.dst.old ≡ length now.args.dst.old)
+    × (take (now.op + now.i) now.dst.old
+       ≡ copy_match_spec (take now.op now.args.dst.old) now.offset now.i);
+}
+
+abbrev pub extend_match : extend_match-given {𝓁, _}
+extend_match = record {
+  loop-w = λ now.
+    (now.ip + 4 ≤ now.m_ip)
+    × (now.m_ip ≤ now.matchlimit)
+    × (now.m_cand + (now.ip - now.cand) ≡ now.m_ip)
+    × (copy_match_spec (take now.ip now.src.now) (now.ip - now.cand) (now.m_ip - now.ip)
+       ≡ take now.m_ip now.src.now);
+  loop-t = λ now.
+    (now.ip + 4 ≤ now.m_ip)
+    × (now.m_ip ≤ now.matchlimit)
+    × (now.m_cand + (now.ip - now.cand) ≡ now.m_ip)
+    × (copy_match_spec (take now.ip now.src.now) (now.ip - now.cand) (now.m_ip - now.ip)
+       ≡ take now.m_ip now.src.now);
+}
+
+abbrev pub compress_block_into : compress_block_into-given {𝓁, _}
+compress_block_into = record {
+  loop-step = λ now.
+    (length now.dst.old ≡ length now.args.dst.old)
+    × (now.anchor ≤ now.slen)
+    × (now.op ≤ length now.args.dst.old)
+    × (now.op ≤ now.anchor + now.anchor / 255)
+    × DecodesAs (take now.op now.dst.old) (take now.anchor now.src.now) now.slen;
+}
+
+abbrev pub decompress_block_into : decompress_block_into-given {𝓁, _}
+decompress_block_into = record {
+  loop-step = λ now.
+    (length now.dst.old ≡ length now.args.dst.old)
+    × (now.ip ≤ now.slen)
+    × (now.op ≤ now.dlen)
+    × (now.step ≤ now.ip)
+    × (lz4_decode_loop (now.slen - now.step) now.src.now now.ip (take now.op now.dst.old) now.dlen
+       ≡ lz4_decode_loop now.slen now.src.now 0 [] now.dlen);
+}

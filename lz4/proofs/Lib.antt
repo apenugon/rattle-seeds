@@ -1,1 +1,818 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Machine-checked proofs for `lz4 v0.2.0`:
+--   1. Exact wire-format LZ4 block decoder (`decompress_block_into`, `decompress_block`)
+--   2. Exact lossless roundtrip compressor (`compress_block_into`, `compress_block`)
+--      with 64-bit `u8x8` XOR + `TZCNT` SIMD match scanning.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor,
+    suc, zero
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.lz4.specs use
+    DecodesAs, Lz4MaxCompressed, copy_match_spec, ext_len_bytes, ext_len_go,
+    lz4_decode_loop, lz4_decode_spec, read_ext_len
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, true,
+    ⊤, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_or-div-two-pow, bit_or-mod-two-pow,
+    bit_or-zero, bit_or_comm, bit_xor-div-two-pow, bit_xor-eq-zero_iff,
+    bit_xor-mod-two-pow
+from native.Bool use ltb
+from native.List use
+    drop, drop-append, drop-append_of_le, drop-drop, drop-eq-get_or-cons,
+    drop-length, drop-nil, drop-take, drop_of_length-le, get_elem?,
+    get_elem?-eq-get_or, get_or, length, length-append, length-drop,
+    length-set, length-take_of_le, set, take, take-add, take-append,
+    take-append-drop, take-append_of_le, take-length, take-nil, take-set,
+    take-set_of_le, take-suc, take-take, take_left, take_of_length-le
+from native.Nat use add-mul-mod_self_right, div-add-mod, mod-eq_of_lt, mul_assoc, mul_comm, pow-add
+from std.List use ◌++◌, ◌∷◌
+from std.Path use ap, refl
+from Rattle.lz4.crate.needs use
+    compress_block_into-emit_final_literals-requires-goal,
+    compress_block_into-loop-step-init-goal,
+    copy_match-loop-i-preserved-goal,
+    copy_slice_into-returns-clause-unnamed-2-goal,
+    decompress_block_into-loop-step-preserved-goal,
+    decompress_block_into-returns-clause-unnamed-2-goal,
+    decompress_block_into-returns-in-None-2-clause-unnamed-2-goal,
+    decompress_block_into-returns-in-None-clause-unnamed-2-goal,
+    decompress_block_into-returns-then-ip-slen-clause-unnamed-2-goal,
+    decompress_block_into-returns-then-lit_len-dlen-clause-unnamed-2-goal,
+    decompress_block_into-returns-then-match_len-dlen-clause-unnamed-2-goal,
+    decompress_block_into-returns-then-offset-op-clause-unnamed-2-goal,
+    emit_final_literals-returns-clause-unnamed-2-goal,
+    emit_sequence-returns-clause-unnamed-2-goal,
+    extend_match-loop-t-preserved-goal,
+    extend_match-loop-w-init-goal,
+    extend_match-loop-w-preserved-goal,
+    extend_match-returns-else-diff-eq0-clause-unnamed-2-goal,
+    read_extra_len-loop-ip-init-goal,
+    read_extra_len-loop-ip-preserved-goal,
+    read_extra_len-returns-then-s-ne255-goal,
+    write_extra_len-loop-k-preserved-goal,
+    write_extra_len-returns-clause-unnamed-2-goal
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---------------------------------------------------------------------------
+-- 1. Core list & byte-slicing lemmas
+-- ---------------------------------------------------------------------------
+
+append_nil_r : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+append_nil_r [] = refl
+append_nil_r (x ∷ xs) = ap (λ r. x ∷ r) (append_nil_r xs)
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ r. x ∷ r) (append_assoc xs ys zs)
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons xs i v hlt hget =
+  let h1 = drop-eq-get_or-cons xs i v hlt in
+  let h2 = get_elem?-eq-get_or xs v hlt in
+  grind_qf
+
+take_snoc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → take (i + 1) xs ≡ take i xs ++ [ v ]
+take_snoc xs i v hlt hget =
+  let h1 = take-suc xs i v hlt in
+  let h2 = get_elem?-eq-get_or xs v hlt in
+  grind_qf
+
+take_set_snoc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → take (i + 1) (set xs i v) ≡ take i xs ++ [ v ]
+take_set_snoc [] i v h = grind_qf
+take_set_snoc (x ∷ xs) zero v h = refl
+take_set_snoc (x ∷ xs) (suc j) v h =
+  let ih = take_set_snoc xs j v grind_qf in
+  grind_qf
+
+get_or_take_lt : {A : Type 0} → (n i : ℕ) → (xs : List A) → (d : A) →
+    i < n → get_or (take n xs) i d ≡ get_or xs i d
+get_or_take_lt {A = A} n i [] d h =
+  let h1 = take-nil {A = A} n in
+  grind_qf
+get_or_take_lt zero i (x ∷ xs) d h = grind_qf
+get_or_take_lt (suc m) zero (x ∷ xs) d h = refl
+get_or_take_lt (suc m) (suc j) (x ∷ xs) d h = get_or_take_lt m j xs d grind_qf
+
+get_or_append_left : {A : Type 0} → (xs ys : List A) → (i : ℕ) → (d : A) →
+    i < length xs → get_or (xs ++ ys) i d ≡ get_or xs i d
+get_or_append_left [] _ _ _ h = grind_qf
+get_or_append_left (x ∷ xs) ys zero d h = refl
+get_or_append_left (x ∷ xs) ys (suc j) d h = get_or_append_left xs ys j d grind_qf
+
+get_or_append_right : {A : Type 0} → (xs ys : List A) → (i : ℕ) → (d : A) →
+    length xs ≤ i → get_or (xs ++ ys) i d ≡ get_or ys (i - length xs) d
+get_or_append_right [] ys i d h = grind_qf
+get_or_append_right (x ∷ xs) ys zero d h = grind_qf
+get_or_append_right (x ∷ xs) ys (suc j) d h =
+  let ih = get_or_append_right xs ys j d grind_qf in
+  grind_qf
+
+get_or_drop : {A : Type 0} → (k i : ℕ) → (xs : List A) → (d : A) →
+    get_or (drop k xs) i d ≡ get_or xs (k + i) d
+get_or_drop zero i xs d = grind_qf
+get_or_drop {A = A} (suc m) i [] d =
+  let h1 = drop-nil {A = A} (suc m) in
+  grind_qf
+get_or_drop (suc m) i (x ∷ xs) d =
+  let ih = get_or_drop m i xs d in
+  grind_qf
+
+drop_append_ge : {A : Type 0} → (xs ys : List A) → (n : ℕ) →
+    length xs ≤ n → drop n (xs ++ ys) ≡ drop (n - length xs) ys
+drop_append_ge xs ys n hle =
+  let h1 = drop-append n xs ys in
+  let h2 = drop_of_length-le xs hle in
+  grind_qf
+
+between_append_right : {A : Type 0} → (xs ys : List A) → (a b : ℕ) →
+    length xs ≤ a → between (xs ++ ys) a b ≡ between ys (a - length xs) (b - length xs)
+between_append_right xs ys a b hle =
+  let h1 = take-append b xs ys in
+  let h2 = drop-append a (take b xs) (take (b - length xs) ys) in
+  let h3 = length-take_of_le (length xs) xs grind_qf in
+  let h4 = take-append_of_le (length xs) xs [] grind_qf in
+  let h5 = drop-take a b (xs ++ ys) in
+  let h6 = drop-take (a - length xs) (b - length xs) ys in
+  let h7 = drop_append_ge xs ys a hle in
+  grind_qf
+
+between_eq_take_drop : {A : Type 0} → (xs : List A) → (a b : ℕ) →
+    between xs a b ≡ take (b - a) (drop a xs)
+between_eq_take_drop xs a b = drop-take a b xs
+
+take_between_append : {A : Type 0} → (xs : List A) → (a b : ℕ) →
+    a ≤ b → take a xs ++ between xs a b ≡ take b xs
+take_between_append xs a b hle =
+  let h1 = take-add a (b - a) xs in
+  let h2 = drop-take a b xs in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- 2. Bit / nibble / little-endian lemmas
+-- ---------------------------------------------------------------------------
+
+bit_or_hi_lo4 : (hi lo : ℕ) → lo < 16 → bit_or (hi * 16) lo ≡ hi * 16 + lo
+bit_or_hi_lo4 hi lo hlt =
+  let hd = bit_or-div-two-pow 4 (hi * 16) lo in
+  let hm = bit_or-mod-two-pow 4 (hi * 16) lo in
+  let hdm = div-add-mod (bit_or (hi * 16) lo) 16 in
+  let hhi_mod = add-mul-mod_self_right 0 hi 16 in
+  let hz1 = bit_or-zero hi in
+  let hz2 = bit_or-zero lo in
+  let hc1 = bit_or_comm 0 lo in
+  grind_qf
+
+bit_or_lo_hi8 : (lo hi : ℕ) → lo < 256 → bit_or lo (hi * 256) ≡ lo + hi * 256
+bit_or_lo_hi8 lo hi hlt =
+  let hd = bit_or-div-two-pow 8 lo (hi * 256) in
+  let hm = bit_or-mod-two-pow 8 lo (hi * 256) in
+  let hdm = div-add-mod (bit_or lo (hi * 256)) 256 in
+  let hhi_mod = add-mul-mod_self_right 0 hi 256 in
+  let hz1 = bit_or-zero hi in
+  let hz2 = bit_or-zero lo in
+  let hc1 = bit_or_comm 0 hi in
+  grind_qf
+
+mod_pow_le : (x m n : ℕ) → m ≤ n → x % 2 ^ n ≡ 0 → x % 2 ^ m ≡ 0
+mod_pow_le x m n hle hmod =
+  let hp = pow-add 2 m (n - m) in
+  let hdm = div-add-mod x (2 ^ n) in
+  let hm1 = add-mul-mod_self_right 0 (x / 2 ^ n * 2 ^ (n - m)) (2 ^ m) in
+  let hc1 = mul_comm (2 ^ m) (2 ^ (n - m)) in
+  grind_qf
+
+little_endian_take : (k n v : ℕ) → k ≤ n → take k (little_endian n v) ≡ little_endian k v
+little_endian_take zero n v h = refl
+little_endian_take (suc j) zero v h = grind_qf
+little_endian_take (suc j) (suc m) v h =
+  ap (λ r. v % 256 ∷ r) (little_endian_take j m (v / 256) grind_qf)
+
+div256_mod_pow : (x m : ℕ) → (x / 256) % m ≡ (x % (256 * m)) / 256
+div256_mod_pow x m =
+  let hpos : 0 < m ⊎ m ≡ 0 = grind_qf in
+  elim hpos [
+    | inr hz ↦ grind_qf
+    | inl hm ↦
+      let q = x / (256 * m) in
+      let r = x % (256 * m) in
+      let h1 = div-add-mod x (256 * m) in
+      let h2 = div-add-mod r 256 in
+      let h3 = div-add-mod x 256 in
+      let ha1 = mul_assoc 256 m q in
+      let hc1 = mul_comm m q in
+      let h4 : x / 256 ≡ q * m + r / 256 =
+        let h_mul : 256 * (q * m + r / 256) + r % 256 ≡ x = grind_qf in
+        grind_qf in
+      let h5 = add-mul-mod_self_right (r / 256) q m in
+      let h6 : r / 256 < m = grind_qf in
+      let h7 = mod-eq_of_lt {n = r / 256} {m = m} h6 in
+      grind_qf
+  ]
+
+little_endian_eq_of_mod : (k a b : ℕ) → a % 2 ^ (8 * k) ≡ b % 2 ^ (8 * k) →
+    little_endian k a ≡ little_endian k b
+little_endian_eq_of_mod zero a b h = refl
+little_endian_eq_of_mod (suc j) a b h =
+  let hp = pow-add 2 8 (8 * j) in
+  let ha_mod : a % 256 ≡ (a % 2 ^ (8 + 8 * j)) % 256 =
+    let h1 = div-add-mod a (2 ^ (8 + 8 * j)) in
+    let h2 = add-mul-mod_self_right (a % 2 ^ (8 + 8 * j)) (a / 2 ^ (8 + 8 * j) * 2 ^ (8 * j)) 256 in
+    grind_qf in
+  let hb_mod : b % 256 ≡ (b % 2 ^ (8 + 8 * j)) % 256 =
+    let h1 = div-add-mod b (2 ^ (8 + 8 * j)) in
+    let h2 = add-mul-mod_self_right (b % 2 ^ (8 + 8 * j)) (b / 2 ^ (8 + 8 * j) * 2 ^ (8 * j)) 256 in
+    grind_qf in
+  let ha_div = div256_mod_pow a (2 ^ (8 * j)) in
+  let hb_div = div256_mod_pow b (2 ^ (8 * j)) in
+  let ih = little_endian_eq_of_mod j (a / 256) (b / 256) grind_qf in
+  grind_qf
+
+little_endian_eq_of_xor_tz : (k tz a b : ℕ) → 8 * k ≤ tz → bit_xor a b % 2 ^ tz ≡ 0 →
+    little_endian k a ≡ little_endian k b
+little_endian_eq_of_xor_tz k tz a b hle htz =
+  let hmod = mod_pow_le (bit_xor a b) (8 * k) tz hle htz in
+  let hxm = bit_xor-mod-two-pow (8 * k) a b in
+  let hiff = bit_xor-eq-zero_iff (a % 2 ^ (8 * k)) (b % 2 ^ (8 * k)) in
+  little_endian_eq_of_mod k a b grind_qf
+
+-- ---------------------------------------------------------------------------
+-- 3. `copy_match_spec` & `read_ext_len` / `ext_len_bytes` lemmas
+-- ---------------------------------------------------------------------------
+
+length_copy_match : (out : List ℕ) → (offset count : ℕ) →
+    length (copy_match_spec out offset count) ≡ length out + count
+length_copy_match out offset zero = grind_qf
+length_copy_match out offset (suc k) =
+  let b = get_or out (length out - offset) 0 in
+  let ih = length_copy_match (out ++ [ b ]) offset k in
+  let hla = length-append out [ b ] in
+  grind_qf
+
+copy_match_add : (out : List ℕ) → (offset m n : ℕ) →
+    copy_match_spec out offset (m + n) ≡ copy_match_spec (copy_match_spec out offset m) offset n
+copy_match_add out offset zero n = grind_qf
+copy_match_add out offset (suc j) n =
+  let b = get_or out (length out - offset) 0 in
+  let ih = copy_match_add (out ++ [ b ]) offset j n in
+  grind_qf
+
+copy_match_snoc : (out : List ℕ) → (offset k : ℕ) →
+    copy_match_spec out offset (k + 1)
+    ≡ copy_match_spec out offset k
+      ++ [ get_or (copy_match_spec out offset k) (length (copy_match_spec out offset k) - offset) 0 ]
+copy_match_snoc out offset k =
+  let h = copy_match_add out offset k 1 in
+  grind_qf
+
+copy_match_step_src : (src : List ℕ) → (cand ip m : ℕ) →
+    cand < ip → ip ≤ m → m < length src →
+    get_or src m 0 ≡ get_or src (m - (ip - cand)) 0 →
+    copy_match_spec (take ip src) (ip - cand) (m - ip) ≡ take m src →
+    copy_match_spec (take ip src) (ip - cand) (m + 1 - ip) ≡ take (m + 1) src
+copy_match_step_src src cand ip m hlt hle hbound heq hprev =
+  let hsn = copy_match_snoc (take ip src) (ip - cand) (m - ip) in
+  let hlen = length-take_of_le m src grind_qf in
+  let hgt = get_or_take_lt m (m - (ip - cand)) src 0 grind_qf in
+  let hts = take-suc src m 0 hbound in
+  grind_qf
+
+copy_match_extend_prefix : (src : List ℕ) → (cand ip m k : ℕ) →
+    cand < ip → ip ≤ m → m + k ≤ length src →
+    take k (drop (m - (ip - cand)) src) ≡ take k (drop m src) →
+    copy_match_spec (take ip src) (ip - cand) (m - ip) ≡ take m src →
+    copy_match_spec (take ip src) (ip - cand) (m + k - ip) ≡ take (m + k) src
+copy_match_extend_prefix src cand ip m zero hlt hle hbound heq hprev = grind_qf
+copy_match_extend_prefix src cand ip m (suc j) hlt hle hbound heq hprev =
+  let hdm = drop-eq-get_or-cons src m 0 grind_qf in
+  let hdc = drop-eq-get_or-cons src (m - (ip - cand)) 0 grind_qf in
+  let hstep = copy_match_step_src src cand ip m hlt hle grind_qf grind_qf hprev in
+  let ih = copy_match_extend_prefix src cand ip (m + 1) j hlt grind_qf grind_qf grind_qf hstep in
+  grind_qf
+
+read_ext_len_bounds : (xs : List ℕ) → (acc cap : ℕ) →
+    elim (read_ext_len acc cap xs) [
+      | None ↦ ⊤
+      | Some p ↦ p.0 ≤ length xs
+    ]
+read_ext_len_bounds [] acc cap = tt
+read_ext_len_bounds (b ∷ rest) acc cap =
+  let ih = read_ext_len_bounds rest (acc + b) cap in
+  grind_qf
+
+read_ext_len_of_go : (k rem acc cap : ℕ) → (rest : List ℕ) →
+    rem / 255 + 1 ≡ k → acc + rem ≤ cap →
+    read_ext_len acc cap (ext_len_go k rem ++ rest) ≡ Some (k, acc + rem)
+read_ext_len_of_go zero rem acc cap rest hk hcap = grind_qf
+read_ext_len_of_go (suc j) rem acc cap rest hk hcap =
+  elim (ltb rem 255) as (λ r. ltb rem 255 ≡ r → read_ext_len acc cap (ext_len_go (suc j) rem ++ rest) ≡ Some (suc j, acc + rem)) [
+    | true ↦ λ h. grind_qf
+    | false ↦ λ h.
+      let ih = read_ext_len_of_go j (rem - 255) (acc + 255) cap rest grind_qf grind_qf in
+      grind_qf
+  ] refl
+
+length_ext_len_go : (k rem : ℕ) → rem / 255 + 1 ≡ k → length (ext_len_go k rem) ≡ k
+length_ext_len_go zero rem hk = grind_qf
+length_ext_len_go (suc j) rem hk =
+  elim (ltb rem 255) as (λ r. ltb rem 255 ≡ r → length (ext_len_go (suc j) rem) ≡ suc j) [
+    | true ↦ λ h. grind_qf
+    | false ↦ λ h.
+      let ih = length_ext_len_go j (rem - 255) grind_qf in
+      grind_qf
+  ] refl
+
+-- ---------------------------------------------------------------------------
+-- 4. LZ4 decoder fuel-independence & compositional continuation lemmas
+-- ---------------------------------------------------------------------------
+
+decode_fuel_indep : (rem f1 f2 : ℕ) → (src : List ℕ) → (ip : ℕ) → (out : List ℕ) → (cap : ℕ) →
+    length src - ip ≤ rem → rem ≤ f1 → rem ≤ f2 →
+    lz4_decode_loop f1 src ip out cap ≡ lz4_decode_loop f2 src ip out cap
+decode_fuel_indep zero zero zero src ip out cap hrem hf1 hf2 = refl
+decode_fuel_indep zero zero (suc f2) src ip out cap hrem hf1 hf2 = grind_qf
+decode_fuel_indep zero (suc f1) zero src ip out cap hrem hf1 hf2 = grind_qf
+decode_fuel_indep zero (suc f1) (suc f2) src ip out cap hrem hf1 hf2 = grind_qf
+decode_fuel_indep (suc r) zero f2 src ip out cap hrem hf1 hf2 = grind_qf
+decode_fuel_indep (suc r) (suc f1) zero src ip out cap hrem hf1 hf2 = grind_qf
+decode_fuel_indep (suc r) (suc f1) (suc f2) src ip out cap hrem hf1 hf2 =
+  elim (ltb ip (length src)) as (λ b. ltb ip (length src) ≡ b → lz4_decode_loop (suc f1) src ip out cap ≡ lz4_decode_loop (suc f2) src ip out cap) [
+    | false ↦ λ h. grind_qf
+    | true ↦ λ h.
+      let token = get_or src ip 0 in
+      let ip1 = ip + 1 in
+      let lit_nib = token / 16 in
+      let match_nib = token % 16 in
+      let lit_res : Option (ℕ × ℕ) = cond (eqb lit_nib 15) (read_ext_len 15 cap (drop ip1 src)) (Some (0, lit_nib)) in
+      elim lit_res as (λ lr. lit_res ≡ lr → lz4_decode_loop (suc f1) src ip out cap ≡ lz4_decode_loop (suc f2) src ip out cap) [
+        | None ↦ λ hlr. grind_qf
+        | Some lp ↦ λ hlr.
+          let ip2 = ip1 + lp.0 in
+          let lit_len = lp.1 in
+          let out1 = out ++ between src ip2 (ip2 + lit_len) in
+          let ip3 = ip2 + lit_len in
+          let ip4 = ip3 + 2 in
+          let offset = get_or src ip3 0 + get_or src (ip3 + 1) 0 * 256 in
+          let match_res : Option (ℕ × ℕ) = cond (eqb match_nib 15) (read_ext_len 19 cap (drop ip4 src)) (Some (0, match_nib + 4)) in
+          elim match_res as (λ mr. match_res ≡ mr → lz4_decode_loop (suc f1) src ip out cap ≡ lz4_decode_loop (suc f2) src ip out cap) [
+            | None ↦ λ hmr. grind_qf
+            | Some mp ↦ λ hmr.
+              let ip5 = ip4 + mp.0 in
+              let out2 = copy_match_spec out1 offset mp.1 in
+              let ih = decode_fuel_indep r f1 f2 src ip5 out2 cap grind_qf grind_qf grind_qf in
+              grind_qf
+          ] refl
+      ] refl
+  ] refl
+
+decode_shift : (f : ℕ) → (a b : List ℕ) → (ip : ℕ) → (out : List ℕ) → (cap : ℕ) →
+    lz4_decode_loop f (a ++ b) (length a + ip) out cap ≡ lz4_decode_loop f b ip out cap
+decode_shift zero a b ip out cap = refl
+decode_shift (suc f) a b ip out cap =
+  let hla = length-append a b in
+  elim (ltb ip (length b)) as (λ bl. ltb ip (length b) ≡ bl → lz4_decode_loop (suc f) (a ++ b) (length a + ip) out cap ≡ lz4_decode_loop (suc f) b ip out cap) [
+    | false ↦ λ h. grind_qf
+    | true ↦ λ h.
+      let htok = get_or_append_right a b (length a + ip) 0 grind_qf in
+      let token = get_or b ip 0 in
+      let ip1 = ip + 1 in
+      let hd1 = drop_append_ge a b (length a + ip1) grind_qf in
+      let lit_nib = token / 16 in
+      let match_nib = token % 16 in
+      let lit_res : Option (ℕ × ℕ) = cond (eqb lit_nib 15) (read_ext_len 15 cap (drop ip1 b)) (Some (0, lit_nib)) in
+      elim lit_res as (λ lr. lit_res ≡ lr → lz4_decode_loop (suc f) (a ++ b) (length a + ip) out cap ≡ lz4_decode_loop (suc f) b ip out cap) [
+        | None ↦ λ hlr. grind_qf
+        | Some lp ↦ λ hlr.
+          let ip2 = ip1 + lp.0 in
+          let lit_len = lp.1 in
+          let hbet = between_append_right a b (length a + ip2) (length a + ip2 + lit_len) grind_qf in
+          let out1 = out ++ between b ip2 (ip2 + lit_len) in
+          let ip3 = ip2 + lit_len in
+          let ho1 = get_or_append_right a b (length a + ip3) 0 grind_qf in
+          let ho2 = get_or_append_right a b (length a + ip3 + 1) 0 grind_qf in
+          let ip4 = ip3 + 2 in
+          let hd2 = drop_append_ge a b (length a + ip4) grind_qf in
+          let offset = get_or b ip3 0 + get_or b (ip3 + 1) 0 * 256 in
+          let match_res : Option (ℕ × ℕ) = cond (eqb match_nib 15) (read_ext_len 19 cap (drop ip4 b)) (Some (0, match_nib + 4)) in
+          elim match_res as (λ mr. match_res ≡ mr → lz4_decode_loop (suc f) (a ++ b) (length a + ip) out cap ≡ lz4_decode_loop (suc f) b ip out cap) [
+            | None ↦ λ hmr. grind_qf
+            | Some mp ↦ λ hmr.
+              let ip5 = ip4 + mp.0 in
+              let out2 = copy_match_spec out1 offset mp.1 in
+              let ih = decode_shift f a b ip5 out2 cap in
+              grind_qf
+          ] refl
+      ] refl
+  ] refl
+
+decodes_as_empty : (cap : ℕ) → DecodesAs [] [] cap
+decodes_as_empty cap suffix f hf =
+  decode_fuel_indep (length suffix) f (length suffix) suffix 0 [] cap grind_qf grind_qf grind_qf
+
+decodes_as_step :
+    (prefix src : List ℕ) → (anchor ip offset match_len : ℕ) → (seq : List ℕ) →
+    anchor ≤ ip → 0 < offset → offset ≤ ip → offset ≤ 65535 →
+    ip + 4 + match_len ≤ length src →
+    copy_match_spec (take ip src) offset (4 + match_len) ≡ take (ip + 4 + match_len) src →
+    seq ≡
+      [ (cond (ltb (ip - anchor) 15) (ip - anchor) 15) * 16
+        + (cond (ltb match_len 15) match_len 15) ]
+      ++ (cond (ltb (ip - anchor) 15) [] (ext_len_bytes (ip - anchor - 15)))
+      ++ between src anchor ip
+      ++ [ offset % 256, offset / 256 ]
+      ++ (cond (ltb match_len 15) [] (ext_len_bytes (match_len - 15))) →
+    DecodesAs prefix (take anchor src) (length src) →
+    DecodesAs (prefix ++ seq) (take (ip + 4 + match_len) src) (length src)
+decodes_as_step prefix src anchor ip offset match_len seq h1 h2 h3 h4 h5 hcm hseq hprev suffix f hf =
+  let lit_len = ip - anchor in
+  let lit_ext = cond (ltb lit_len 15) [] (ext_len_bytes (lit_len - 15)) in
+  let lits = between src anchor ip in
+  let match_ext = cond (ltb match_len 15) [] (ext_len_bytes (match_len - 15)) in
+  let tok = (cond (ltb lit_len 15) lit_len 15) * 16 + (cond (ltb match_len 15) match_len 15) in
+  let tail4 = match_ext ++ suffix in
+  let tail3 = [ offset % 256, offset / 256 ] ++ tail4 in
+  let tail2 = lits ++ tail3 in
+  let tail1 = lit_ext ++ tail2 in
+  let ha_p = append_assoc prefix seq suffix in
+  let hlen_ps = length-append prefix seq in
+  let hlen_ss = length-append seq suffix in
+  let hstep0 = hprev (seq ++ suffix) f grind_qf in
+  let hseq_exp : seq ++ suffix ≡ tok ∷ tail1 =
+    let h_a1 = append_assoc ([ tok ] ++ lit_ext ++ lits ++ [ offset % 256, offset / 256 ]) match_ext suffix in
+    let h_a2 = append_assoc ([ tok ] ++ lit_ext ++ lits) [ offset % 256, offset / 256 ] tail4 in
+    let h_a3 = append_assoc ([ tok ] ++ lit_ext) lits tail3 in
+    let h_a4 = append_assoc [ tok ] lit_ext tail2 in
+    grind_qf only (hseq, h_a1, h_a2, h_a3, h_a4) in
+  let hlen_le : length lit_ext ≡ cond (ltb lit_len 15) 0 ((lit_len - 15) / 255 + 1) =
+    elim (ltb lit_len 15) as (λ b. ltb lit_len 15 ≡ b → length (cond b [] (ext_len_bytes (lit_len - 15))) ≡ cond b 0 ((lit_len - 15) / 255 + 1)) [
+      | true ↦ λ hb. refl
+      | false ↦ λ hb. length_ext_len_go ((lit_len - 15) / 255 + 1) (lit_len - 15) refl
+    ] refl in
+  let hlen_me : length match_ext ≡ cond (ltb match_len 15) 0 ((match_len - 15) / 255 + 1) =
+    elim (ltb match_len 15) as (λ b. ltb match_len 15 ≡ b → length (cond b [] (ext_len_bytes (match_len - 15))) ≡ cond b 0 ((match_len - 15) / 255 + 1)) [
+      | true ↦ λ hb. refl
+      | false ↦ λ hb. length_ext_len_go ((match_len - 15) / 255 + 1) (match_len - 15) refl
+    ] refl in
+  let hlen_lits : length lits ≡ lit_len =
+    let ht = length-take_of_le ip src grind_qf in
+    let hd = length-drop anchor (take ip src) in
+    grind_qf only (ht, hd, h1) in
+  let hlen_ta = length-take_of_le anchor src grind_qf in
+  let hlen_t1 = length-append lit_ext tail2 in
+  let hlen_t2 = length-append lits tail3 in
+  let hlen_t3 = length-append [ offset % 256, offset / 256 ] tail4 in
+  let hlen_t4 = length-append match_ext suffix in
+  let hlen_seq_s = length-append [ tok ] tail1 in
+  let hread_lit : cond (eqb (tok / 16) 15) (read_ext_len 15 (length src) tail1) (Some (0, tok / 16)) ≡ Some (length lit_ext, lit_len) =
+    elim (ltb lit_len 15) as (λ b. ltb lit_len 15 ≡ b → cond (eqb (tok / 16) 15) (read_ext_len 15 (length src) tail1) (Some (0, tok / 16)) ≡ Some (length lit_ext, lit_len)) [
+      | true ↦ λ hb. grind_qf only (hb, hlen_le)
+      | false ↦ λ hb.
+        let hre = read_ext_len_of_go ((lit_len - 15) / 255 + 1) (lit_len - 15) 15 (length src) tail2 refl grind_qf in
+        grind_qf only (hb, hre, hlen_le)
+    ] refl in
+  let ha_tl = append_assoc [ tok ] lit_ext tail2 in
+  let hlen_tl = length-append [ tok ] lit_ext in
+  let hbet_lits : between (tok ∷ tail1) (1 + length lit_ext) (1 + length lit_ext + lit_len) ≡ lits =
+    let hd1 = drop_append_ge ([ tok ] ++ lit_ext) tail2 (1 + length lit_ext) grind_qf in
+    let ht1 = take_left lits tail3 in
+    let hbt = drop-take (1 + length lit_ext) (1 + length lit_ext + lit_len) (tok ∷ tail1) in
+    grind_qf only (hd1, ht1, hbt, hlen_tl, ha_tl, hlen_lits) in
+  let hout1 = take_between_append src anchor ip h1 in
+  let hpref3 : tok ∷ tail1 ≡ ([ tok ] ++ lit_ext ++ lits) ++ tail3 =
+    let ha2 = append_assoc ([ tok ] ++ lit_ext) lits tail3 in
+    grind_qf only (ha_tl, ha2) in
+  let hlen_p3 : length ([ tok ] ++ lit_ext ++ lits) ≡ 1 + length lit_ext + lit_len =
+    let h_a = length-append ([ tok ] ++ lit_ext) lits in
+    grind_qf only (h_a, hlen_tl, hlen_lits) in
+  let hoff0 = get_or_append_right ([ tok ] ++ lit_ext ++ lits) tail3 (1 + length lit_ext + lit_len) 0 grind_qf in
+  let hoff1 = get_or_append_right ([ tok ] ++ lit_ext ++ lits) tail3 (1 + length lit_ext + lit_len + 1) 0 grind_qf in
+  let hdm_off = div-add-mod offset 256 in
+  let hpref4 : tok ∷ tail1 ≡ ([ tok ] ++ lit_ext ++ lits ++ [ offset % 256, offset / 256 ]) ++ tail4 =
+    let ha3 = append_assoc ([ tok ] ++ lit_ext ++ lits) [ offset % 256, offset / 256 ] tail4 in
+    grind_qf only (hpref3, ha3) in
+  let hlen_p4 = length-append ([ tok ] ++ lit_ext ++ lits) [ offset % 256, offset / 256 ] in
+  let hd_m = drop_append_ge ([ tok ] ++ lit_ext ++ lits ++ [ offset % 256, offset / 256 ]) tail4 (1 + length lit_ext + lit_len + 2) grind_qf in
+  let hread_m : cond (eqb (tok % 16) 15) (read_ext_len 19 (length src) tail4) (Some (0, tok % 16 + 4)) ≡ Some (length match_ext, match_len + 4) =
+    elim (ltb match_len 15) as (λ b. ltb match_len 15 ≡ b → cond (eqb (tok % 16) 15) (read_ext_len 19 (length src) tail4) (Some (0, tok % 16 + 4)) ≡ Some (length match_ext, match_len + 4)) [
+      | true ↦ λ hb. grind_qf only (hb, hlen_me)
+      | false ↦ λ hb.
+        let hre = read_ext_len_of_go ((match_len - 15) / 255 + 1) (match_len - 15) 19 (length src) suffix refl grind_qf in
+        grind_qf only (hb, hre, hlen_me)
+    ] refl in
+  let hlen_seq : length seq ≡ 1 + length lit_ext + lit_len + 2 + length match_ext =
+    let h_a = length-append ([ tok ] ++ lit_ext ++ lits ++ [ offset % 256, offset / 256 ]) match_ext in
+    grind_qf only (hseq, h_a, hlen_p4, hlen_p3) in
+  let hsh = decode_shift (length (seq ++ suffix) - 1) seq suffix 0 (take (ip + 4 + match_len) src) (length src) in
+  let hfi = decode_fuel_indep (length suffix) (length (seq ++ suffix) - 1) (length suffix) suffix 0 (take (ip + 4 + match_len) src) (length src) grind_qf grind_qf grind_qf in
+  let hlen_ip = length-take_of_le ip src grind_qf in
+  let hn_suc : length (seq ++ suffix) ≡ suc (length (seq ++ suffix) - 1) = grind_qf only (hlen_ss, hlen_seq) in
+  let hstep1 : lz4_decode_loop (suc (length (seq ++ suffix) - 1)) (seq ++ suffix) 0 (take anchor src) (length src)
+      ≡ lz4_decode_loop (length (seq ++ suffix) - 1) (seq ++ suffix) (length seq) (take (ip + 4 + match_len) src) (length src) =
+    grind_qf only (h1, h2, h3, h4, h5, hcm, hseq_exp, hlen_ss, hlen_le, hlen_me, hlen_lits, hlen_ta, hlen_ip, hlen_t1, hlen_t2, hlen_t3, hlen_t4, hlen_seq_s, hread_lit, hbet_lits, hout1, hpref3, hlen_p3, hoff0, hoff1, hdm_off, hpref4, hlen_p4, hd_m, hread_m, hlen_seq) steps 12800000 in
+  grind_qf only (ha_p, hstep0, hn_suc, hstep1, hsh, hfi)
+
+decodes_as_final :
+    (prefix src : List ℕ) → (anchor : ℕ) → (final_seq : List ℕ) →
+    0 < length src → anchor ≤ length src →
+    final_seq ≡
+      [ (cond (ltb (length src - anchor) 15) (length src - anchor) 15) * 16 ]
+      ++ (cond (ltb (length src - anchor) 15) [] (ext_len_bytes (length src - anchor - 15)))
+      ++ between src anchor (length src) →
+    DecodesAs prefix (take anchor src) (length src) →
+    lz4_decode_spec (prefix ++ final_seq) (length src) ≡ Some src
+decodes_as_final prefix src anchor final_seq hpos hle hseq hprev =
+  let last_lit = length src - anchor in
+  let lit_ext = cond (ltb last_lit 15) [] (ext_len_bytes (last_lit - 15)) in
+  let lits = between src anchor (length src) in
+  let tok = (cond (ltb last_lit 15) last_lit 15) * 16 in
+  let tail1 = lit_ext ++ lits in
+  let hlen_pf = length-append prefix final_seq in
+  let hlen_f1 = length-append [ tok ] tail1 in
+  let hlen_t1 = length-append lit_ext lits in
+  let hlen_le : length lit_ext ≡ cond (ltb last_lit 15) 0 ((last_lit - 15) / 255 + 1) =
+    elim (ltb last_lit 15) as (λ b. ltb last_lit 15 ≡ b → length (cond b [] (ext_len_bytes (last_lit - 15))) ≡ cond b 0 ((last_lit - 15) / 255 + 1)) [
+      | true ↦ λ hb. refl
+      | false ↦ λ hb. length_ext_len_go ((last_lit - 15) / 255 + 1) (last_lit - 15) refl
+    ] refl in
+  let hlen_lits : length lits ≡ last_lit =
+    let ht = take-length src in
+    let hd = length-drop anchor src in
+    grind_qf in
+  let hlen_ta = length-take_of_le anchor src hle in
+  let hstep0 = hprev final_seq (length (prefix ++ final_seq)) grind_qf in
+  let hread_lit : cond (eqb (tok / 16) 15) (read_ext_len 15 (length src) tail1) (Some (0, tok / 16)) ≡ Some (length lit_ext, last_lit) =
+    elim (ltb last_lit 15) as (λ b. ltb last_lit 15 ≡ b → cond (eqb (tok / 16) 15) (read_ext_len 15 (length src) tail1) (Some (0, tok / 16)) ≡ Some (length lit_ext, last_lit)) [
+      | true ↦ λ hb. grind_qf
+      | false ↦ λ hb.
+        let hre = read_ext_len_of_go ((last_lit - 15) / 255 + 1) (last_lit - 15) 15 (length src) lits refl grind_qf in
+        grind_qf
+    ] refl in
+  let ha_f = append_assoc [ tok ] lit_ext lits in
+  let hlen_tl = length-append [ tok ] lit_ext in
+  let hbet_lits : between (tok ∷ tail1) (1 + length lit_ext) (1 + length lit_ext + last_lit) ≡ lits =
+    let hd1 = drop_append_ge ([ tok ] ++ lit_ext) lits (1 + length lit_ext) grind_qf in
+    let ht1 = take-length lits in
+    let hbt = drop-take (1 + length lit_ext) (1 + length lit_ext + last_lit) (tok ∷ tail1) in
+    grind_qf in
+  let hout1 = take_between_append src anchor (length src) hle in
+  let htl = take-length src in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- 5. Function goal proofs (all 23 remaining goals)
+-- ---------------------------------------------------------------------------
+
+-- copy_slice_into
+pub copy_slice_into-returns-clause-unnamed-2 : copy_slice_into-returns-clause-unnamed-2-goal {𝓁}
+copy_slice_into-returns-clause-unnamed-2 known =
+  elim known.if-count-gt0.branch [
+    | inl way ↦
+      let ht1 = take-append (known.args.op + known.args.count) way.split_at_mut.result.0.new way.split_at_mut.result.1.new in
+      let hl0 = length-take_of_le known.args.op known.args.dst.old grind_qf in
+      let ht2 = take-append known.args.count way.split_at_mut-then-count-gt0.result.0.new way.split_at_mut-then-count-gt0.result.1.new in
+      let hl1 = length-take_of_le known.args.count (drop known.args.op known.args.dst.old) (let hd = length-drop known.args.op known.args.dst.old in grind_qf) in
+      let htl0 = take_of_length-le way.split_at_mut.result.0.new {i = known.args.op + known.args.count} grind_qf in
+      let htl1 = take-length way.split_at_mut-then-count-gt0.result.0.new in
+      let hnil = append_nil_r way.split_at_mut-then-count-gt0.result.0.new in
+      let hbt = drop-take known.args.sp (known.args.sp + known.args.count) known.args.src.now in
+      grind_qf
+    | inr way ↦
+      let hn = append_nil_r (take known.args.op known.args.dst.old) in
+      let hbe : between known.args.src.now known.args.sp known.args.sp ≡ [] =
+        let h1 = drop-take known.args.sp known.args.sp known.args.src.now in
+        let h2 = take-nil {A = ℕ} 0 in
+        grind_qf in
+      grind_qf
+  ]
+
+-- write_extra_len
+pub write_extra_len-loop-k-preserved : write_extra_len-loop-k-preserved-goal {𝓁}
+write_extra_len-loop-k-preserved known =
+  let hts = take_set_snoc known.loop-k.dst known.loop-k.op 255 grind_qf in
+  let hls = length-set known.loop-k.dst known.loop-k.op 255 in
+  let ha = append_assoc (take known.loop-k.op known.loop-k.dst) [ 255 ] (ext_len_go (known.full.result - (known.loop-k.k + 1) + 1) (known.loop-k.rem - 255)) in
+  grind_qf
+
+pub write_extra_len-returns-clause-unnamed-2 : write_extra_len-returns-clause-unnamed-2-goal {𝓁}
+write_extra_len-returns-clause-unnamed-2 known =
+  let hts = take_set_snoc known.loop-k.dst known.loop-k.op known.loop-k.rem grind_qf in
+  grind_qf
+
+-- read_extra_len
+pub read_extra_len-loop-ip-init : read_extra_len-loop-ip-init-goal {𝓁}
+read_extra_len-loop-ip-init known =
+  let hb = read_ext_len_bounds (drop known.args.start_ip known.args.src.now) known.args.acc known.args.cap in
+  let hd = length-drop known.args.start_ip known.args.src.now in
+  grind_qf
+
+pub read_extra_len-returns-then-s-ne255 : read_extra_len-returns-then-s-ne255-goal {𝓁}
+read_extra_len-returns-then-s-ne255 known =
+  let hd = drop_cons known.args.src.now known.loop-ip.ip known.element-src.value grind_qf known.element-src.is in
+  grind_qf
+
+pub read_extra_len-loop-ip-preserved : read_extra_len-loop-ip-preserved-goal {𝓁}
+read_extra_len-loop-ip-preserved known =
+  let hd = drop_cons known.args.src.now known.loop-ip.ip known.element-src.value grind_qf known.element-src.is in
+  let hb = read_ext_len_bounds (drop (known.loop-ip.ip + 1) known.args.src.now) (known.loop-ip.acc + known.element-src.value) known.args.cap in
+  let hld = length-drop (known.loop-ip.ip + 1) known.args.src.now in
+  grind_qf
+
+-- copy_match
+pub copy_match-loop-i-preserved : copy_match-loop-i-preserved-goal {𝓁}
+copy_match-loop-i-preserved known =
+  let hts = take_set_snoc known.loop-i.dst (known.args.op + known.loop-i.i) known.element-dst.value grind_qf in
+  let hls = length-set known.loop-i.dst (known.args.op + known.loop-i.i) known.element-dst.value in
+  let hcs = copy_match_snoc (take known.args.op known.args.dst.old) known.args.offset known.loop-i.i in
+  let hlen = length_copy_match (take known.args.op known.args.dst.old) known.args.offset known.loop-i.i in
+  let hlt = length-take_of_le known.args.op known.args.dst.old grind_qf in
+  let hgt = get_or_take_lt (known.args.op + known.loop-i.i) (known.args.op - known.args.offset + known.loop-i.i) known.loop-i.dst 0 grind_qf in
+  let hge = get_elem?-eq-get_or known.loop-i.dst 0 {n = known.args.op - known.args.offset + known.loop-i.i} grind_qf in
+  grind_qf
+
+-- extend_match
+pub extend_match-loop-w-init : extend_match-loop-w-init-goal {𝓁}
+extend_match-loop-w-init known =
+  let h = copy_match_extend_prefix known.args.src.now known.args.cand known.args.ip known.args.ip 4 grind_qf grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub extend_match-loop-w-preserved : extend_match-loop-w-preserved-goal {𝓁}
+extend_match-loop-w-preserved known =
+  let ha = known.read_le_u64.result in
+  let hb = known.read_le_u64-then-m_cand-slen.result in
+  let hiff = bit_xor-eq-zero_iff ha hb in
+  let hstep = copy_match_extend_prefix known.args.src.now known.args.cand known.args.ip known.loop-w.m_ip 8 grind_qf grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub extend_match-loop-t-preserved : extend_match-loop-t-preserved-goal {𝓁}
+extend_match-loop-t-preserved known =
+  let h1 = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-t.m_ip} grind_qf in
+  let h2 = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-t.m_cand} grind_qf in
+  let hstep = copy_match_step_src known.args.src.now known.args.cand known.args.ip known.loop-t.m_ip grind_qf grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub extend_match-returns-else-diff-eq0-clause-unnamed-2 : extend_match-returns-else-diff-eq0-clause-unnamed-2-goal {𝓁}
+extend_match-returns-else-diff-eq0-clause-unnamed-2 known =
+  let ha = known.read_le_u64.result in
+  let hb = known.read_le_u64-then-m_cand-slen.result in
+  let adv = known.trailing_zeros.result / 8 in
+  let htz = known.trailing_zeros.ensures.value.zeros in
+  let hle = little_endian_eq_of_xor_tz adv known.trailing_zeros.result ha hb grind_qf grind_qf in
+  let ht1 = little_endian_take adv 8 ha grind_qf in
+  let ht2 = little_endian_take adv 8 hb grind_qf in
+  let htt1 = take-take adv 8 (drop known.loop-w.m_ip known.args.src.now) in
+  let htt2 = take-take adv 8 (drop known.loop-w.m_cand known.args.src.now) in
+  let hstep = copy_match_extend_prefix known.args.src.now known.args.cand known.args.ip known.loop-w.m_ip adv grind_qf grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+-- emit_sequence
+pub emit_sequence-returns-clause-unnamed-2 : emit_sequence-returns-clause-unnamed-2-goal {𝓁}
+emit_sequence-returns-clause-unnamed-2 known =
+  let lit_len = known.args.ip - known.args.anchor in
+  let ml = known.args.match_len in
+  let off = known.args.offset in
+  let tok = (cond (ltb lit_len 15) lit_len 15) * 16 + (cond (ltb ml 15) ml 15) in
+  let lit_ext = cond (ltb lit_len 15) [] (ext_len_bytes (lit_len - 15)) in
+  let lits = between known.args.src.now known.args.anchor known.args.ip in
+  let match_ext = cond (ltb ml 15) [] (ext_len_bytes (ml - 15)) in
+  let seq = [ tok ] ++ lit_ext ++ lits ++ [ off % 256, off / 256 ] ++ match_ext in
+  let hbor = bit_or_hi_lo4 (cond (ltb lit_len 15) lit_len 15) (cond (ltb ml 15) ml 15) grind_qf in
+  let hand1 = bit_and-two-pow-sub-one 8 off in
+  let hand2 = bit_and-two-pow-sub-one 8 (off / 256) in
+  let hls0 = length-set known.args.dst.old known.args.op tok in
+  let ht_tok = take_set_snoc known.args.dst.old known.args.op tok grind_qf in
+  let ht_o1 = take_set_snoc known.borrow-copy_slice_into.new known.op-2.result (off % 256) grind_qf in
+  let hls1 = length-set known.borrow-copy_slice_into.new known.op-2.result (off % 256) in
+  let ht_o2 = take_set_snoc (set known.borrow-copy_slice_into.new known.op-2.result (off % 256)) (known.op-2.result + 1) (off / 256) grind_qf in
+  let hls2 = length-set (set known.borrow-copy_slice_into.new known.op-2.result (off % 256)) (known.op-2.result + 1) (off / 256) in
+  let hn1 = append_nil_r (take known.args.op known.args.dst.old ++ [ tok ]) in
+  let hn2 = append_nil_r (take (known.op-2.result + 2) (set (set known.borrow-copy_slice_into.new known.op-2.result (off % 256)) (known.op-2.result + 1) (off / 256))) in
+  let ha1 = append_assoc (take known.args.op known.args.dst.old) [ tok ] lit_ext in
+  let ha2 = append_assoc (take known.args.op known.args.dst.old) ([ tok ] ++ lit_ext) lits in
+  let ha3 = append_assoc (take known.args.op known.args.dst.old) ([ tok ] ++ lit_ext ++ lits) [ off % 256 ] in
+  let ha4 = append_assoc (take known.args.op known.args.dst.old) ([ tok ] ++ lit_ext ++ lits ++ [ off % 256 ]) [ off / 256 ] in
+  let ha5 = append_assoc (take known.args.op known.args.dst.old) ([ tok ] ++ lit_ext ++ lits ++ [ off % 256, off / 256 ]) match_ext in
+  let ha6 = append_assoc ([ tok ] ++ lit_ext ++ lits) [ off % 256 ] [ off / 256 ] in
+  let hdec = decodes_as_step (take known.args.op known.args.dst.old) known.args.src.now known.args.anchor known.args.ip off ml seq grind_qf grind_qf grind_qf grind_qf grind_qf grind_qf refl grind_qf in
+  grind_qf
+
+-- emit_final_literals
+pub emit_final_literals-returns-clause-unnamed-2 : emit_final_literals-returns-clause-unnamed-2-goal {𝓁}
+emit_final_literals-returns-clause-unnamed-2 known =
+  let last_lit = length known.args.src.now - known.args.anchor in
+  let tok = (cond (ltb last_lit 15) last_lit 15) * 16 in
+  let lit_ext = cond (ltb last_lit 15) [] (ext_len_bytes (last_lit - 15)) in
+  let lits = between known.args.src.now known.args.anchor (length known.args.src.now) in
+  let final_seq = [ tok ] ++ lit_ext ++ lits in
+  let ht_tok = take_set_snoc known.args.dst.old known.args.op tok grind_qf in
+  let hn1 = append_nil_r (take known.args.op known.args.dst.old ++ [ tok ]) in
+  let ha1 = append_assoc (take known.args.op known.args.dst.old) [ tok ] lit_ext in
+  let ha2 = append_assoc (take known.args.op known.args.dst.old) ([ tok ] ++ lit_ext) lits in
+  let hfin = decodes_as_final (take known.args.op known.args.dst.old) known.args.src.now known.args.anchor final_seq grind_qf grind_qf refl grind_qf in
+  grind_qf
+
+-- compress_block_into
+pub compress_block_into-loop-step-init : compress_block_into-loop-step-init-goal {𝓁}
+compress_block_into-loop-step-init known =
+  let h = decodes_as_empty (length known.args.src.now) in
+  grind_qf
+
+pub compress_block_into-emit_final_literals-requires : compress_block_into-emit_final_literals-requires-goal {𝓁}
+compress_block_into-emit_final_literals-requires known =
+  let h = decodes_as_empty (length known.args.src.now) in
+  grind_qf
+
+-- decompress_block_into
+pub decompress_block_into-returns-in-None-clause-unnamed-2 : decompress_block_into-returns-in-None-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-in-None-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  grind_qf
+
+pub decompress_block_into-returns-then-lit_len-dlen-clause-unnamed-2 : decompress_block_into-returns-then-lit_len-dlen-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-then-lit_len-dlen-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  grind_qf
+
+pub decompress_block_into-returns-then-ip-slen-clause-unnamed-2 : decompress_block_into-returns-then-ip-slen-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-then-ip-slen-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  grind_qf
+
+pub decompress_block_into-returns-then-offset-op-clause-unnamed-2 : decompress_block_into-returns-then-offset-op-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-then-offset-op-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  let hl2 = length-take_of_le known.op.result known.borrow-copy_slice_into.new grind_qf in
+  let ho1 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result} grind_qf in
+  let ho2 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result + 1} grind_qf in
+  let hbor = bit_or_lo_hi8 known.element-src-2.value known.element-src-3.value grind_qf in
+  grind_qf
+
+pub decompress_block_into-returns-in-None-2-clause-unnamed-2 : decompress_block_into-returns-in-None-2-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-in-None-2-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  let hl2 = length-take_of_le known.op.result known.borrow-copy_slice_into.new grind_qf in
+  let ho1 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result} grind_qf in
+  let ho2 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result + 1} grind_qf in
+  let hbor = bit_or_lo_hi8 known.element-src-2.value known.element-src-3.value grind_qf in
+  grind_qf
+
+pub decompress_block_into-returns-then-match_len-dlen-clause-unnamed-2 : decompress_block_into-returns-then-match_len-dlen-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-then-match_len-dlen-clause-unnamed-2 known =
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  let hl2 = length-take_of_le known.op.result known.borrow-copy_slice_into.new grind_qf in
+  let ho1 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result} grind_qf in
+  let ho2 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result + 1} grind_qf in
+  let hbor = bit_or_lo_hi8 known.element-src-2.value known.element-src-3.value grind_qf in
+  grind_qf
+
+pub decompress_block_into-loop-step-preserved : decompress_block_into-loop-step-preserved-goal {𝓁}
+decompress_block_into-loop-step-preserved known =
+  let hn_suc : known.len-slen.result - known.loop-step.step ≡ suc (known.len-slen.result - (known.loop-step.step + 1)) = grind_qf in
+  let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+  let hand = bit_and-two-pow-sub-one 4 known.element-src.value in
+  let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+  let hl2 = length-take_of_le known.op.result known.borrow-copy_slice_into.new grind_qf in
+  let ho1 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result} grind_qf in
+  let ho2 = get_elem?-eq-get_or known.args.src.now 0 {n = known.ip-2.result + 1} grind_qf in
+  let hbor = bit_or_lo_hi8 known.element-src-2.value known.element-src-3.value grind_qf in
+  grind_qf steps 12800000
+
+pub decompress_block_into-returns-clause-unnamed-2 : decompress_block_into-returns-clause-unnamed-2-goal {𝓁}
+decompress_block_into-returns-clause-unnamed-2 known =
+  elim known.after-loop-step.branch [
+    | inl way ↦
+      let hfi = decode_fuel_indep 0 (known.len-slen.result - known.loop-step.step) 0 known.args.src.now known.loop-step.ip (take known.loop-step.op known.loop-step.dst) known.len-dlen.result grind_qf grind_qf grind_qf in
+      grind_qf
+    | inr branch2 ↦
+      elim branch2 [
+        | inl way ↦
+          let hn_suc : known.len-slen.result - known.loop-step.step ≡ suc (known.len-slen.result - (known.loop-step.step + 1)) = grind_qf in
+          let htok = get_elem?-eq-get_or known.args.src.now 0 {n = known.loop-step.ip} grind_qf in
+          let hand = bit_and-two-pow-sub-one 4 way.element-src.value in
+          let hl = length-take_of_le known.loop-step.op known.loop-step.dst grind_qf in
+          grind_qf steps 12800000
+        | inr way ↦
+          grind_qf
+      ]
+  ]

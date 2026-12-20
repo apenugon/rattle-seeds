@@ -1,8 +1,101 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌≤◌
+-- Complete wire-compatible LZ4 block format specification for `lz4 v0.2.0`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, suc, zero
+from Rattle.core.specs.Sequences.Slice use between
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, leb, ltb,
+    true, ◌&&◌, ◌||◌, ◌≡◌
+from native.List use drop, get_or, take
+from std.List use ◌++◌, ◌∷◌
 
 -- Standard LZ4 worst-case compressed block size bound: `n + n / 255 + 16`.
 abbrev pub Lz4MaxCompressed : ℕ → ℕ
 Lz4MaxCompressed n = n + n / 255 + 16
+
+-- Continuation-byte encoding for an LZ4 extra length `rem` (`[255, ..., rem % 255]`).
+abbrev pub ext_len_go : ℕ → ℕ → List ℕ
+ext_len_go zero _ = []
+ext_len_go (suc k) rem =
+  cond (ltb rem 255) [ rem ] (255 ∷ ext_len_go k (rem - 255))
+
+abbrev pub ext_len_bytes : ℕ → List ℕ
+ext_len_bytes rem = ext_len_go (rem / 255 + 1) rem
+
+-- Decode LZ4 continuation bytes from `xs`, accumulating onto `acc` (capped at `cap`).
+-- Returns `Some (consumed_bytes, total_len)` or `None` on truncation / overflow.
+abbrev pub read_ext_len : ℕ → ℕ → List ℕ → Option (ℕ × ℕ)
+read_ext_len _ _ [] = None
+read_ext_len acc cap (b ∷ rest) =
+  cond (ltb cap acc) None
+    (let next = acc + b in
+     cond (eqb b 255)
+       (elim (read_ext_len next cap rest) [
+         | None ↦ None
+         | Some p ↦ Some (p.0 + 1, p.1)
+       ])
+       (Some (1, next)))
+
+-- Byte-by-byte LZ4 match copy (naturally supports overlapping RLE matches when `offset < count`).
+abbrev pub copy_match_spec : List ℕ → ℕ → ℕ → List ℕ
+copy_match_spec out _ zero = out
+copy_match_spec out offset (suc k) =
+  let b = get_or out (length out - offset) 0 in
+  copy_match_spec (out ++ [ b ]) offset k
+
+-- Decode LZ4 sequences starting at byte offset `ip` in `src`, appending to `out`,
+-- strictly bounded by `max_out` bytes (zip-bomb-proof).
+abbrev pub lz4_decode_loop : ℕ → List ℕ → ℕ → List ℕ → ℕ → Option (List ℕ)
+lz4_decode_loop zero _ _ out _ = Some out
+lz4_decode_loop (suc fuel) src ip out max_out =
+  let slen = length src in
+  cond (leb slen ip) (Some out)
+    (let token = get_or src ip 0 in
+     let ip1 = ip + 1 in
+     let lit_nib = token / 16 in
+     let match_nib = token % 16 in
+     let lit_res : Option (ℕ × ℕ) =
+       cond (eqb lit_nib 15) (read_ext_len 15 max_out (drop ip1 src)) (Some (0, lit_nib)) in
+     elim lit_res [
+       | None ↦ None
+       | Some lp ↦
+         let ip2 = ip1 + lp.0 in
+         let lit_len = lp.1 in
+         cond (ltb slen (ip2 + lit_len) || ltb max_out (length out + lit_len)) None
+           (let out1 = out ++ between src ip2 (ip2 + lit_len) in
+            let ip3 = ip2 + lit_len in
+            cond (leb slen ip3) (Some out1)
+              (cond (ltb slen (ip3 + 2)) None
+                (let offset = get_or src ip3 0 + get_or src (ip3 + 1) 0 * 256 in
+                 let ip4 = ip3 + 2 in
+                 cond (eqb offset 0 || ltb (length out1) offset) None
+                   (let match_res : Option (ℕ × ℕ) =
+                      cond (eqb match_nib 15)
+                        (read_ext_len 19 max_out (drop ip4 src))
+                        (Some (0, match_nib + 4)) in
+                    elim match_res [
+                      | None ↦ None
+                      | Some mp ↦
+                        let ip5 = ip4 + mp.0 in
+                        let match_len = mp.1 in
+                        cond (ltb max_out (length out1 + match_len)) None
+                          (let out2 = copy_match_spec out1 offset match_len in
+                           lz4_decode_loop fuel src ip5 out2 max_out)
+                    ]))))
+     ])
+
+-- Top-level wire-compatible LZ4 block decoder specification.
+abbrev pub lz4_decode_spec : List ℕ → ℕ → Option (List ℕ)
+lz4_decode_spec src max_out =
+  cond (eqb (length src) 0) (Some []) (lz4_decode_loop (length src) src 0 [] max_out)
+
+-- Compositional continuation predicate: `prefix` is a valid stream of complete LZ4
+-- sequences producing `prefix_out` such that decoding `prefix ++ suffix` equals
+-- decoding `suffix` starting from `prefix_out`.
+abbrev pub DecodesAs : List ℕ → List ℕ → ℕ → Type 0
+DecodesAs prefix prefix_out cap =
+  (suffix : List ℕ) → (f : ℕ) → length prefix + length suffix ≤ f →
+    lz4_decode_loop f (prefix ++ suffix) 0 [] cap
+    ≡ lz4_decode_loop (length suffix) suffix 0 prefix_out cap
