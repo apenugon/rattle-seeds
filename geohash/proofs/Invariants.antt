@@ -1,0 +1,67 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.geohash.crate.given use
+    morton_interleave-given,
+    morton_deinterleave_lon-given,
+    morton_deinterleave_lat-given,
+    encode_bits-given,
+    decode_bits-given
+from Rattle.geohash.specs use
+    morton_interleave_go, morton_deinterleave_lon_go, morton_deinterleave_lat_go,
+    encode_bits_go, decode_bits_go
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub morton_interleave : morton_interleave-given {𝓁, _}
+morton_interleave = record {
+  loop-k = λ now.
+    (now.k ≤ 30)
+    × (now.acc < 2 ^ (2 * now.k))
+    × (morton_interleave_go now.args.lon_q now.args.lat_q now.k now.acc (30 - now.k)
+        ≡ morton_interleave_go now.args.lon_q now.args.lat_q 0 0 30);
+  loop-k-measure = λ now. 30 - now.k;
+}
+
+abbrev pub morton_deinterleave_lon : morton_deinterleave_lon-given {𝓁, _}
+morton_deinterleave_lon = record {
+  loop-k = λ now.
+    (now.k ≤ 30)
+    × (now.acc < 2 ^ now.k)
+    × (morton_deinterleave_lon_go now.args.code now.k now.acc (30 - now.k)
+        ≡ morton_deinterleave_lon_go now.args.code 0 0 30);
+  loop-k-measure = λ now. 30 - now.k;
+}
+
+abbrev pub morton_deinterleave_lat : morton_deinterleave_lat-given {𝓁, _}
+morton_deinterleave_lat = record {
+  loop-k = λ now.
+    (now.k ≤ 30)
+    × (now.acc < 2 ^ now.k)
+    × (morton_deinterleave_lat_go now.args.code now.k now.acc (30 - now.k)
+        ≡ morton_deinterleave_lat_go now.args.code 0 0 30);
+  loop-k-measure = λ now. 30 - now.k;
+}
+
+abbrev pub encode_bits : encode_bits-given {𝓁, _}
+encode_bits = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.precision)
+    × (now.out ++ encode_bits_go now.args.code now.i (now.args.precision - now.i)
+        ≡ encode_bits_go now.args.code 0 now.args.precision);
+  loop-i-measure = λ now. now.args.precision - now.i;
+}
+
+abbrev pub decode_bits : decode_bits-given {𝓁, _}
+decode_bits = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.acc + 2 ^ (60 - 5 * now.i) ≤ 2 ^ 60)
+    × (decode_bits_go now.args.hash.now now.i now.acc (now.n - now.i)
+        ≡ decode_bits_go now.args.hash.now 0 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}

@@ -1,0 +1,258 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified deterministic integer Geohash spatial indexing, 60-bit 2D Morton Z-order
+//! bit interleaving/de-interleaving, Base32 cell codec, and O(1) neighbor cell lookup
+//! (`100% full_spec`, `0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.geohash.specs use geohash_char_spec, geohash_val_spec, morton_interleave_spec, morton_deinterleave_lon_spec, morton_deinterleave_lat_spec, encode_bits_spec, decode_bits_spec, encode_microdeg_spec, neighbor_code_spec, quantize_lon_spec, quantize_lat_spec };
+
+/// Encode a 5-bit Geohash value (`0..32`) into its Geohash Base32 ASCII byte.
+#[total]
+#[inline(always)]
+pub fn encode_char(v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ geohash_char_spec v }
+{
+    if v < 10 {
+        b'0' + v
+    } else if v < 17 {
+        b'b' + (v - 10)
+    } else if v < 19 {
+        b'j' + (v - 17)
+    } else if v < 21 {
+        b'm' + (v - 19)
+    } else {
+        b'p' + (v - 21)
+    }
+}
+
+/// Decode a lowercase Geohash Base32 ASCII byte into its 5-bit value (`0..32`), or `None`.
+#[total]
+#[inline(always)]
+pub fn decode_char(b: u8) -> Option<u8>
+    ensures { (result ≡ geohash_val_spec b) × ((v : ℕ) → result ≡ Some v → v < 32) }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'b' && b <= b'h' {
+        Some(10 + (b - b'b'))
+    } else if b >= b'j' && b <= b'k' {
+        Some(17 + (b - b'j'))
+    } else if b >= b'm' && b <= b'n' {
+        Some(19 + (b - b'm'))
+    } else if b >= b'p' && b <= b'z' {
+        Some(21 + (b - b'p'))
+    } else {
+        None
+    }
+}
+
+#[total]
+#[inline(always)]
+fn pow2_u64(e: u32) -> u64
+    requires { e < 64 }
+    ensures {
+        (result ≡ 2 ^ e)
+        × (1 ≤ result)
+        × (e ≤ 30 → result ≤ 2 ^ 30)
+        × (e ≤ 59 → result ≤ 2 ^ 59)
+    }
+{
+    1u64 << e
+}
+
+/// Interleave 30-bit `(lon_q, lat_q)` into a 60-bit Geohash Morton Z-order code
+/// (`bit 2*k+1 = lon_q[k]`, `bit 2*k = lat_q[k]`).
+#[total]
+#[inline]
+pub fn morton_interleave(lon_q: u32, lat_q: u32) -> u64
+    requires { lon_q < 2 ^ 30 }
+    requires { lat_q < 2 ^ 30 }
+    ensures { result ≡ morton_interleave_spec lon_q lat_q }
+    ensures { result < 2 ^ 60 }
+{
+    let mut acc: u64 = 0;
+    let mut k: u32 = 0;
+    while k < 30 {
+        let p = pow2_u64(k);
+        let lx = ((lon_q as u64) / p) % 2;
+        let ly = ((lat_q as u64) / p) % 2;
+        let p_even = pow2_u64(2 * k);
+        let p_odd = pow2_u64(2 * k + 1);
+        acc = acc + lx * p_odd + ly * p_even;
+        k = k + 1;
+    }
+    acc
+}
+
+/// De-interleave the 30-bit quantized longitude from a 60-bit Geohash Morton code.
+#[total]
+#[inline]
+pub fn morton_deinterleave_lon(code: u64) -> u32
+    ensures { result ≡ morton_deinterleave_lon_spec code }
+    ensures { result < 2 ^ 30 }
+{
+    let mut acc: u64 = 0;
+    let mut k: u32 = 0;
+    while k < 30 {
+        let b = (code / pow2_u64(2 * k + 1)) % 2;
+        acc = acc + b * pow2_u64(k);
+        k = k + 1;
+    }
+    acc as u32
+}
+
+/// De-interleave the 30-bit quantized latitude from a 60-bit Geohash Morton code.
+#[total]
+#[inline]
+pub fn morton_deinterleave_lat(code: u64) -> u32
+    ensures { result ≡ morton_deinterleave_lat_spec code }
+    ensures { result < 2 ^ 30 }
+{
+    let mut acc: u64 = 0;
+    let mut k: u32 = 0;
+    while k < 30 {
+        let b = (code / pow2_u64(2 * k)) % 2;
+        acc = acc + b * pow2_u64(k);
+        k = k + 1;
+    }
+    acc as u32
+}
+
+/// Encode the top `5 * precision` bits of a 60-bit Morton code into `precision` (`1..=12`) Geohash bytes.
+#[total]
+#[inline]
+pub fn encode_bits(code: u64, precision: usize) -> Option<Vec<u8>>
+    ensures { result ≡ encode_bits_spec code precision }
+{
+    if precision < 1 || precision > 12 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(precision);
+    let mut i: usize = 0;
+    while i < precision {
+        let shift = (55 - 5 * i) as u32;
+        let idx = ((code / pow2_u64(shift)) % 32) as u8;
+        out.push(encode_char(idx));
+        i = i + 1;
+    }
+    Some(out)
+}
+
+/// Decode `1..=12` Geohash Base32 ASCII bytes into a left-aligned 60-bit Morton code.
+#[total]
+#[inline]
+pub fn decode_bits(hash: &[u8]) -> Option<u64>
+    ensures { result ≡ decode_bits_spec hash.now }
+{
+    let n = hash.len();
+    if n < 1 || n > 12 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let v = match decode_char(hash[i]) {
+            Some(d) => d as u64,
+            None => return None,
+        };
+        let shift = (55 - 5 * i) as u32;
+        acc = acc + v * pow2_u64(shift);
+        i = i + 1;
+    }
+    Some(acc)
+}
+
+/// Encode integer microdegree coordinates (`lat_udeg` in `[-90_000_000, 90_000_000]`,
+/// `lon_udeg` in `[-180_000_000, 180_000_000]`) to a Geohash of `precision` (`1..=12`) bytes.
+#[total]
+#[inline]
+pub fn encode_microdeg(lat_udeg: i64, lon_udeg: i64, precision: usize) -> Option<Vec<u8>>
+    requires { (pos 0 ≤ℤ lat_udeg +ℤ pos 90000000) }
+    requires { (pos 0 ≤ℤ lon_udeg +ℤ pos 180000000) }
+    requires { lat_udeg ≤ℤ pos 1000000000 }
+    requires { lon_udeg ≤ℤ pos 1000000000 }
+    ensures { result ≡ encode_microdeg_spec lat_udeg lon_udeg precision }
+{
+    if precision < 1 || precision > 12 {
+        return None;
+    }
+    let lat_s = (lat_udeg + 90_000_000) as u64;
+    let lon_s = (lon_udeg + 180_000_000) as u64;
+    if lat_s > 180_000_000 || lon_s > 360_000_000 {
+        return None;
+    }
+    let q_lon_raw = ((lon_s as u128) * 1_073_741_824u128) / 360_000_000u128;
+    let q_lat_raw = ((lat_s as u128) * 1_073_741_824u128) / 180_000_000u128;
+    let lon_q = if q_lon_raw < 1_073_741_824u128 { q_lon_raw as u32 } else { 1_073_741_823u32 };
+    let lat_q = if q_lat_raw < 1_073_741_824u128 { q_lat_raw as u32 } else { 1_073_741_823u32 };
+    encode_bits(morton_interleave(lon_q, lat_q), precision)
+}
+
+/// Compute the 60-bit Morton code of the neighbor cell offset by `(dlon, dlat) in {-1, 0, 1}^2`
+/// at `precision` (`1..=12`). Longitude wraps across the antimeridian; stepping past +-90 deg returns `None`.
+#[total]
+#[inline]
+pub fn neighbor_code(code: u64, precision: usize, dlon: i8, dlat: i8) -> Option<u64>
+    requires { pos 0 ≤ℤ dlon +ℤ pos 1 }
+    requires { pos 0 ≤ℤ dlat +ℤ pos 1 }
+    ensures { result ≡ neighbor_code_spec code precision dlon dlat }
+{
+    let dl = ((dlon as i64) + 1) as u64;
+    let da = ((dlat as i64) + 1) as u64;
+    if precision < 1 || precision > 12 || dl > 2 || da > 2 {
+        return None;
+    }
+    let lbits = ((5 * precision + 1) / 2) as u32;
+    let abits = ((5 * precision) / 2) as u32;
+    let lshift = 30 - lbits;
+    let ashift = 30 - abits;
+    let lmax = pow2_u64(lbits);
+    let amax = pow2_u64(abits);
+    let lx = (morton_deinterleave_lon(code) as u64) / pow2_u64(lshift);
+    let ly = (morton_deinterleave_lat(code) as u64) / pow2_u64(ashift);
+    let nlx = (lx + lmax + dl - 1) % lmax;
+    if da == 0 && ly == 0 {
+        return None;
+    }
+    if da == 2 && ly + 1 == amax {
+        return None;
+    }
+    let nly = ly + da - 1;
+    let new_lon = (nlx * pow2_u64(lshift)) as u32;
+    let new_lat = (nly * pow2_u64(ashift)) as u32;
+    Some(morton_interleave(new_lon, new_lat))
+}
+
+#[test]
+pub fn test_geohash_wikipedia_vectors_and_neighbors() {
+    // Classic Wikipedia vectors
+    let g1 = encode_microdeg(42_600_000, -5_600_000, 5).unwrap();
+    assert_eq!(g1.as_slice(), b"ezs42");
+    let g2 = encode_microdeg(57_649_110, 10_407_440, 11).unwrap();
+    assert_eq!(g2.as_slice(), b"u4pruydqqvj");
+    let g3 = encode_microdeg(37_774_900, -122_419_400, 9).unwrap();
+    assert_eq!(g3.as_slice(), b"9q8yyk8yt");
+
+    // Roundtrip encode_bits <-> decode_bits
+    let c1 = decode_bits(b"ezs42").unwrap();
+    assert_eq!(encode_bits(c1, 5).unwrap().as_slice(), b"ezs42");
+
+    // Morton roundtrip
+    let m = morton_interleave(0x1234_5678 & 0x3FFF_FFFF, 0x2ABC_DEF0 & 0x3FFF_FFFF);
+    assert_eq!(morton_deinterleave_lon(m), 0x1234_5678 & 0x3FFF_FFFF);
+    assert_eq!(morton_deinterleave_lat(m), 0x2ABC_DEF0 & 0x3FFF_FFFF);
+
+    // Neighbor check: north then south returns to "ezs42"
+    let north = neighbor_code(c1, 5, 0, 1).unwrap();
+    let north_h = encode_bits(north, 5).unwrap();
+    assert_eq!(north_h.as_slice(), b"ezs48");
+    let back = neighbor_code(north, 5, 0, -1).unwrap();
+    assert_eq!(encode_bits(back, 5).unwrap().as_slice(), b"ezs42");
+}

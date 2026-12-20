@@ -1,0 +1,218 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.geohash.crate.needs use
+    encode_char-returns-goal,
+    decode_char-returns-goal,
+    pow2_u64-returns-goal,
+    morton_interleave-overflow_add-acc-goal,
+    morton_interleave-overflow_add-acc-2-goal,
+    morton_interleave-loop-k-preserved-goal,
+    morton_interleave-returns-goal,
+    morton_deinterleave_lon-overflow_add-acc-goal,
+    morton_deinterleave_lon-loop-k-preserved-goal,
+    morton_deinterleave_lon-returns-goal,
+    morton_deinterleave_lat-overflow_add-acc-goal,
+    morton_deinterleave_lat-loop-k-preserved-goal,
+    morton_deinterleave_lat-returns-goal,
+    encode_bits-loop-i-preserved-goal,
+    encode_bits-returns-goal,
+    decode_bits-returns-in-None-goal,
+    decode_bits-loop-i-preserved-goal,
+    decode_bits-returns-goal,
+    neighbor_code-overflow_mul-new_lon-goal,
+    neighbor_code-cast-new_lon-goal,
+    neighbor_code-cast-new_lat-goal,
+    neighbor_code-morton_interleave-requires-goal,
+    neighbor_code-returns-goal
+from Rattle.geohash.specs use
+    idx, geohash_char_spec, geohash_val_spec,
+    morton_interleave_go, morton_deinterleave_lon_go, morton_deinterleave_lat_go,
+    encode_bits_go, decode_bits_go
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+pow2_mono : (a b : ℕ) → a ≤ b → (1 ≤ 2 ^ a) × (2 ^ a ≤ 2 ^ b)
+pow2_mono zero zero _ = (grind, grind)
+pow2_mono zero (suc b) _ =
+  let ih = pow2_mono zero b (grind) in
+  (grind, grind only ih.1)
+pow2_mono (suc _) zero h = absurd (grind only h)
+pow2_mono (suc a) (suc b) h =
+  let ih = pow2_mono a b (grind only h) in
+  (grind only ih.0, grind only ih.1)
+
+pow2_add : (a b : ℕ) → 2 ^ (a + b) ≡ 2 ^ a * 2 ^ b
+pow2_add a zero = grind
+pow2_add a (suc b) =
+  let ih = pow2_add a b in
+  grind only ih
+
+pow2_step2 : (k : ℕ) → (2 ^ (2 * k + 1) ≡ 2 * 2 ^ (2 * k)) × (2 ^ (2 * (k + 1)) ≡ 4 * 2 ^ (2 * k))
+pow2_step2 k =
+  let h1 = pow2_add (2 * k) 1 in
+  let h2 = pow2_add (2 * k) 2 in
+  (grind only h1, grind only h2)
+
+pow2_step5 : (i : ℕ) → i < 12 → 2 ^ (60 - 5 * i) ≡ 32 * 2 ^ (55 - 5 * i)
+pow2_step5 i h =
+  let h1 = pow2_add (55 - 5 * i) 5 in
+  grind only (h, h1)
+
+pow2_split30 : (a : ℕ) → a ≤ 30 → 2 ^ a * 2 ^ (30 - a) ≡ 2 ^ 30
+pow2_split30 a h =
+  let h1 = pow2_add a (30 - a) in
+  grind only (h, h1)
+
+morton_int_step : (lon lat k acc rem : ℕ) → 0 < rem
+  → morton_interleave_go lon lat k acc rem ≡
+      let lx = (lon / 2 ^ k) % 2 in
+      let ly = (lat / 2 ^ k) % 2 in
+      morton_interleave_go lon lat (k + 1) (acc + lx * 2 ^ (2 * k + 1) + ly * 2 ^ (2 * k)) (rem - 1)
+unfolding morton_interleave_go
+morton_int_step _ _ _ _ zero h = absurd (grind only h)
+morton_int_step _ _ _ _ (suc _) _ = grind
+
+morton_lon_step : (code k acc rem : ℕ) → 0 < rem
+  → morton_deinterleave_lon_go code k acc rem ≡
+      let b = (code / 2 ^ (2 * k + 1)) % 2 in
+      morton_deinterleave_lon_go code (k + 1) (acc + b * 2 ^ k) (rem - 1)
+unfolding morton_deinterleave_lon_go
+morton_lon_step _ _ _ zero h = absurd (grind only h)
+morton_lon_step _ _ _ (suc _) _ = grind
+
+morton_lat_step : (code k acc rem : ℕ) → 0 < rem
+  → morton_deinterleave_lat_go code k acc rem ≡
+      let b = (code / 2 ^ (2 * k)) % 2 in
+      morton_deinterleave_lat_go code (k + 1) (acc + b * 2 ^ k) (rem - 1)
+unfolding morton_deinterleave_lat_go
+morton_lat_step _ _ _ zero h = absurd (grind only h)
+morton_lat_step _ _ _ (suc _) _ = grind
+
+enc_bits_step : (code i rem : ℕ) → 0 < rem
+  → encode_bits_go code i rem ≡
+      geohash_char_spec ((code / 2 ^ (55 - 5 * i)) % 32) ∷ encode_bits_go code (i + 1) (rem - 1)
+unfolding encode_bits_go
+enc_bits_step _ _ zero h = absurd (grind only h)
+enc_bits_step _ _ (suc _) _ = grind
+
+dec_bits_step : (bs : List ℕ) (i acc rem : ℕ) → 0 < rem
+  → decode_bits_go bs i acc rem ≡
+      elim (geohash_val_spec (idx bs i)) [
+        | none ↦ none
+        | some v ↦ decode_bits_go bs (i + 1) (acc + v * 2 ^ (55 - 5 * i)) (rem - 1)
+      ]
+unfolding decode_bits_go
+dec_bits_step _ _ _ zero h = absurd (grind only h)
+dec_bits_step _ _ _ (suc _) _ = grind
+
+pub encode_char-returns : encode_char-returns-goal {𝓁}
+unfolding geohash_char_spec
+encode_char-returns known = grind
+
+pub decode_char-returns : decode_char-returns-goal {𝓁}
+unfolding geohash_val_spec
+decode_char-returns known = grind
+
+pub pow2_u64-returns : pow2_u64-returns-goal {𝓁}
+pow2_u64-returns known =
+  let h63 = pow2_mono known.args.e 63 (grind) in
+  (grind only h63, grind only h63, λ h30. grind only (h63, pow2_mono known.args.e 30 h30), λ h59. grind only (h63, pow2_mono known.args.e 59 h59))
+
+pub morton_interleave-overflow_add-acc : morton_interleave-overflow_add-acc-goal {𝓁}
+morton_interleave-overflow_add-acc known = grind
+
+pub morton_interleave-overflow_add-acc-2 : morton_interleave-overflow_add-acc-2-goal {𝓁}
+morton_interleave-overflow_add-acc-2 known = grind
+
+pub morton_interleave-loop-k-preserved : morton_interleave-loop-k-preserved-goal {𝓁}
+morton_interleave-loop-k-preserved known =
+  let hs = pow2_step2 known.loop-k.k in
+  grind (morton_int_step, hs)
+
+pub morton_interleave-returns : morton_interleave-returns-goal {𝓁}
+unfolding morton_interleave_go
+morton_interleave-returns known = grind
+
+pub morton_deinterleave_lon-overflow_add-acc : morton_deinterleave_lon-overflow_add-acc-goal {𝓁}
+morton_deinterleave_lon-overflow_add-acc known = grind
+
+pub morton_deinterleave_lon-loop-k-preserved : morton_deinterleave_lon-loop-k-preserved-goal {𝓁}
+morton_deinterleave_lon-loop-k-preserved known =
+  let hs = pow2_add known.loop-k.k 1 in
+  grind (morton_lon_step, hs)
+
+pub morton_deinterleave_lon-returns : morton_deinterleave_lon-returns-goal {𝓁}
+unfolding morton_deinterleave_lon_go
+morton_deinterleave_lon-returns known = grind
+
+pub morton_deinterleave_lat-overflow_add-acc : morton_deinterleave_lat-overflow_add-acc-goal {𝓁}
+morton_deinterleave_lat-overflow_add-acc known = grind
+
+pub morton_deinterleave_lat-loop-k-preserved : morton_deinterleave_lat-loop-k-preserved-goal {𝓁}
+morton_deinterleave_lat-loop-k-preserved known =
+  let hs = pow2_add known.loop-k.k 1 in
+  grind (morton_lat_step, hs)
+
+pub morton_deinterleave_lat-returns : morton_deinterleave_lat-returns-goal {𝓁}
+unfolding morton_deinterleave_lat_go
+morton_deinterleave_lat-returns known = grind
+
+pub encode_bits-loop-i-preserved : encode_bits-loop-i-preserved-goal {𝓁}
+encode_bits-loop-i-preserved known =
+  grind (enc_bits_step, list_append_assoc)
+
+pub encode_bits-returns : encode_bits-returns-goal {𝓁}
+unfolding encode_bits_go
+encode_bits-returns known = grind (list_append_nil)
+
+pub decode_bits-returns-in-None : decode_bits-returns-in-None-goal {𝓁}
+decode_bits-returns-in-None known = grind (dec_bits_step)
+
+pub decode_bits-loop-i-preserved : decode_bits-loop-i-preserved-goal {𝓁}
+decode_bits-loop-i-preserved known =
+  let hs = pow2_step5 known.loop-i.i (grind) in
+  let hv = known.decode_char.ensures.value.1 known.in-Some.field-0 known.in-Some.is in
+  grind (dec_bits_step, hs, hv)
+
+pub decode_bits-returns : decode_bits-returns-goal {𝓁}
+unfolding decode_bits_go
+decode_bits-returns known = grind
+
+pub neighbor_code-overflow_mul-new_lon : neighbor_code-overflow_mul-new_lon-goal {𝓁}
+neighbor_code-overflow_mul-new_lon known =
+  let hs = pow2_split30 known.lbits.result (grind) in
+  grind (hs)
+
+pub neighbor_code-cast-new_lon : neighbor_code-cast-new_lon-goal {𝓁}
+neighbor_code-cast-new_lon known =
+  let hs = pow2_split30 known.lbits.result (grind) in
+  grind (hs)
+
+pub neighbor_code-cast-new_lat : neighbor_code-cast-new_lat-goal {𝓁}
+neighbor_code-cast-new_lat known =
+  let hs = pow2_split30 known.abits.result (grind) in
+  grind (hs)
+
+pub neighbor_code-morton_interleave-requires : neighbor_code-morton_interleave-requires-goal {𝓁}
+neighbor_code-morton_interleave-requires known =
+  let h1 = pow2_split30 known.lbits.result (grind) in
+  let h2 = pow2_split30 known.abits.result (grind) in
+  grind (h1, h2)
+
+pub neighbor_code-returns : neighbor_code-returns-goal {𝓁}
+neighbor_code-returns known = grind

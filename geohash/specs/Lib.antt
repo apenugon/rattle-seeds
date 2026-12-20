@@ -1,0 +1,155 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical Geohash & 60-bit Morton Z-order specification:
+--   - Exact 32-char Geohash Base32 alphabet (`0123456789bcdefghjkmnpqrstuvwxyz`)
+--   - Exact 30-bit x 30-bit -> 60-bit Morton Z-order interleaving & de-interleaving
+--   - Exact Base32 Geohash encoding/decoding (`precision` in `1..=12`, up to 60 bits)
+--   - Exact microdegree `(lat_udeg, lon_udeg)` quantization & Geohash encoding
+--   - Exact O(1) 8-direction neighbor cell computation with longitude wraparound
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub shift_int_to_nat : ℤ → ℕ → ℕ
+shift_int_to_nat z off =
+  elim z [
+    | pos n ↦ n + off
+    | negsuc k ↦ off - (k + 1)
+  ]
+
+-- Geohash Base32 alphabet: "0123456789bcdefghjkmnpqrstuvwxyz"
+unfoldable pub geohash_char_spec : ℕ → ℕ
+geohash_char_spec v =
+  cond (ltb v 10) (48 + v)
+    (cond (ltb v 17) (98 + (v - 10))
+      (cond (ltb v 19) (106 + (v - 17))
+        (cond (ltb v 21) (109 + (v - 19))
+          (112 + (v - 21)))))
+
+unfoldable pub geohash_val_spec : ℕ → Option ℕ
+geohash_val_spec b =
+  cond (leb 48 b && leb b 57) (some (b - 48))
+    (cond (leb 98 b && leb b 104) (some (10 + (b - 98)))
+      (cond (leb 106 b && leb b 107) (some (17 + (b - 106)))
+        (cond (leb 109 b && leb b 110) (some (19 + (b - 109)))
+          (cond (leb 112 b && leb b 122) (some (21 + (b - 112)))
+            none))))
+
+-- 30-bit x 30-bit -> 60-bit Morton Z-order interleaving:
+--   bit (2*k + 1) = lon[k], bit (2*k) = lat[k] for k in 0..30
+unfoldable pub morton_interleave_go : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+morton_interleave_go _ _ _ acc zero = acc
+morton_interleave_go lon lat k acc (suc rem) =
+  let lx = (lon / 2 ^ k) % 2 in
+  let ly = (lat / 2 ^ k) % 2 in
+  morton_interleave_go lon lat (k + 1) (acc + lx * 2 ^ (2 * k + 1) + ly * 2 ^ (2 * k)) rem
+
+abbrev pub morton_interleave_spec : ℕ → ℕ → ℕ
+morton_interleave_spec lon lat = morton_interleave_go lon lat 0 0 30
+
+unfoldable pub morton_deinterleave_lon_go : ℕ → ℕ → ℕ → ℕ → ℕ
+morton_deinterleave_lon_go _ _ acc zero = acc
+morton_deinterleave_lon_go code k acc (suc rem) =
+  let b = (code / 2 ^ (2 * k + 1)) % 2 in
+  morton_deinterleave_lon_go code (k + 1) (acc + b * 2 ^ k) rem
+
+abbrev pub morton_deinterleave_lon_spec : ℕ → ℕ
+morton_deinterleave_lon_spec code = morton_deinterleave_lon_go code 0 0 30
+
+unfoldable pub morton_deinterleave_lat_go : ℕ → ℕ → ℕ → ℕ → ℕ
+morton_deinterleave_lat_go _ _ acc zero = acc
+morton_deinterleave_lat_go code k acc (suc rem) =
+  let b = (code / 2 ^ (2 * k)) % 2 in
+  morton_deinterleave_lat_go code (k + 1) (acc + b * 2 ^ k) rem
+
+abbrev pub morton_deinterleave_lat_spec : ℕ → ℕ
+morton_deinterleave_lat_spec code = morton_deinterleave_lat_go code 0 0 30
+
+-- Encode top `5 * prec` bits of a 60-bit Morton code into `prec` Geohash chars
+unfoldable pub encode_bits_go : ℕ → ℕ → ℕ → List ℕ
+encode_bits_go _ _ zero = []
+encode_bits_go code i (suc rem) =
+  let shift = 55 - 5 * i in
+  geohash_char_spec ((code / 2 ^ shift) % 32) ∷ encode_bits_go code (i + 1) rem
+
+abbrev pub encode_bits_spec : ℕ → ℕ → Option (List ℕ)
+encode_bits_spec code prec =
+  cond (leb 1 prec && leb prec 12)
+    (some (encode_bits_go code 0 prec))
+    none
+
+-- Decode `1..=12` Geohash Base32 chars into left-aligned 60-bit Morton code
+unfoldable pub decode_bits_go : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+decode_bits_go _ _ acc zero = some acc
+decode_bits_go bs i acc (suc rem) =
+  elim (geohash_val_spec (idx bs i)) [
+    | none ↦ none
+    | some v ↦
+        let shift = 55 - 5 * i in
+        decode_bits_go bs (i + 1) (acc + v * 2 ^ shift) rem
+  ]
+
+abbrev pub decode_bits_spec : List ℕ → Option ℕ
+decode_bits_spec bs =
+  let n = length bs in
+  cond (leb 1 n && leb n 12)
+    (decode_bits_go bs 0 0 n)
+    none
+
+-- Exact microdegree quantization (`lat_udeg in [-90e6, 90e6]`, `lon_udeg in [-180e6, 180e6]`)
+abbrev pub quantize_lon_spec : ℤ → ℕ
+quantize_lon_spec lon_u =
+  let q = (shift_int_to_nat lon_u 180000000 * 2 ^ 30) / 360000000 in
+  cond (ltb q (2 ^ 30)) q (2 ^ 30 - 1)
+
+abbrev pub quantize_lat_spec : ℤ → ℕ
+quantize_lat_spec lat_u =
+  let q = (shift_int_to_nat lat_u 90000000 * 2 ^ 30) / 180000000 in
+  cond (ltb q (2 ^ 30)) q (2 ^ 30 - 1)
+
+abbrev pub encode_microdeg_spec : ℤ → ℤ → ℕ → Option (List ℕ)
+encode_microdeg_spec lat_u lon_u prec =
+  let lat_s = shift_int_to_nat lat_u 90000000 in
+  let lon_s = shift_int_to_nat lon_u 180000000 in
+  cond (leb 1 prec && leb prec 12 && leb lat_s 180000000 && leb lon_s 360000000)
+    (let lon_q = quantize_lon_spec lon_u in
+     let lat_q = quantize_lat_spec lat_u in
+     encode_bits_spec (morton_interleave_spec lon_q lat_q) prec)
+    none
+
+-- Exact O(1) neighbor cell in direction `(dlon, dlat) in {-1, 0, 1}^2` at `precision in 1..=12`
+-- (longitude wraps modulo 2^lon_bits; latitude returns `none` if stepping past +-90 deg pole)
+abbrev pub lon_bits_for_prec : ℕ → ℕ
+lon_bits_for_prec prec = (5 * prec + 1) / 2
+
+abbrev pub lat_bits_for_prec : ℕ → ℕ
+lat_bits_for_prec prec = (5 * prec) / 2
+
+abbrev pub neighbor_code_spec : ℕ → ℕ → ℤ → ℤ → Option ℕ
+neighbor_code_spec code prec dlon dlat =
+  let dl = shift_int_to_nat dlon 1 in
+  let da = shift_int_to_nat dlat 1 in
+  cond (leb 1 prec && leb prec 12 && leb dl 2 && leb da 2)
+    (let lbits = lon_bits_for_prec prec in
+     let abits = lat_bits_for_prec prec in
+     let lshift = 30 - lbits in
+     let ashift = 30 - abits in
+     let lmax = 2 ^ lbits in
+     let amax = 2 ^ abits in
+     let lx = morton_deinterleave_lon_spec code / 2 ^ lshift in
+     let ly = morton_deinterleave_lat_spec code / 2 ^ ashift in
+     let nlx = (lx + lmax + dl - 1) % lmax in
+     cond (eqb da 0 && eqb ly 0) none
+       (cond (eqb da 2 && eqb (ly + 1) amax) none
+         (let nly = ly + da - 1 in
+          some (morton_interleave_spec (nlx * 2 ^ lshift) (nly * 2 ^ ashift)))))
+    none
