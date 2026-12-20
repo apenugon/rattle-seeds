@@ -1,1 +1,89 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.ringbuf.crate.needs use
+    impl-RingBuf-with_power_of_two-overflow_sub-result-goal,
+    impl-RingBuf-with_power_of_two-returns-goal,
+    impl-RingBuf-push-returns-goal,
+    impl-RingBuf-push_slice-loop-i-preserved-goal,
+    impl-RingBuf-push_slice-loop-j-preserved-goal,
+    impl-RingBuf-push_slice-returns-goal,
+    impl-RingBuf-pop_slice-loop-i-preserved-goal,
+    impl-RingBuf-pop_slice-loop-j-preserved-goal,
+    impl-RingBuf-pop_slice-returns-goal
+from native.List use get_elem?, length, set
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ xs) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+get_elem_set_same : (xs : List ℕ) (i v : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ some v
+get_elem_set_same [] _ _ h = absurd (grind only h)
+get_elem_set_same (_ ∷ _) zero _ _ = refl
+get_elem_set_same (_ ∷ xs) (suc i) v h = get_elem_set_same xs i v (grind only h)
+
+get_elem_set_other : (xs : List ℕ) (i j v : ℕ) → i ≢ j → get_elem? (set xs i v) j ≡ get_elem? xs j
+get_elem_set_other [] _ _ _ _ = refl
+get_elem_set_other (_ ∷ _) zero zero _ h = absurd (h refl)
+get_elem_set_other (_ ∷ _) zero (suc _) _ _ = refl
+get_elem_set_other (_ ∷ _) (suc _) zero _ _ = refl
+get_elem_set_other (_ ∷ xs) (suc i) (suc j) v h = get_elem_set_other xs i j v (λ eq. h (grind only eq))
+
+mod_wrap_lt : (a b c : ℕ) → a + b < c → (a + b) % c ≡ a + b
+mod_wrap_lt a b c h = grind only h
+
+mod_wrap_ge : (a b c : ℕ) → a < c → c ≤ a + b → a + b < c + c → (a + b) % c ≡ (a + b) - c
+mod_wrap_ge a b c h1 h2 h3 = grind only (h1, h2, h3)
+
+pow2_mono : (a b : ℕ) → a ≤ b → (1 ≤ 2 ^ a) × (2 ^ a ≤ 2 ^ b)
+pow2_mono zero zero _ = (grind, grind)
+pow2_mono zero (suc b) _ =
+  let ih = pow2_mono zero b (grind) in
+  (grind, grind only ih.1)
+pow2_mono (suc _) zero h = absurd (grind only h)
+pow2_mono (suc a) (suc b) h =
+  let ih = pow2_mono a b (grind only h) in
+  (grind only ih.0, grind only ih.1)
+
+pub impl-RingBuf-with_power_of_two-overflow_sub-result : impl-RingBuf-with_power_of_two-overflow_sub-result-goal {𝓁}
+impl-RingBuf-with_power_of_two-overflow_sub-result known = grind (pow2_mono known.args.shift 26 known.requires)
+
+pub impl-RingBuf-with_power_of_two-returns : impl-RingBuf-with_power_of_two-returns-goal {𝓁}
+impl-RingBuf-with_power_of_two-returns known = grind (pow2_mono known.args.shift 26 known.requires)
+
+pub impl-RingBuf-push-returns : impl-RingBuf-push-returns-goal {𝓁}
+impl-RingBuf-push-returns known = grind (len_set, get_elem_set_same)
+
+pub impl-RingBuf-push_slice-loop-i-preserved : impl-RingBuf-push_slice-loop-i-preserved-goal {𝓁}
+impl-RingBuf-push_slice-loop-i-preserved known =
+  grind (len_set, get_elem_set_same, get_elem_set_other)
+
+pub impl-RingBuf-push_slice-loop-j-preserved : impl-RingBuf-push_slice-loop-j-preserved-goal {𝓁}
+impl-RingBuf-push_slice-loop-j-preserved known =
+  grind (len_set, get_elem_set_same, get_elem_set_other)
+
+pub impl-RingBuf-push_slice-returns : impl-RingBuf-push_slice-returns-goal {𝓁}
+impl-RingBuf-push_slice-returns known =
+  grind (mod_wrap_lt, mod_wrap_ge)
+
+pub impl-RingBuf-pop_slice-loop-i-preserved : impl-RingBuf-pop_slice-loop-i-preserved-goal {𝓁}
+impl-RingBuf-pop_slice-loop-i-preserved known =
+  grind (len_set, get_elem_set_same, get_elem_set_other)
+
+pub impl-RingBuf-pop_slice-loop-j-preserved : impl-RingBuf-pop_slice-loop-j-preserved-goal {𝓁}
+impl-RingBuf-pop_slice-loop-j-preserved known =
+  grind (len_set, get_elem_set_same, get_elem_set_other)
+
+pub impl-RingBuf-pop_slice-returns : impl-RingBuf-pop_slice-returns-goal {𝓁}
+impl-RingBuf-pop_slice-returns known =
+  grind (mod_wrap_lt, mod_wrap_ge)

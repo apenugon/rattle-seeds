@@ -1,0 +1,47 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.ringbuf.crate.given use
+    impl-RingBuf-push_slice-given,
+    impl-RingBuf-pop_slice-given
+from Rattle.ringbuf.specs use idx
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-RingBuf-push_slice : impl-RingBuf-push_slice-given {𝓁, _}
+impl-RingBuf-push_slice = record {
+  loop-i = λ now.
+    (now.i ≤ now.first)
+    × (length now.self.old.buf ≡ length now.args.self.old.buf)
+    × (now.self.old.head ≡ now.args.self.old.head)
+    × (now.self.old.len ≡ now.args.self.old.len)
+    × ((k : ℕ) → k < now.i → idx now.self.old.buf (now.tail + k) ≡ idx now.args.src.now k);
+  loop-i-measure = λ now. now.first - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.second)
+    × (length now.self.old.buf ≡ length now.args.self.old.buf)
+    × (now.self.old.head ≡ now.args.self.old.head)
+    × (now.self.old.len ≡ now.args.self.old.len)
+    × ((k : ℕ) → k < now.first → idx now.self.old.buf (now.tail + k) ≡ idx now.args.src.now k)
+    × ((k : ℕ) → k < now.j → idx now.self.old.buf k ≡ idx now.args.src.now (now.first + k));
+  loop-j-measure = λ now. now.second - now.j;
+}
+
+abbrev pub impl-RingBuf-pop_slice : impl-RingBuf-pop_slice-given {𝓁, _}
+impl-RingBuf-pop_slice = record {
+  loop-i = λ now.
+    (now.i ≤ now.first)
+    × (length now.dst.old ≡ length now.args.dst.old)
+    × ((k : ℕ) → k < now.i → idx now.dst.old k ≡ idx now.args.self.old.buf (now.h + k));
+  loop-i-measure = λ now. now.first - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.second)
+    × (length now.dst.old ≡ length now.args.dst.old)
+    × ((k : ℕ) → k < now.first → idx now.dst.old k ≡ idx now.args.self.old.buf (now.h + k))
+    × ((k : ℕ) → k < now.j → idx now.dst.old (now.first + k) ≡ idx now.args.self.old.buf k);
+  loop-j-measure = λ now. now.second - now.j;
+}

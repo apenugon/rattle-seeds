@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Formally verified power-of-two bitmask FIFO circular byte ring buffer
-//! with zero-branch index masking and bulk `push_slice` / `pop_slice` transfers.
+//! with zero-branch index masking and bulk `push_slice` / `pop_slice` transfers
+//! (`100% full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 
-ghost { from Rattle.ringbuf.specs use ValidOccupancy };
+ghost { from Rattle.ringbuf.specs use ValidOccupancy, idx, is_empty_spec, is_full_spec, free_space_spec, push_ok_spec, pop_spec, next_head_spec, tail_pos_spec, push_slice_count_spec, pop_slice_count_spec };
 
 /// Fixed-capacity power-of-two circular byte FIFO buffer.
 #[derive(Drop)]
@@ -23,16 +24,20 @@ impl RingBuf {
     #[inline]
     pub fn with_power_of_two(shift: u32) -> RingBuf
         requires { shift ≤ 26 }
-        ensures { result.len ≡ 0 }
-        ensures { result.head ≡ 0 }
-        ensures { ValidOccupancy result.len (length result.buf) }
+        ensures {
+            (result.len ≡ 0)
+            × (result.head ≡ 0)
+            × (length result.buf ≡ 2 ^ shift)
+            × (result.mask ≡ 2 ^ shift - 1)
+            × ValidOccupancy result.len (length result.buf)
+        }
     {
         let cap: usize = 1usize << shift;
         RingBuf {
             buf: vec![0u8; cap],
             head: 0,
             len: 0,
-            mask: cap.wrapping_sub(1),
+            mask: cap - 1,
         }
     }
 
@@ -58,7 +63,7 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn is_empty(&self) -> bool
-        ensures { result ≡ true → self.now.len ≡ 0 }
+        ensures { result ≡ is_empty_spec self.now.len }
     {
         self.len == 0
     }
@@ -67,7 +72,7 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn is_full(&self) -> bool
-        ensures { result ≡ true → length self.now.buf ≤ self.now.len }
+        ensures { result ≡ is_full_spec self.now.len (length self.now.buf) }
     {
         self.len >= self.buf.len()
     }
@@ -76,7 +81,7 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn free_space(&self) -> usize
-        ensures { result ≤ length self.now.buf }
+        ensures { result ≡ free_space_spec self.now.len (length self.now.buf) }
     {
         let cap = self.buf.len();
         if self.len >= cap { 0 } else { cap - self.len }
@@ -86,9 +91,12 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn clear(&mut self)
-        ensures { self.new.len ≡ 0 }
-        ensures { self.new.head ≡ 0 }
-        ensures { length self.new.buf ≡ length self.old.buf }
+        ensures {
+            (self.new.len ≡ 0)
+            × (self.new.head ≡ 0)
+            × (self.new.buf ≡ self.old.buf)
+            × (self.new.mask ≡ self.old.mask)
+        }
     {
         self.head = 0;
         self.len = 0;
@@ -98,16 +106,23 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn push(&mut self, byte: u8) -> bool
-        ensures { length self.new.buf ≡ length self.old.buf }
-        ensures { result ≡ true → self.new.len ≡ self.old.len + 1 }
+        ensures {
+            (result ≡ push_ok_spec self.old.len (length self.old.buf))
+            × (length self.new.buf ≡ length self.old.buf)
+            × (result ≡ true →
+                (self.new.len ≡ self.old.len + 1)
+                × (self.new.head ≡ self.old.head)
+                × (idx self.new.buf (tail_pos_spec self.old.head self.old.len (length self.old.buf)) ≡ byte))
+            × (result ≡ false → self.new ≡ self.old)
+        }
     {
         let cap = self.buf.len();
         if cap == 0 || self.len >= cap {
             return false;
         }
-        let idx = (self.head.wrapping_add(self.len)) % cap;
-        self.buf[idx] = byte;
-        self.len += 1;
+        let pos = ((self.head % cap) + self.len) % cap;
+        self.buf[pos] = byte;
+        self.len = self.len + 1;
         true
     }
 
@@ -115,8 +130,14 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn pop(&mut self) -> Option<u8>
-        ensures { length self.new.buf ≡ length self.old.buf }
-        ensures { self.old.len ≡ 0 → result ≡ None }
+        ensures {
+            (result ≡ pop_spec self.old.buf self.old.head self.old.len)
+            × (self.new.buf ≡ self.old.buf)
+            × (0 < length self.old.buf → 0 < self.old.len →
+                (self.new.len ≡ self.old.len - 1)
+                × (self.new.head ≡ next_head_spec self.old.head 1 (length self.old.buf)))
+            × (result ≡ None → self.new ≡ self.old)
+        }
     {
         let cap = self.buf.len();
         if cap == 0 || self.len == 0 {
@@ -124,8 +145,8 @@ impl RingBuf {
         }
         let h = self.head % cap;
         let b = self.buf[h];
-        self.head = (h.wrapping_add(1)) % cap;
-        self.len -= 1;
+        self.head = (h + 1) % cap;
+        self.len = self.len - 1;
         Some(b)
     }
 
@@ -133,7 +154,7 @@ impl RingBuf {
     #[total]
     #[inline(always)]
     pub fn peek(&self) -> Option<u8>
-        ensures { self.now.len ≡ 0 → result ≡ None }
+        ensures { result ≡ pop_spec self.now.buf self.now.head self.now.len }
     {
         let cap = self.buf.len();
         if cap == 0 || self.len == 0 {
@@ -146,11 +167,16 @@ impl RingBuf {
     #[total]
     #[inline]
     pub fn push_slice(&mut self, src: &[u8]) -> usize
-        ensures { result ≤ length src.now }
-        ensures { length self.new.buf ≡ length self.old.buf }
+        ensures {
+            (result ≡ push_slice_count_spec self.old.len (length self.old.buf) (length src.now))
+            × (length self.new.buf ≡ length self.old.buf)
+            × (self.new.len ≡ self.old.len + result)
+            × (self.new.head ≡ self.old.head)
+            × ((k : ℕ) → k < result →
+                idx self.new.buf ((tail_pos_spec self.old.head self.old.len (length self.old.buf) + k) % length self.old.buf) ≡ idx src.now k)
+        }
     {
-        let dst = self.buf.as_mut_slice();
-        let cap = dst.len();
+        let cap = self.buf.len();
         if cap == 0 || self.len >= cap {
             return 0;
         }
@@ -159,16 +185,20 @@ impl RingBuf {
         if to_write == 0 {
             return 0;
         }
-        let tail = (self.head.wrapping_add(self.len)) % cap;
+        let tail = ((self.head % cap) + self.len) % cap;
         let first = if cap - tail < to_write { cap - tail } else { to_write };
-        for i in 0..first {
-            dst[tail + i] = src[i];
+        let mut i: usize = 0;
+        while i < first {
+            self.buf[tail + i] = src[i];
+            i = i + 1;
         }
         let second = to_write - first;
-        for i in 0..second {
-            dst[i] = src[first + i];
+        let mut j: usize = 0;
+        while j < second {
+            self.buf[j] = src[first + j];
+            j = j + 1;
         }
-        self.len += to_write;
+        self.len = self.len + to_write;
         to_write
     }
 
@@ -176,13 +206,18 @@ impl RingBuf {
     #[total]
     #[inline]
     pub fn pop_slice(&mut self, dst: &mut [u8]) -> usize
-        ensures { result ≤ length dst.old }
-        ensures { result ≤ self.old.len }
-        ensures { length self.new.buf ≡ length self.old.buf }
-        ensures { length dst.new ≡ length dst.old }
+        ensures {
+            (result ≡ pop_slice_count_spec self.old.len (length self.old.buf) (length dst.old))
+            × (self.new.buf ≡ self.old.buf)
+            × (length dst.new ≡ length dst.old)
+            × (self.new.len ≡ self.old.len - result)
+            × (0 < result → self.new.head ≡ next_head_spec self.old.head result (length self.old.buf))
+            × (result ≡ 0 → self.new.head ≡ self.old.head)
+            × ((k : ℕ) → k < result →
+                idx dst.new k ≡ idx self.old.buf (((self.old.head % length self.old.buf) + k) % length self.old.buf))
+        }
     {
-        let buf = self.buf.as_slice();
-        let cap = buf.len();
+        let cap = self.buf.len();
         if cap == 0 || self.len == 0 {
             return 0;
         }
@@ -193,15 +228,19 @@ impl RingBuf {
         }
         let h = self.head % cap;
         let first = if cap - h < to_read { cap - h } else { to_read };
-        for i in 0..first {
-            dst[i] = buf[h + i];
+        let mut i: usize = 0;
+        while i < first {
+            dst[i] = self.buf[h + i];
+            i = i + 1;
         }
         let second = to_read - first;
-        for i in 0..second {
-            dst[first + i] = buf[i];
+        let mut j: usize = 0;
+        while j < second {
+            dst[first + j] = self.buf[j];
+            j = j + 1;
         }
-        self.head = (h.wrapping_add(to_read)) % cap;
-        self.len -= to_read;
+        self.head = (h + to_read) % cap;
+        self.len = self.len - to_read;
         to_read
     }
 }

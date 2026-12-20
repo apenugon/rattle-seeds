@@ -1,8 +1,54 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌, ◌-◌
+-- Complete mathematical circular FIFO ring buffer specification:
+--   - Exact empty/full/free-space queries
+--   - Exact single-byte `push`, `pop`, and `peek` semantics & wraparound indexing
+--   - Exact bulk `push_slice` & `pop_slice` byte counts, wraparound positions, and state updates
 
--- Ring buffer occupancy invariant: `len <= capacity`.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+
 abbrev pub ValidOccupancy : ℕ → ℕ → Type 0
 ValidOccupancy len cap = len ≤ cap
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub is_empty_spec : ℕ → Bool
+is_empty_spec len = eqb len 0
+
+abbrev pub is_full_spec : ℕ → ℕ → Bool
+is_full_spec len cap = leb cap len
+
+abbrev pub free_space_spec : ℕ → ℕ → ℕ
+free_space_spec len cap = cond (leb cap len) 0 (cap - len)
+
+abbrev pub push_ok_spec : ℕ → ℕ → Bool
+push_ok_spec len cap = ltb 0 cap && ltb len cap
+
+abbrev pub pop_spec : List ℕ → ℕ → ℕ → Option ℕ
+pop_spec buf head len =
+  cond (ltb 0 (length buf) && ltb 0 len)
+    (some (idx buf (head % length buf)))
+    none
+
+abbrev pub next_head_spec : ℕ → ℕ → ℕ → ℕ
+next_head_spec head step cap = (head % cap + step) % cap
+
+abbrev pub tail_pos_spec : ℕ → ℕ → ℕ → ℕ
+tail_pos_spec head len cap = (head % cap + len) % cap
+
+abbrev pub push_slice_count_spec : ℕ → ℕ → ℕ → ℕ
+push_slice_count_spec len cap src_len =
+  let avail = free_space_spec len cap in
+  cond (ltb src_len avail) src_len avail
+
+abbrev pub pop_slice_count_spec : ℕ → ℕ → ℕ → ℕ
+pop_slice_count_spec len cap dst_len =
+  let avail = cond (ltb len cap) len cap in
+  cond (ltb dst_len avail) dst_len avail
