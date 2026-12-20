@@ -1,6 +1,6 @@
 # crc64
 
-**100% mathematically spec-verified** **CRC-64/NVME** (NVMe 2.0 / AWS S3 / Linux kernel Rocksoft) and **CRC-64/XZ** (ECMA-182) checksums and incremental hashers for Rattle.
+Formally verified CRC-64/NVME (NVMe 2.0 / AWS S3 / Linux kernel Rocksoft) and CRC-64/XZ (ECMA-182) checksums, incremental hashers, and big-endian wire encoding. Zero heap allocations, zero `unsafe`.
 
 | | |
 |---|---|
@@ -26,22 +26,23 @@ Polynomials pinned exactly: `POLY_NVME = 0x9a6c_9329_ac4b_c9b5`, `POLY_XZ = 0xc9
 
 | Function | Proven property |
 |---|---|
-| `bit_step(poly, c) -> u64` | single reflected bit step: `c & 1 == 1 ? (c >> 1) ^ poly : c >> 1`, exactly `crc64_bit_step` |
-| `step_byte(poly, crc, b) -> u64` | 8 composed bit steps on `crc ^ b`, exactly `crc64_step_byte` |
-| `crc64_fold(poly, state, data) -> u64` | byte-by-byte fold `crc64_fold_spec` from arbitrary state |
-| `crc64_with_poly(poly, data) -> u64` | equals `crc64_with_poly_spec`: fold from `init` then finalize (xorout) — full CRC for any reflected polynomial |
+| `bit_step(poly, c) -> u64` | equals `crc64_bit_step`: reflected single-bit step `(c & 1) ? (c >> 1) ^ poly : c >> 1` |
+| `step_byte(poly, crc, b) -> u64` | equals `crc64_step_byte`: 8 composed bit steps on `crc ^ b` |
+| `crc64_fold(poly, state, data) -> u64` | equals `crc64_fold_spec`: byte-by-byte fold from arbitrary state |
+| `Crc64Nvme::new()` | initial state `CRC64_INIT = 0xffff_ffff_ffff_ffff` |
+| `Crc64Nvme::update(&data)` | equals `crc64_fold_spec POLY_NVME` composition |
+| `Crc64Nvme::finalize()` | equals `crc64_finalize_spec`: xorout applied |
+| `crc64_with_poly(poly, data) -> u64` | equals `crc64_with_poly_spec`: fold from `init` then finalize — generic full CRC |
 | `crc64_update_with_poly(poly, running, data) -> u64` | equals `crc64_update_with_poly_spec`: incremental continuation of a finalized checksum |
 | `crc64_nvme(data) -> u64` | special case of `crc64_with_poly_spec` at `POLY_NVME` |
 | `crc64_nvme_update(running, data) -> u64` | incremental NVME continuation at `POLY_NVME` |
-| `crc64_xz(data) -> u64` | full CRC at `POLY_XZ` (ECMA-182) |
-| `crc64_nvme_bytes_be(data) -> [u8; 8]` | exact big-endian wire encoding of the NVME checksum (AWS S3 `x-amz-checksum-crc64nvme`) |
-
-Plus the incremental `Crc64Nvme` hasher: `Crc64Nvme::new()`, `.update(&[u8])`, `.finalize()` — each proved equal to the corresponding spec fold state.
+| `crc64_xz(data) -> u64` | full CRC at `POLY_XZ` (ECMA-182 / `.xz`) |
+| `crc64_nvme_bytes_be(data) -> [u8; 8]` | equals `crc64_nvme_bytes_be_spec`: big-endian wire encoding (AWS S3 `x-amz-checksum-crc64nvme`) |
 
 ## Usage
 
 ```rust
-use crc64::{crc64_nvme, crc64_xz, Crc64Nvme};
+use crc64::{Crc64Nvme, crc64_nvme, crc64_xz};
 
 // Official check vector
 assert_eq!(crc64_nvme(b"123456789"), 0xae8b_1486_0a79_9888);

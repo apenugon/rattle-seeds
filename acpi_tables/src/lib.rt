@@ -1,18 +1,27 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified ACPI RSDP (v1/v2), System Description Table (SDT) header,
-//! MADT (APIC interrupt controller), and MCFG (PCIe ECAM) firmware table parser
-//! with AVX2 `u8x32` SIMD mod-256 checksum verification (`0` axioms, `0` proof holes).
+//! **100% mathematically spec-verified** ACPI RSDP (v1/v2), System Description Table
+//! (SDT) header, MADT (APIC interrupt controller), and MCFG (PCIe ECAM) firmware table
+//! parser with exact mod-256 checksum verification (`0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use core::simd::{u8x2, u8x4, u8x8, u8x32};
 use std::vec::Vec;
 
-ghost { from Rattle.acpi_tables.specs use ValidByte, MinSdtLen };
-ghost { from Rattle.acpi_tables.types use RsdpInfo, SdtHeader, MadtEntry, McfgEntry };
+ghost {
+    from Rattle.acpi_tables.specs use
+        ValidByte, MinSdtLen, idx_u8, le16_at, le32_at, le64_at,
+        sum_mod256_go, acpi_checksum_range, acpi_checksum_spec, verify_checksum_spec,
+        has_rsdp_sig, rsdp_tag, rsdp_oem_spec, rsdp_xsdt_spec,
+        sdt_tag, sdt_sig_spec, sdt_oem_spec, has_sig4,
+        madt_entry_at, madt_scan_go, madt_spec,
+        mcfg_scan_go, mcfg_spec
+};
+ghost { from Rattle.acpi_tables.types use Error, RsdpInfo, SdtHeader, MadtEntry, McfgEntry };
+ghost { from native.List use get_elem? };
+ghost { from std.Option use none, some };
 
 /// Errors produced when parsing ACPI firmware tables.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
@@ -64,86 +73,118 @@ pub struct McfgEntry {
 #[inline(always)]
 fn rd16(bs: &[u8], off: usize) -> u16
     requires { off + 2 ≤ length bs.now }
+    ensures { result ≡ le16_at bs.now off }
 {
-    u16::from_le_bytes(u8x2::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u16) + (bs[off + 1] as u16) * 256u16
 }
 
 #[total]
 #[inline(always)]
 fn rd32(bs: &[u8], off: usize) -> u32
     requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ le32_at bs.now off }
 {
-    u32::from_le_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u32)
+        + (bs[off + 1] as u32) * 256u32
+        + (bs[off + 2] as u32) * 65536u32
+        + (bs[off + 3] as u32) * 16777216u32
 }
 
 #[total]
 #[inline(always)]
 fn rd64(bs: &[u8], off: usize) -> u64
     requires { off + 8 ≤ length bs.now }
+    ensures { result ≡ le64_at bs.now off }
 {
-    u64::from_le_bytes(u8x8::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u64)
+        + (bs[off + 1] as u64) * 256u64
+        + (bs[off + 2] as u64) * 65536u64
+        + (bs[off + 3] as u64) * 16777216u64
+        + (bs[off + 4] as u64) * 4294967296u64
+        + (bs[off + 5] as u64) * 1099511627776u64
+        + (bs[off + 6] as u64) * 281474976710656u64
+        + (bs[off + 7] as u64) * 72057594037927936u64
 }
 
-/// Compute the ACPI byte-sum modulo 256 using 4x-unrolled AVX2 `u8x32` SIMD parallel wrapping
-/// lane addition (128 bytes per iteration, breaking loop-carried accumulator latency).
 #[total]
 #[inline]
-pub fn acpi_checksum(data: &[u8]) -> u8
-    ensures { ValidByte result }
+fn checksum_prefix(data: &[u8], count: usize) -> u8
+    requires { count ≤ length data.now }
+    ensures { result ≡ acpi_checksum_range data.now count }
 {
-    let n = data.len();
-    let chunks128 = n / 128;
-    let mut acc0 = u8x32::splat(0);
-    let mut acc1 = u8x32::splat(0);
-    let mut acc2 = u8x32::splat(0);
-    let mut acc3 = u8x32::splat(0);
-    for c in 0..chunks128 {
-        let base = c * 128;
-        acc0 += u8x32::from_slice(data.split_at(base).1);
-        acc1 += u8x32::from_slice(data.split_at(base + 32).1);
-        acc2 += u8x32::from_slice(data.split_at(base + 64).1);
-        acc3 += u8x32::from_slice(data.split_at(base + 96).1);
-    }
-    let mut acc = (acc0 + acc1) + (acc2 + acc3);
-    let rem_base = chunks128 * 128;
-    let rem32 = (n - rem_base) / 32;
-    for c in 0..rem32 {
-        acc += u8x32::from_slice(data.split_at(rem_base + c * 32).1);
-    }
-    let arr = acc.to_array();
     let mut sum: u8 = 0;
-    for i in 0..32usize {
-        sum = sum.wrapping_add(arr[i]);
-    }
-    let tail_start = rem_base + rem32 * 32;
-    for i in tail_start..n {
+    let mut i: usize = 0;
+    while i < count {
         sum = sum.wrapping_add(data[i]);
+        i = i + 1;
     }
     sum
 }
 
-/// Returns true iff `data` has a valid ACPI checksum (sum of all bytes mod 256 == 0).
+/// Compute the exact ACPI byte-sum modulo 256 over `data`.
+#[total]
+#[inline]
+pub fn acpi_checksum(data: &[u8]) -> u8
+    ensures { result ≡ acpi_checksum_spec data.now }
+    ensures { ValidByte result }
+{
+    checksum_prefix(data, data.len())
+}
+
+/// Returns `true` iff `data` has a valid ACPI checksum (`acpi_checksum(data) == 0`).
 #[total]
 #[inline(always)]
 pub fn verify_checksum(data: &[u8]) -> bool
-    ensures { result ≡ true ⊎ result ≡ false }
+    ensures { result ≡ verify_checksum_spec data.now }
 {
     acpi_checksum(data) == 0
+}
+
+#[total]
+#[inline]
+fn check_rsdp_sig(buf: &[u8]) -> bool
+    requires { 8 ≤ length buf.now }
+    ensures { result ≡ has_rsdp_sig buf.now }
+{
+    buf[0] == 82
+        && buf[1] == 83
+        && buf[2] == 68
+        && buf[3] == 32
+        && buf[4] == 80
+        && buf[5] == 84
+        && buf[6] == 82
+        && buf[7] == 32
 }
 
 /// Parse and validate an ACPI RSDP v1 (20 bytes) or v2 (36 bytes) structure.
 #[total]
 #[inline]
 pub fn parse_rsdp(buf: &[u8]) -> Result<RsdpInfo, Error>
-    ensures { (info : RsdpInfo) → result ≡ Ok info → 20 ≤ length buf.now }
+    ensures {
+        let tag = rsdp_tag buf.now in
+        elim result [
+          | Err e ↦
+              (tag ≡ 1 × e ≡ Error.TooShort)
+              ⊎ (tag ≡ 2 × e ≡ Error.InvalidSignature)
+              ⊎ (tag ≡ 3 × e ≡ Error.InvalidChecksum)
+              ⊎ (tag ≡ 4 × e ≡ Error.InvalidLength)
+          | Ok info ↦
+              (tag ≡ 0)
+              × (20 ≤ length buf.now)
+              × (info.revision ≡ idx_u8 buf.now 15)
+              × (info.rsdt_addr ≡ le32_at buf.now 16)
+              × (info.xsdt_addr ≡ rsdp_xsdt_spec buf.now)
+              × (info.oem_id ≡ rsdp_oem_spec buf.now)
+        ]
+    }
 {
     if buf.len() < 20 {
         return Err(Error::TooShort);
     }
-    if buf.split_at(8).0 != b"RSD PTR ".as_slice() {
+    if !check_rsdp_sig(buf) {
         return Err(Error::InvalidSignature);
     }
-    if acpi_checksum(buf.split_at(20).0) != 0 {
+    if checksum_prefix(buf, 20) != 0 {
         return Err(Error::InvalidChecksum);
     }
     let revision = buf[15];
@@ -157,7 +198,7 @@ pub fn parse_rsdp(buf: &[u8]) -> Result<RsdpInfo, Error>
         if len < 36 || len > buf.len() {
             return Err(Error::InvalidLength);
         }
-        if acpi_checksum(buf.split_at(len).0) != 0 {
+        if checksum_prefix(buf, len) != 0 {
             return Err(Error::InvalidChecksum);
         }
         rd64(buf, 24)
@@ -172,8 +213,20 @@ pub fn parse_rsdp(buf: &[u8]) -> Result<RsdpInfo, Error>
 #[inline]
 pub fn parse_sdt_header(buf: &[u8]) -> Result<SdtHeader, Error>
     ensures {
-        (h : SdtHeader) → result ≡ Ok h →
-        (MinSdtLen ≤ h.length) × (h.length ≤ length buf.now)
+        let tag = sdt_tag buf.now in
+        elim result [
+          | Err e ↦
+              (tag ≡ 1 × e ≡ Error.TooShort)
+              ⊎ (tag ≡ 3 × e ≡ Error.InvalidChecksum)
+              ⊎ (tag ≡ 4 × e ≡ Error.InvalidLength)
+          | Ok h ↦
+              (tag ≡ 0)
+              × (MinSdtLen ≤ h.length) × (h.length ≤ length buf.now)
+              × (h.signature ≡ sdt_sig_spec buf.now)
+              × (h.length ≡ le32_at buf.now 4)
+              × (h.revision ≡ idx_u8 buf.now 8)
+              × (h.oem_id ≡ sdt_oem_spec buf.now)
+        ]
     }
 {
     if buf.len() < 36 {
@@ -184,7 +237,7 @@ pub fn parse_sdt_header(buf: &[u8]) -> Result<SdtHeader, Error>
     if len_u < 36 || len_u > buf.len() {
         return Err(Error::InvalidLength);
     }
-    if acpi_checksum(buf.split_at(len_u).0) != 0 {
+    if checksum_prefix(buf, len_u) != 0 {
         return Err(Error::InvalidChecksum);
     }
     Ok(SdtHeader {
@@ -199,10 +252,42 @@ pub fn parse_sdt_header(buf: &[u8]) -> Result<SdtHeader, Error>
 #[total]
 #[inline]
 pub fn parse_madt_entries(madt: &[u8]) -> Result<Vec<MadtEntry>, Error>
-    ensures { (es : List MadtEntry) → result ≡ Ok es → length es ≤ length madt.now }
+    ensures {
+        let ms = madt_spec madt.now in
+        elim result [
+          | Err e ↦
+              (ms.0 ≡ 1 × e ≡ Error.TooShort)
+              ⊎ (ms.0 ≡ 2 × e ≡ Error.InvalidSignature)
+              ⊎ (ms.0 ≡ 3 × e ≡ Error.InvalidChecksum)
+              ⊎ (ms.0 ≡ 4 × e ≡ Error.InvalidLength)
+          | Ok es ↦
+              (ms.0 ≡ 0)
+              × (length es ≡ length ms.1)
+              × ((k : ℕ) → k < length es →
+                  elim (get_elem? es k) [
+                    | none ↦ ⊥
+                    | some e ↦
+                        get_elem? ms.1 k ≡ some (
+                          elim e [
+                            | MadtEntry.LocalApic acpi_uid apic_id flags ↦ (0, acpi_uid, apic_id, flags, 0)
+                            | MadtEntry.IoApic io_apic_id addr gsi_base ↦ (1, io_apic_id, addr, gsi_base, 0)
+                            | MadtEntry.InterruptOverride bus irq gsi flags ↦ (2, bus, irq, gsi, flags)
+                            | MadtEntry.LocalX2Apic x2apic_id flags acpi_uid ↦ (9, x2apic_id, flags, acpi_uid, 0)
+                            | MadtEntry.Other entry_type length ↦ (255, entry_type, length, 0, 0)
+                          ])
+                  ])
+        ]
+    }
 {
-    let hdr = parse_sdt_header(madt)?;
-    if hdr.signature != *b"APIC" {
+    let hdr = match parse_sdt_header(madt) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    if hdr.signature[0] != 65
+        || hdr.signature[1] != 80
+        || hdr.signature[2] != 73
+        || hdr.signature[3] != 67
+    {
         return Err(Error::InvalidSignature);
     }
     let total_len = hdr.length as usize;
@@ -210,11 +295,11 @@ pub fn parse_madt_entries(madt: &[u8]) -> Result<Vec<MadtEntry>, Error>
         return Err(Error::InvalidLength);
     }
     let mut entries: Vec<MadtEntry> = Vec::new();
-    let mut pos: usize = 44; // 36-byte SDT header + 4-byte local_apic_addr + 4-byte flags
-    let max_steps = total_len - 44;
-    for _ in 0..max_steps {
+    let mut pos: usize = 44;
+    let mut rem: usize = total_len - 44;
+    while rem > 0 {
         if pos >= total_len {
-            break;
+            return Ok(entries);
         }
         if total_len - pos < 2 {
             return Err(Error::InvalidLength);
@@ -240,9 +325,9 @@ pub fn parse_madt_entries(madt: &[u8]) -> Result<Vec<MadtEntry>, Error>
             MadtEntry::Other { entry_type: etype, length: elen as u8 }
         };
         entries.push(entry);
-        pos += elen;
+        pos = pos + elen;
+        rem = rem - 1;
     }
-    if entries.len() > madt.len() { return Err(Error::InvalidLength); }
     Ok(entries)
 }
 
@@ -250,10 +335,35 @@ pub fn parse_madt_entries(madt: &[u8]) -> Result<Vec<MadtEntry>, Error>
 #[total]
 #[inline]
 pub fn parse_mcfg_entries(mcfg: &[u8]) -> Result<Vec<McfgEntry>, Error>
-    ensures { (es : List McfgEntry) → result ≡ Ok es → length es * 16 ≤ length mcfg.now }
+    ensures {
+        let ms = mcfg_spec mcfg.now in
+        elim result [
+          | Err e ↦
+              (ms.0 ≡ 1 × e ≡ Error.TooShort)
+              ⊎ (ms.0 ≡ 2 × e ≡ Error.InvalidSignature)
+              ⊎ (ms.0 ≡ 3 × e ≡ Error.InvalidChecksum)
+              ⊎ (ms.0 ≡ 4 × e ≡ Error.InvalidLength)
+          | Ok es ↦
+              (ms.0 ≡ 0)
+              × (length es ≡ length ms.1)
+              × ((k : ℕ) → k < length es →
+                  elim (get_elem? es k) [
+                    | none ↦ ⊥
+                    | some e ↦
+                        get_elem? ms.1 k ≡ some (e.base_addr, e.segment_group, e.start_bus, e.end_bus)
+                  ])
+        ]
+    }
 {
-    let hdr = parse_sdt_header(mcfg)?;
-    if hdr.signature != *b"MCFG" {
+    let hdr = match parse_sdt_header(mcfg) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    if hdr.signature[0] != 77
+        || hdr.signature[1] != 67
+        || hdr.signature[2] != 70
+        || hdr.signature[3] != 71
+    {
         return Err(Error::InvalidSignature);
     }
     let total_len = hdr.length as usize;
@@ -262,7 +372,8 @@ pub fn parse_mcfg_entries(mcfg: &[u8]) -> Result<Vec<McfgEntry>, Error>
     }
     let count = (total_len - 44) / 16;
     let mut entries: Vec<McfgEntry> = Vec::with_capacity(count);
-    for i in 0..count {
+    let mut i: usize = 0;
+    while i < count {
         let off = 44 + i * 16;
         entries.push(McfgEntry {
             base_addr: rd64(mcfg, off),
@@ -270,38 +381,50 @@ pub fn parse_mcfg_entries(mcfg: &[u8]) -> Result<Vec<McfgEntry>, Error>
             start_bus: mcfg[off + 10],
             end_bus: mcfg[off + 11],
         });
+        i = i + 1;
     }
-    if entries.len() > mcfg.len() / 16 { return Err(Error::InvalidLength); }
     Ok(entries)
 }
 
 #[test]
+#[unconfined]
 pub fn test_acpi_checksum_rsdp_and_madt() {
     let mut rsdp = [0u8; 36];
     rsdp[0] = b'R'; rsdp[1] = b'S'; rsdp[2] = b'D'; rsdp[3] = b' ';
     rsdp[4] = b'P'; rsdp[5] = b'T'; rsdp[6] = b'R'; rsdp[7] = b' ';
-    rsdp[15] = 2; // ACPI v2
-    rsdp[20] = 36; // length = 36
-    rsdp[24] = 0x00; rsdp[25] = 0x10; // xsdt = 0x1000
+    rsdp[15] = 2;
+    rsdp[20] = 36;
+    rsdp[24] = 0x00; rsdp[25] = 0x10;
     let c1 = acpi_checksum(&rsdp[0..20]);
     rsdp[8] = 0u8.wrapping_sub(c1);
     let c2 = acpi_checksum(&rsdp);
     rsdp[32] = 0u8.wrapping_sub(c2);
+    assert!(verify_checksum(&rsdp));
     let info = parse_rsdp(&rsdp).unwrap();
     assert_eq!(info.revision, 2);
     assert_eq!(info.xsdt_addr, 0x1000);
 
-    // Build a valid MADT with 1 LocalApic + 1 IoApic
     let mut madt = [0u8; 64];
     madt[0] = b'A'; madt[1] = b'P'; madt[2] = b'I'; madt[3] = b'C';
-    madt[4] = 64; // length
-    // Entry 0: LocalApic (type 0, len 8) at 44..52
+    madt[4] = 64;
     madt[44] = 0; madt[45] = 8; madt[46] = 1; madt[47] = 2; madt[48] = 1;
-    // Entry 1: IoApic (type 1, len 12) at 52..64
     madt[52] = 1; madt[53] = 12; madt[54] = 0; madt[58] = 0xC0; madt[59] = 0xFE;
     let cm = acpi_checksum(&madt);
     madt[9] = 0u8.wrapping_sub(cm);
     let es = parse_madt_entries(&madt).unwrap();
     assert_eq!(es.len(), 2);
     assert_eq!(es[0], MadtEntry::LocalApic { acpi_uid: 1, apic_id: 2, flags: 1 });
+
+    // MCFG with 1 PCIe ECAM allocation
+    let mut mcfg = [0u8; 60];
+    mcfg[0] = b'M'; mcfg[1] = b'C'; mcfg[2] = b'F'; mcfg[3] = b'G';
+    mcfg[4] = 60;
+    mcfg[44] = 0x00; mcfg[47] = 0xE0; // 0xE000_0000
+    mcfg[54] = 0; mcfg[55] = 255;
+    let cmc = acpi_checksum(&mcfg);
+    mcfg[9] = 0u8.wrapping_sub(cmc);
+    let mes = parse_mcfg_entries(&mcfg).unwrap();
+    assert_eq!(mes.len(), 1);
+    assert_eq!(mes[0].base_addr, 0xE000_0000);
+    assert_eq!(mes[0].end_bus, 255);
 }

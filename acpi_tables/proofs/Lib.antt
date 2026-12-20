@@ -1,6 +1,241 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.acpi_tables.crate.needs use
+    checksum_prefix-loop-i-preserved-goal,
+    checksum_prefix-returns-goal,
+    parse_madt_entries-loop-rem-init-goal,
+    parse_madt_entries-returns-then-pos-total_len-goal,
+    parse_madt_entries-returns-then-total_len-lt2-goal,
+    parse_madt_entries-returns-then-total_len-elen-goal,
+    parse_madt_entries-loop-rem-preserved-goal,
+    parse_madt_entries-returns-goal,
+    parse_mcfg_entries-loop-i-init-goal,
+    parse_mcfg_entries-loop-i-preserved-goal,
+    parse_mcfg_entries-returns-goal
+from Rattle.acpi_tables.crate.invariants {𝓁} use madt_tuple, madt_map, mcfg_tuple, mcfg_map
+from Rattle.acpi_tables.specs use
+    idx_u8, le16_at, le32_at, le64_at,
+    sum_mod256_go, acpi_checksum_range,
+    madt_entry_at, madt_scan_go, madt_spec,
+    mcfg_scan_go, mcfg_spec
+from Rattle.acpi_tables.types use MadtEntry, McfgEntry
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Helper lemmas ────────────────────────────────────────────────────────────
+
+sum_mod256_step : (bs : List ℕ) → (i : ℕ) → (rem : ℕ) → (acc : ℕ) → (0 < rem)
+  → sum_mod256_go bs i rem acc ≡ sum_mod256_go bs (i + 1) (rem - 1) ((acc + idx_u8 bs i) % 256)
+unfolding sum_mod256_go
+sum_mod256_step bs i zero acc h = grind_qf
+sum_mod256_step bs i (suc r) acc h = grind_qf
+
+madt_opt_some : (o : Option (List (ℕ × ℕ × ℕ × ℕ × ℕ))) → (es : List (ℕ × ℕ × ℕ × ℕ × ℕ))
+  → (o ≡ some es)
+  → ◌≡◌ {A = ℕ × List (ℕ × ℕ × ℕ × ℕ × ℕ)} (elim o [ | none ↦ (4, []) | some v ↦ (0, v) ]) (0, es)
+madt_opt_some none es h = grind_qf
+madt_opt_some (some v) es h = grind_qf
+
+madt_opt_none : (o : Option (List (ℕ × ℕ × ℕ × ℕ × ℕ)))
+  → (o ≡ none)
+  → ◌≡◌ {A = ℕ × List (ℕ × ℕ × ℕ × ℕ × ℕ)} (elim o [ | none ↦ (4, []) | some v ↦ (0, v) ]) (4, [])
+madt_opt_none none h = grind_qf
+madt_opt_none (some v) h = grind_qf
+
+madt_map_snoc : (xs : List MadtEntry) → (e : MadtEntry)
+  → madt_map (xs ++ (e ∷ [])) ≡ madt_map xs ++ (madt_tuple e ∷ [])
+unfolding madt_map
+madt_map_snoc [] e = grind_qf
+madt_map_snoc (x ∷ xs) e =
+  let ih = madt_map_snoc xs e in
+  grind_qf
+
+len_madt_map : (xs : List MadtEntry) → length (madt_map xs) ≡ length xs
+unfolding madt_map
+len_madt_map [] = grind_qf
+len_madt_map (x ∷ xs) =
+  let ih = len_madt_map xs in
+  grind_qf
+
+get_elem_madt_map : (xs : List MadtEntry) → (k : ℕ) → (k < length xs)
+  → elim (get_elem? xs k) [
+      | none ↦ ⊥
+      | some e ↦ get_elem? (madt_map xs) k ≡ some (madt_tuple e)
+    ]
+unfolding madt_map
+get_elem_madt_map [] k hk = grind_qf
+get_elem_madt_map (x ∷ xs) zero hk = grind_qf
+get_elem_madt_map (x ∷ xs) (suc k) hk =
+  let ih = get_elem_madt_map xs k (grind_qf) in
+  grind_qf
+
+mcfg_map_snoc : (xs : List McfgEntry) → (e : McfgEntry)
+  → mcfg_map (xs ++ (e ∷ [])) ≡ mcfg_map xs ++ (mcfg_tuple e ∷ [])
+unfolding mcfg_map
+mcfg_map_snoc [] e = grind_qf
+mcfg_map_snoc (x ∷ xs) e =
+  let ih = mcfg_map_snoc xs e in
+  grind_qf
+
+len_mcfg_map : (xs : List McfgEntry) → length (mcfg_map xs) ≡ length xs
+unfolding mcfg_map
+len_mcfg_map [] = grind_qf
+len_mcfg_map (x ∷ xs) =
+  let ih = len_mcfg_map xs in
+  grind_qf
+
+get_elem_mcfg_map : (xs : List McfgEntry) → (k : ℕ) → (k < length xs)
+  → elim (get_elem? xs k) [
+      | none ↦ ⊥
+      | some e ↦ get_elem? (mcfg_map xs) k ≡ some (mcfg_tuple e)
+    ]
+unfolding mcfg_map
+get_elem_mcfg_map [] k hk = grind_qf
+get_elem_mcfg_map (x ∷ xs) zero hk = grind_qf
+get_elem_mcfg_map (x ∷ xs) (suc k) hk =
+  let ih = get_elem_mcfg_map xs k (grind_qf) in
+  grind_qf
+
+madt_scan_step_stop : (bs : List ℕ) → (p : ℕ) → (tlen : ℕ) → (rem : ℕ)
+  → (acc : List (ℕ × ℕ × ℕ × ℕ × ℕ)) → (0 < rem) → (tlen ≤ p)
+  → madt_scan_go bs p tlen rem acc ≡ some acc
+unfolding madt_scan_go
+madt_scan_step_stop bs p tlen zero acc hr hp = grind_qf
+madt_scan_step_stop bs p tlen (suc r) acc hr hp = grind_qf
+
+madt_scan_step_short : (bs : List ℕ) → (p : ℕ) → (tlen : ℕ) → (rem : ℕ)
+  → (acc : List (ℕ × ℕ × ℕ × ℕ × ℕ)) → (0 < rem) → (p < tlen) → (tlen - p < 2)
+  → madt_scan_go bs p tlen rem acc ≡ none
+unfolding madt_scan_go
+madt_scan_step_short bs p tlen zero acc hr hp hs = grind_qf
+madt_scan_step_short bs p tlen (suc r) acc hr hp hs = grind_qf
+
+madt_scan_step_bad : (bs : List ℕ) → (p : ℕ) → (tlen : ℕ) → (rem : ℕ)
+  → (acc : List (ℕ × ℕ × ℕ × ℕ × ℕ)) → (0 < rem) → (p < tlen) → (2 ≤ tlen - p)
+  → ((idx_u8 bs (p + 1) < 2) ⊎ (tlen - p < idx_u8 bs (p + 1)))
+  → madt_scan_go bs p tlen rem acc ≡ none
+unfolding madt_scan_go
+madt_scan_step_bad bs p tlen zero acc hr hp h2 hb = grind_qf
+madt_scan_step_bad bs p tlen (suc r) acc hr hp h2 hb = grind_qf
+
+madt_scan_step_ok : (bs : List ℕ) → (p : ℕ) → (tlen : ℕ) → (rem : ℕ)
+  → (acc : List (ℕ × ℕ × ℕ × ℕ × ℕ)) → (0 < rem) → (p < tlen) → (2 ≤ tlen - p)
+  → (2 ≤ idx_u8 bs (p + 1)) → (idx_u8 bs (p + 1) ≤ tlen - p)
+  → madt_scan_go bs p tlen rem acc
+      ≡ madt_scan_go bs (p + idx_u8 bs (p + 1)) tlen (rem - 1)
+          (acc ++ (madt_entry_at bs p (idx_u8 bs p) (idx_u8 bs (p + 1)) ∷ []))
+unfolding madt_scan_go
+madt_scan_step_ok bs p tlen zero acc hr hp h2 hle1 hle2 = grind_qf
+madt_scan_step_ok bs p tlen (suc r) acc hr hp h2 hle1 hle2 = grind_qf
+
+mcfg_scan_step : (bs : List ℕ) → (i : ℕ) → (rem : ℕ)
+  → (acc : List (ℕ × ℕ × ℕ × ℕ)) → (0 < rem)
+  → mcfg_scan_go bs i rem acc
+      ≡ mcfg_scan_go bs (i + 1) (rem - 1)
+          (acc ++ ((le64_at bs (44 + i * 16), le16_at bs (44 + i * 16 + 8), idx_u8 bs (44 + i * 16 + 10), idx_u8 bs (44 + i * 16 + 11)) ∷ []))
+unfolding mcfg_scan_go
+mcfg_scan_step bs i zero acc hr = grind_qf
+mcfg_scan_step bs i (suc r) acc hr = grind_qf
+
+-- ── Function proofs ──────────────────────────────────────────────────────────
+
+pub checksum_prefix-loop-i-preserved : checksum_prefix-loop-i-preserved-goal {𝓁}
+checksum_prefix-loop-i-preserved known =
+  let hstep = sum_mod256_step known.args.data.now known.loop-i.i (known.args.count - known.loop-i.i) known.loop-i.sum (grind_qf) in
+  grind_qf
+
+pub checksum_prefix-returns : checksum_prefix-returns-goal {𝓁}
+unfolding sum_mod256_go
+checksum_prefix-returns known = grind_qf
+
+pub parse_madt_entries-loop-rem-init : parse_madt_entries-loop-rem-init-goal {𝓁}
+unfolding madt_map
+parse_madt_entries-loop-rem-init known = grind_qf
+
+pub parse_madt_entries-returns-then-pos-total_len : parse_madt_entries-returns-then-pos-total_len-goal {𝓁}
+parse_madt_entries-returns-then-pos-total_len known =
+  let hstop = madt_scan_step_stop known.args.madt.now known.loop-rem.pos known.total_len.result known.loop-rem.rem (madt_map known.loop-rem.entries) (grind_qf) (grind_qf) in
+  let hopt = madt_opt_some (madt_scan_go known.args.madt.now 44 (le32_at known.args.madt.now 4) (le32_at known.args.madt.now 4 - 44) []) (madt_map known.loop-rem.entries) (grind_qf) in
+  let hlen = len_madt_map known.loop-rem.entries in
+  let h1 : (madt_spec known.args.madt.now).0 ≡ 0 = grind_qf in
+  let h2 : length known.loop-rem.entries ≡ length (madt_spec known.args.madt.now).1 = grind_qf in
+  let h3 : (k : ℕ) → k < length known.loop-rem.entries →
+    elim (get_elem? known.loop-rem.entries k) [
+      | none ↦ ⊥
+      | some e ↦ get_elem? (madt_spec known.args.madt.now).1 k ≡ some (madt_tuple e)
+    ] = λ k hk.
+    let hget = get_elem_madt_map known.loop-rem.entries k hk in
+    grind_qf
+  in
+  (h1, h2, h3)
+
+pub parse_madt_entries-returns-then-total_len-lt2 : parse_madt_entries-returns-then-total_len-lt2-goal {𝓁}
+parse_madt_entries-returns-then-total_len-lt2 known =
+  let herr = madt_scan_step_short known.args.madt.now known.loop-rem.pos known.total_len.result known.loop-rem.rem (madt_map known.loop-rem.entries) (grind_qf) (grind_qf) (grind_qf) in
+  let hopt = madt_opt_none (madt_scan_go known.args.madt.now 44 (le32_at known.args.madt.now 4) (le32_at known.args.madt.now 4 - 44) []) (grind_qf) in
+  grind_qf
+
+pub parse_madt_entries-returns-then-total_len-elen : parse_madt_entries-returns-then-total_len-elen-goal {𝓁}
+parse_madt_entries-returns-then-total_len-elen known =
+  let herr = madt_scan_step_bad known.args.madt.now known.loop-rem.pos known.total_len.result known.loop-rem.rem (madt_map known.loop-rem.entries) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let hopt = madt_opt_none (madt_scan_go known.args.madt.now 44 (le32_at known.args.madt.now 4) (le32_at known.args.madt.now 4 - 44) []) (grind_qf) in
+  grind_qf
+
+pub parse_madt_entries-loop-rem-preserved : parse_madt_entries-loop-rem-preserved-goal {𝓁}
+parse_madt_entries-loop-rem-preserved known =
+  let hok = madt_scan_step_ok known.args.madt.now known.loop-rem.pos known.total_len.result known.loop-rem.rem (madt_map known.loop-rem.entries) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let hsnoc = madt_map_snoc known.loop-rem.entries known.after-if-etype-eq0.entry in
+  grind_qf
+
+pub parse_madt_entries-returns : parse_madt_entries-returns-goal {𝓁}
+unfolding madt_scan_go
+parse_madt_entries-returns known =
+  let hopt = madt_opt_some (madt_scan_go known.args.madt.now 44 (le32_at known.args.madt.now 4) (le32_at known.args.madt.now 4 - 44) []) (madt_map known.loop-rem.entries) (grind_qf) in
+  let hlen = len_madt_map known.loop-rem.entries in
+  let h1 : (madt_spec known.args.madt.now).0 ≡ 0 = grind_qf in
+  let h2 : length known.loop-rem.entries ≡ length (madt_spec known.args.madt.now).1 = grind_qf in
+  let h3 : (k : ℕ) → k < length known.loop-rem.entries →
+    elim (get_elem? known.loop-rem.entries k) [
+      | none ↦ ⊥
+      | some e ↦ get_elem? (madt_spec known.args.madt.now).1 k ≡ some (madt_tuple e)
+    ] = λ k hk.
+    let hget = get_elem_madt_map known.loop-rem.entries k hk in
+    grind_qf
+  in
+  (h1, h2, h3)
+
+pub parse_mcfg_entries-loop-i-init : parse_mcfg_entries-loop-i-init-goal {𝓁}
+unfolding mcfg_map
+parse_mcfg_entries-loop-i-init known = grind_qf
+
+pub parse_mcfg_entries-loop-i-preserved : parse_mcfg_entries-loop-i-preserved-goal {𝓁}
+parse_mcfg_entries-loop-i-preserved known =
+  let hstep = mcfg_scan_step known.args.mcfg.now known.loop-i.i (known.count.result - known.loop-i.i) (mcfg_map known.loop-i.entries) (grind_qf) in
+  let e : McfgEntry = record { base_addr = known.rd64.result; segment_group = known.rd16.result; start_bus = known.element-mcfg.value; end_bus = known.element-mcfg-2.value; } in
+  let hsnoc = mcfg_map_snoc known.loop-i.entries e in
+  grind_qf
+
+pub parse_mcfg_entries-returns : parse_mcfg_entries-returns-goal {𝓁}
+unfolding mcfg_scan_go
+parse_mcfg_entries-returns known =
+  let hlen = len_mcfg_map known.loop-i.entries in
+  let h1 : (mcfg_spec known.args.mcfg.now).0 ≡ 0 = grind_qf in
+  let h2 : length known.loop-i.entries ≡ length (mcfg_spec known.args.mcfg.now).1 = grind_qf in
+  let h3 : (k : ℕ) → k < length known.loop-i.entries →
+    elim (get_elem? known.loop-i.entries k) [
+      | none ↦ ⊥
+      | some e ↦ get_elem? (mcfg_spec known.args.mcfg.now).1 k ≡ some (mcfg_tuple e)
+    ] = λ k hk.
+    let hget = get_elem_mcfg_map known.loop-i.entries k hk in
+    grind_qf
+  in
+  (h1, h2, h3)

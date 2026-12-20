@@ -1,0 +1,175 @@
+#![targets("x86_64-linux")]
+
+use btree_map::BTreeMap;
+use std::time::Instant;
+
+const ITERS_SMALL: u64 = 200000;
+const ITERS_MED: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_insert() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let mut m = BTreeMap::new();
+        let k = (i as u64) % 1000;
+        let v = (i as u64) ^ 0x5555;
+        match m.insert(k, v) {
+            Some(old) => acc = acc.wrapping_add(old),
+            None => acc = acc.wrapping_add(1),
+        }
+        let _ = m.len();
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("insert", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_get() {
+    let mut m = BTreeMap::new();
+    for i in 0..100u64 {
+        let _ = m.insert(i * 10, i);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let k = (i as u64) % 1000;
+        match m.get(k) {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("get", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_lower_bound() {
+    let mut m = BTreeMap::new();
+    for i in 0..100u64 {
+        let _ = m.insert(i * 10, i);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let k = (i as u64) % 1000;
+        let idx = m.lower_bound(k);
+        acc = acc.wrapping_add(idx as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lower_bound", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_upper_bound() {
+    let mut m = BTreeMap::new();
+    for i in 0..100u64 {
+        let _ = m.insert(i * 10, i);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let k = (i as u64) % 1000;
+        let idx = m.upper_bound(k);
+        acc = acc.wrapping_add(idx as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("upper_bound", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+fn bench_range_count() {
+    let mut m = BTreeMap::new();
+    for i in 0..100u64 {
+        let _ = m.insert(i * 10, i);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MED {
+        let lo = (i as u64) % 900;
+        let hi = lo + (i as u64) % 100 + 1;
+        let cnt = m.range_count(lo, hi);
+        acc = acc.wrapping_add(cnt as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("range_count", ns, ITERS_MED);
+}
+
+#[unconfined]
+fn bench_remove() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MED {
+        let mut m = BTreeMap::new();
+        for j in 0..50u64 {
+            let _ = m.insert(j * 10, j);
+        }
+        let k = (i as u64) % 500;
+        match m.remove(k) {
+            Some(old) => acc = acc.wrapping_add(old),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("remove", ns, ITERS_MED);
+}
+
+#[unconfined]
+fn bench_is_sorted() {
+    let mut m = BTreeMap::new();
+    for i in 0..100u64 {
+        let _ = m.insert(i * 10, i);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SMALL {
+        let v = m.is_sorted();
+        acc = acc.wrapping_add(if v { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_sorted", ns, ITERS_SMALL);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_insert();
+    bench_get();
+    bench_lower_bound();
+    bench_upper_bound();
+    bench_range_count();
+    bench_remove();
+    bench_is_sorted();
+}

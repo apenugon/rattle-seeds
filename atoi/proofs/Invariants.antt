@@ -1,0 +1,32 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.atoi.crate.given use
+    parse_u64_from_off-given,
+    parse_hex_u64-given
+from Rattle.atoi.specs use
+    parse_u64_go, parse_hex_go
+from std.Path use ◌≡◌
+
+abbrev pub parse_u64_from_off : parse_u64_from_off-given {𝓁, _}
+parse_u64_from_off = record {
+  loop-i = λ now.
+    (now.args.start ≤ now.i)
+    × (now.i ≤ now.n)
+    × (parse_u64_go now.args.src.now now.acc now.i (now.n - now.i)
+        ≡ parse_u64_go now.args.src.now 0 now.args.start (now.n - now.args.start));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_hex_u64 : parse_hex_u64-given {𝓁, _}
+parse_hex_u64 = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (parse_hex_go now.args.src.now now.acc now.i (now.n - now.i)
+        ≡ parse_hex_go now.args.src.now 0 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}

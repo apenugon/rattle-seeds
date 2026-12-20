@@ -1,60 +1,69 @@
 # crc32c
 
-Formally verified Castagnoli CRC-32C checksum (NVMe, ext4, Btrfs, iSCSI, RocksDB) using zero-axiom Slicing-by-16.
+Formally verified Castagnoli CRC-32C checksum (NVMe, ext4, Btrfs, iSCSI, RocksDB) using zero-axiom Slicing-by-16, including LevelDB/gRPC mask & unmask. The fast 16-table implementation is proved *exactly equivalent* to the bit-by-bit reference for arbitrary-length inputs.
 
-```
+| | |
+|---|---|
+| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the bit-by-bit Castagnoli spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| Runtime | zero `unsafe`, zero panics |
+
+## Install
+
+```sh
 maraca add crc32c
 ```
 
-Part of [rattle-seeds](https://github.com/apenugon/rattle-seeds): zero-overhead, `#[total]` Rattle seeds
-for OS kernels, hypervisors, bootloaders, and device drivers, with every public function
-machine-checked in AnTT (`0` axioms, `0` proof holes).
-
-## Use cases
-
-- NVMe controllers: end-to-end data protection metadata (PI guard tag).
-- ext4 / Btrfs: block-group and inode checksums.
-- iSCSI & iSER digests, RocksDB/LevelDB/Snappy table checksums.
-- virtio-blk / network drivers and kernel storage stacks needing RFC 3720 CRC-32C.
-
-## Public API
-
-| Item | Description |
-| --- | --- |
-| `crc32c(&[u8]) -> u32` | one-shot Castagnoli CRC-32C (reversed poly `0x82F63B78`) |
-| `crc32c_update(running, &[u8]) -> u32` | extend an already-finalized checksum |
-| `crc32c_bytes_le(&[u8]) -> [u8; 4]` | little-endian encoding (on-disk formats) |
-| `Crc32c::new()` / `update(&[u8])` / `finalize()` | incremental hasher |
-| `crc32c_fold(state, &[u8]) -> u32` | verified Slicing-by-16 fold over raw state |
-| `crc_init()` / `crc_finalize(crc)` / `crc_step_byte(crc, byte)` | spec-step primitives |
-| `crc_bit_step(c)` / `crc_byte_bits(c)` | bit-level spec steps (LSB-first, RFC 3720) |
-| `mask(crc)` / `unmask(masked)` | LevelDB/RocksDB/gRPC masked-CRC convention |
-
-## Formal verification guarantees
-
-The complete mathematical Castagnoli specification lives in `specs/Lib.antt`
-(`poly_castagnoli`, `crc_bit_step`, `crc_byte_bits`, `crc_step_byte`, `crc_init`,
-`crc_finalize`, `crc32c_fold`, `crc32c_update_spec`, `crc32c_spec`, `crc32c_bytes_le_spec`,
-`ValidCrc32c`). The fast Slicing-by-16 table implementation is proved *exactly equivalent*
-to the bit-by-bit spec for arbitrary-length inputs:
-
-- `crc32c` / `crc32c_fold` ensure `result ≡ crc32c_spec data` (mathematical reference).
-- `finalize` / `mask` / `unmask` ensure `ValidCrc32c result` (`result < 2^32`).
-- `Crc32c::update` ensures stepwise `crc32c_fold` equivalence (compositionality).
-- RFC 3720 test vectors ("123456789" → `0xE3069283`) pin conformance.
-
-**100% of public functions functionally verified — `0` axioms, `0` proof holes, zero panics.**
-
-## Quick usage
-
-```rust
-assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-let mut h = Crc32c::new();
-h.update(&block_a);
-h.update(&block_b);
-let guard = h.finalize();       // NVMe PI guard tag
+```toml
+[dependencies]
+crc32c = "0.2.0"
 ```
 
-## License
+## Proven API (`specs/Lib.antt`)
 
-Apache-2.0. See [LICENSE](LICENSE).
+Reversed polynomial pinned exactly: `poly_castagnoli = 0x82F63B78`; `init = xorout = 0xFFFFFFFF`. `ValidCrc32c c` means `c < 2^32`.
+
+| Function | Proven property |
+|---|---|
+| `crc_bit_step(c) -> u32` | equals `crc_bit_step`: LSB-first step `c & 1 ? (c >> 1) ^ poly : c >> 1` |
+| `crc_byte_bits(c) -> u32` | equals `crc_byte_bits`: 8 composed bit steps |
+| `crc_step_byte(crc, byte) -> u32` | equals `crc_step_byte`: byte-level CRC step `crc_byte_bits(crc ^ byte)` |
+| `crc_init() -> u32` | equals `crc_init`: `0xFFFFFFFF` |
+| `crc_finalize(crc) -> u32` | equals `crc_finalize`: `crc ^ 0xFFFFFFFF` |
+| `crc32c_fold(state, data) -> u32` | verified Slicing-by-16 fold, equal to spec `crc32c_fold` |
+| `Crc32c::new()` | initial state `crc_init()` |
+| `Crc32c::update(&data)` | stepwise `crc32c_fold` compositionality |
+| `Crc32c::finalize()` | equals `crc_finalize state` |
+| `crc32c_update(running, data) -> u32` | equals `crc32c_update_spec`: extend a finalized checksum |
+| `crc32c(data) -> u32` | equals `crc32c_spec`: full one-shot CRC-32C |
+| `crc32c_bytes_le(data) -> [u8; 4]` | equals `crc32c_bytes_le_spec`: little-endian on-disk encoding |
+| `mask(crc) -> u32` | equals `crc32c_mask_spec`: `(rotate_right 15 + 0xA282EAD8) % 2^32` (LevelDB / RocksDB / gRPC) |
+| `unmask(masked) -> u32` | equals `crc32c_unmask_spec`: inverse of `mask` |
+
+## Usage
+
+```rust
+use crc32c::{Crc32c, crc32c, mask, unmask};
+
+// RFC 3720 check vector
+assert_eq!(crc32c(b"123456789"), 0xE306_9283);
+
+// Incremental hasher matches one-shot
+let mut h = Crc32c::new();
+h.update(b"1234");
+h.update(b"56789");
+assert_eq!(h.finalize(), crc32c(b"123456789"));
+
+// LevelDB / RocksDB / gRPC mask convention
+let raw = crc32c(b"hello");
+let m = mask(raw);
+assert_eq!(unmask(m), raw);
+```
+
+## Verify
+
+```sh
+maraca shake --mutate              # 100% proof-level mutation kill rate
+maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+```

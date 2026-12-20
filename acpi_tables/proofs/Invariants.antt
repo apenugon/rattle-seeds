@@ -1,0 +1,64 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.acpi_tables.crate.given use
+    checksum_prefix-given,
+    parse_madt_entries-given,
+    parse_mcfg_entries-given
+from Rattle.acpi_tables.types use MadtEntry, McfgEntry
+from Rattle.acpi_tables.specs use
+    sum_mod256_go, madt_scan_go, mcfg_scan_go
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub madt_tuple : MadtEntry → ℕ × ℕ × ℕ × ℕ × ℕ
+madt_tuple e = elim e [
+  | MadtEntry.LocalApic acpi_uid apic_id flags ↦ (0, acpi_uid, apic_id, flags, 0)
+  | MadtEntry.IoApic io_apic_id addr gsi_base ↦ (1, io_apic_id, addr, gsi_base, 0)
+  | MadtEntry.InterruptOverride bus irq gsi flags ↦ (2, bus, irq, gsi, flags)
+  | MadtEntry.LocalX2Apic x2apic_id flags acpi_uid ↦ (9, x2apic_id, flags, acpi_uid, 0)
+  | MadtEntry.Other entry_type length ↦ (255, entry_type, length, 0, 0)
+]
+
+unfoldable pub madt_map : List MadtEntry → List (ℕ × ℕ × ℕ × ℕ × ℕ)
+madt_map [] = []
+madt_map (x ∷ xs) = madt_tuple x ∷ madt_map xs
+
+abbrev pub mcfg_tuple : McfgEntry → ℕ × ℕ × ℕ × ℕ
+mcfg_tuple e = (e.base_addr, e.segment_group, e.start_bus, e.end_bus)
+
+unfoldable pub mcfg_map : List McfgEntry → List (ℕ × ℕ × ℕ × ℕ)
+mcfg_map [] = []
+mcfg_map (x ∷ xs) = mcfg_tuple x ∷ mcfg_map xs
+
+abbrev pub checksum_prefix : checksum_prefix-given {𝓁, _}
+checksum_prefix = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.count)
+    × (sum_mod256_go now.args.data.now now.i (now.args.count - now.i) now.sum
+        ≡ sum_mod256_go now.args.data.now 0 now.args.count 0);
+  loop-i-measure = λ now. now.args.count - now.i;
+}
+
+abbrev pub parse_madt_entries : parse_madt_entries-given {𝓁, _}
+parse_madt_entries = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.total_len - 44)
+    × (now.pos ≤ now.total_len)
+    × (madt_scan_go now.args.madt.now now.pos now.total_len now.rem (madt_map now.entries)
+        ≡ madt_scan_go now.args.madt.now 44 now.total_len (now.total_len - 44) []);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub parse_mcfg_entries : parse_mcfg_entries-given {𝓁, _}
+parse_mcfg_entries = record {
+  loop-i = λ now.
+    (now.i ≤ now.count)
+    × (mcfg_scan_go now.args.mcfg.now now.i (now.count - now.i) (mcfg_map now.entries)
+        ≡ mcfg_scan_go now.args.mcfg.now 0 now.count []);
+  loop-i-measure = λ now. now.count - now.i;
+}

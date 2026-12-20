@@ -1,0 +1,160 @@
+#![targets("x86_64-linux")]
+
+use dotenv::{is_valid_env_key, unescape_double_quoted, trim_unquoted_value, parse_line, parse_dotenv, lookup_last};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+const ITERS_PARSE: u64 = 50000;
+const ITERS_LOOKUP: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_is_valid_env_key() {
+    let k0 = b"ABC";
+    let k1 = b"_test";
+    let k2 = b"FOO_BAR";
+    let k3 = b"a1b2c3";
+    let k4 = b"X";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let idx = (i % 5) as usize;
+        let key: &[u8] = if idx == 0 { k0.as_slice() } else if idx == 1 { k1.as_slice() } else if idx == 2 { k2.as_slice() } else if idx == 3 { k3.as_slice() } else { k4.as_slice() };
+        let v = is_valid_env_key(key);
+        acc = acc.wrapping_add(if v { 1 } else { 0 });
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_valid_env_key", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_unescape_double_quoted() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mut buf = [0u8; 32];
+        let len: usize = (i % 20) as usize + 1;
+        for j in 0..len {
+            buf[j] = ((i as usize + j) & 0xff) as u8;
+        }
+        match unescape_double_quoted(&buf[..len]) {
+            Some(v) => acc = acc.wrapping_add(v.len() as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("unescape_double_quoted", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_trim_unquoted_value() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mut buf = [0u8; 48];
+        let len: usize = (i % 30) as usize + 1;
+        for j in 0..len {
+            buf[j] = ((i as usize + j) & 0xff) as u8;
+        }
+        let v = trim_unquoted_value(&buf[..len]);
+        acc = acc.wrapping_add(v.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("trim_unquoted_value", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_line() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE {
+        let mut buf = [0u8; 64];
+        let len: usize = (i % 40) as usize + 1;
+        for j in 0..len {
+            buf[j] = ((i as usize + j) & 0xff) as u8;
+        }
+        match parse_line(&buf[..len]) {
+            Some(Some((_k, v))) => acc = acc.wrapping_add(v.len() as u64),
+            Some(None) => acc = acc.wrapping_add(1),
+            None => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_line", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_parse_dotenv() {
+    let doc = b"KEY1=val1\nKEY2=val2\n# comment\nKEY3=val3\n";
+    let doc_len = 40usize;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE {
+        let mut buf = [0u8; 64];
+        let len: usize = (i as usize) % doc_len;
+        for j in 0..len {
+            buf[j] = if j < doc.len() { doc[j] } else { 0 };
+        }
+        match parse_dotenv(&buf[..len]) {
+            Some((keys, _)) => acc = acc.wrapping_add(keys.len() as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_dotenv", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_lookup_last() {
+    let keys = vec![b"KEY1".to_vec(), b"KEY2".to_vec(), b"KEY3".to_vec(), b"KEY4".to_vec()];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LOOKUP {
+        let target: &[u8] = if i % 2 == 0 { b"KEY3".as_slice() } else { b"KEY5" };
+        match lookup_last(keys.as_slice(), target) {
+            Some(idx) => acc = acc.wrapping_add(idx as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lookup_last", ns, ITERS_LOOKUP);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_is_valid_env_key();
+    bench_unescape_double_quoted();
+    bench_trim_unquoted_value();
+    bench_parse_line();
+    bench_parse_dotenv();
+    bench_lookup_last();
+}

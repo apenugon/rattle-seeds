@@ -1,12 +1,179 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from std.List use List, [], ◌∷◌
-from std.Path use ◌≡◌
+-- Complete mathematical specification for `acpi_tables` v0.2.0:
+--   1. Exact ACPI byte-sum modulo 256 (`acpi_checksum_spec`, `verify_checksum_spec`)
+--   2. Exact RSDP v1/v2 parser (`parse_rsdp_spec`)
+--   3. Exact 36-byte SDT header parser (`parse_sdt_spec`)
+--   4. Exact MADT ("APIC") & MCFG ("MCFG") table entry parsers (`parse_madt_spec`, `parse_mcfg_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
 
 abbrev pub ValidByte : ℕ → Type 0
 ValidByte b = b < 256
 
 abbrev pub MinSdtLen : ℕ
 MinSdtLen = 36
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub le16_at : List ℕ → ℕ → ℕ
+le16_at bs o = idx_u8 bs o + idx_u8 bs (o + 1) * 256
+
+abbrev pub le32_at : List ℕ → ℕ → ℕ
+le32_at bs o =
+  idx_u8 bs o
+  + idx_u8 bs (o + 1) * 256
+  + idx_u8 bs (o + 2) * 65536
+  + idx_u8 bs (o + 3) * 16777216
+
+abbrev pub le64_at : List ℕ → ℕ → ℕ
+le64_at bs o =
+  idx_u8 bs o
+  + idx_u8 bs (o + 1) * 256
+  + idx_u8 bs (o + 2) * 65536
+  + idx_u8 bs (o + 3) * 16777216
+  + idx_u8 bs (o + 4) * 4294967296
+  + idx_u8 bs (o + 5) * 1099511627776
+  + idx_u8 bs (o + 6) * 281474976710656
+  + idx_u8 bs (o + 7) * 72057594037927936
+
+-- Exact ACPI checksum: sum of `bs[i..i+rem]` modulo 256
+unfoldable pub sum_mod256_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+sum_mod256_go _ _ zero acc = acc
+sum_mod256_go bs i (suc rem) acc =
+  sum_mod256_go bs (i + 1) rem ((acc + idx_u8 bs i) % 256)
+
+abbrev pub acpi_checksum_range : List ℕ → ℕ → ℕ
+acpi_checksum_range bs count = sum_mod256_go bs 0 count 0
+
+abbrev pub acpi_checksum_spec : List ℕ → ℕ
+acpi_checksum_spec bs = acpi_checksum_range bs (length bs)
+
+abbrev pub verify_checksum_spec : List ℕ → Bool
+verify_checksum_spec bs = eqb (acpi_checksum_spec bs) 0
+
+-- Exact "RSD PTR " signature check (8 bytes: 82 83 68 32 80 84 82 32)
+abbrev pub has_rsdp_sig : List ℕ → Bool
+has_rsdp_sig bs =
+  eqb (idx_u8 bs 0) 82 && eqb (idx_u8 bs 1) 83 && eqb (idx_u8 bs 2) 68 && eqb (idx_u8 bs 3) 32
+  && eqb (idx_u8 bs 4) 80 && eqb (idx_u8 bs 5) 84 && eqb (idx_u8 bs 6) 82 && eqb (idx_u8 bs 7) 32
+
+-- Exact RSDP status tag: 0=Ok, 1=TooShort, 2=InvalidSignature, 3=InvalidChecksum, 4=InvalidLength
+abbrev pub rsdp_tag : List ℕ → ℕ
+rsdp_tag bs =
+  let n = length bs in
+  cond (ltb n 20) 1
+    (cond (has_rsdp_sig bs)
+      (cond (eqb (acpi_checksum_range bs 20) 0)
+        (let rev = idx_u8 bs 15 in
+         cond (leb 2 rev)
+           (cond (ltb n 36) 1
+             (let len = le32_at bs 20 in
+              cond (ltb len 36 || ltb n len) 4
+                (cond (eqb (acpi_checksum_range bs len) 0) 0 3)))
+           0)
+        3)
+      2)
+
+abbrev pub rsdp_oem_spec : List ℕ → List ℕ
+rsdp_oem_spec bs =
+  idx_u8 bs 9 ∷ idx_u8 bs 10 ∷ idx_u8 bs 11 ∷ idx_u8 bs 12 ∷ idx_u8 bs 13 ∷ idx_u8 bs 14 ∷ []
+
+abbrev pub rsdp_xsdt_spec : List ℕ → ℕ
+rsdp_xsdt_spec bs = cond (leb 2 (idx_u8 bs 15)) (le64_at bs 24) 0
+
+-- Exact SDT header status tag: 0=Ok, 1=TooShort, 3=InvalidChecksum, 4=InvalidLength
+abbrev pub sdt_tag : List ℕ → ℕ
+sdt_tag bs =
+  let n = length bs in
+  cond (ltb n 36) 1
+    (let len = le32_at bs 4 in
+     cond (ltb len 36 || ltb n len) 4
+       (cond (eqb (acpi_checksum_range bs len) 0) 0 3))
+
+abbrev pub sdt_sig_spec : List ℕ → List ℕ
+sdt_sig_spec bs = idx_u8 bs 0 ∷ idx_u8 bs 1 ∷ idx_u8 bs 2 ∷ idx_u8 bs 3 ∷ []
+
+abbrev pub sdt_oem_spec : List ℕ → List ℕ
+sdt_oem_spec bs =
+  idx_u8 bs 10 ∷ idx_u8 bs 11 ∷ idx_u8 bs 12 ∷ idx_u8 bs 13 ∷ idx_u8 bs 14 ∷ idx_u8 bs 15 ∷ []
+
+abbrev pub has_sig4 : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+has_sig4 bs c0 c1 c2 c3 =
+  eqb (idx_u8 bs 0) c0 && eqb (idx_u8 bs 1) c1 && eqb (idx_u8 bs 2) c2 && eqb (idx_u8 bs 3) c3
+
+-- Decoded MADT entry tuple: `(kind, a, b, c, d)`
+--   kind=0 LocalApic(uid, apic_id, flags, 0)
+--   kind=1 IoApic(io_id, addr, gsi_base, 0)
+--   kind=2 InterruptOverride(bus, irq, gsi, flags)
+--   kind=9 LocalX2Apic(x2apic_id, flags, uid, 0)
+--   kind=255 Other(entry_type, length, 0, 0)
+abbrev pub madt_entry_at : List ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ × ℕ × ℕ
+madt_entry_at bs p etype elen =
+  cond (eqb etype 0 && leb 8 elen)
+    (0, idx_u8 bs (p + 2), idx_u8 bs (p + 3), le32_at bs (p + 4), 0)
+    (cond (eqb etype 1 && leb 12 elen)
+      (1, idx_u8 bs (p + 2), le32_at bs (p + 4), le32_at bs (p + 8), 0)
+      (cond (eqb etype 2 && leb 10 elen)
+        (2, idx_u8 bs (p + 2), idx_u8 bs (p + 3), le32_at bs (p + 4), le16_at bs (p + 8))
+        (cond (eqb etype 9 && leb 16 elen)
+          (9, le32_at bs (p + 4), le32_at bs (p + 8), le32_at bs (p + 12), 0)
+          (255, etype, elen, 0, 0))))
+
+unfoldable pub madt_scan_go : List ℕ → ℕ → ℕ → ℕ → List (ℕ × ℕ × ℕ × ℕ × ℕ) → Option (List (ℕ × ℕ × ℕ × ℕ × ℕ))
+madt_scan_go _ _ _ zero acc = some acc
+madt_scan_go bs p total_len (suc rem) acc =
+  cond (leb total_len p)
+    (some acc)
+    (cond (ltb (total_len - p) 2)
+      none
+      (let etype = idx_u8 bs p in
+       let elen = idx_u8 bs (p + 1) in
+       cond (ltb elen 2 || ltb (total_len - p) elen)
+         none
+         (madt_scan_go bs (p + elen) total_len rem (acc ++ (madt_entry_at bs p etype elen ∷ [])))))
+
+-- Full MADT status: `0=Ok(entries)`, `1..4=Error tag`
+abbrev pub madt_spec : List ℕ → ℕ × List (ℕ × ℕ × ℕ × ℕ × ℕ)
+madt_spec bs =
+  let st = sdt_tag bs in
+  cond (eqb st 0)
+    (cond (has_sig4 bs 65 80 73 67) -- "APIC"
+      (let total_len = le32_at bs 4 in
+       cond (ltb total_len 44)
+         (4, [])
+         (elim (madt_scan_go bs 44 total_len (total_len - 44) []) [
+           | none ↦ (4, [])
+           | some es ↦ (0, es)
+         ]))
+      (2, []))
+    (st, [])
+
+-- MCFG entry tuple: `(base_addr, segment_group, start_bus, end_bus)`
+unfoldable pub mcfg_scan_go : List ℕ → ℕ → ℕ → List (ℕ × ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ × ℕ)
+mcfg_scan_go _ _ zero acc = acc
+mcfg_scan_go bs i (suc rem) acc =
+  let off = 44 + i * 16 in
+  let e : ℕ × ℕ × ℕ × ℕ = (le64_at bs off, le16_at bs (off + 8), idx_u8 bs (off + 10), idx_u8 bs (off + 11)) in
+  mcfg_scan_go bs (i + 1) rem (acc ++ (e ∷ []))
+
+abbrev pub mcfg_spec : List ℕ → ℕ × List (ℕ × ℕ × ℕ × ℕ)
+mcfg_spec bs =
+  let st = sdt_tag bs in
+  cond (eqb st 0)
+    (cond (has_sig4 bs 77 67 70 71) -- "MCFG"
+      (let total_len = le32_at bs 4 in
+       cond (ltb total_len 44)
+         (4, [])
+         (0, mcfg_scan_go bs 0 ((total_len - 44) / 16) []))
+      (2, []))
+    (st, [])

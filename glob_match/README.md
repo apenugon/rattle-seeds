@@ -1,26 +1,62 @@
-# `glob_match`
+# glob_match
 
-Formally verified, **zero-ReDoS O(P·T)** dynamic-programming wildcard glob matcher (`*`, `?`), glob escaper, and prefix/suffix matcher for Rattle.
+Formally verified, zero-ReDoS O(P·T) backward dynamic-programming wildcard glob matcher (`*`, `?`) with glob escaper and prefix/suffix matcher. Machine-checked equivalent to the nondeterministic existential-suffix spec.
 
-## Highlights
+| | |
+|---|---|
+| Verification | **100% `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| Runtime | zero `unsafe`; guaranteed O(P·T) time, O(T) memory — immune to catastrophic backtracking |
 
-- **6/6 `full_spec ★` — Fully Spec-Verified** (`0` axioms, `0` proof holes, **`100.0%` proof-mutation kill rate** via `maraca shake --mutate`).
-- **Backward DP mathematically proved equivalent to the nondeterministic recursive glob spec:**
-  - `match_glob(pat, text)` executes in guaranteed `O(P·T)` time and `O(T)` memory (immune to catastrophic backtracking / ReDoS, even on `*a*a*a*a*a*a*a*a*b` over 100 `'a'`s!) and is machine-checked by AnTT to equal `glob_match_spec pat.now text.now` — defined directly via the existential-suffix combinator `any_suffix`.
-  - `has_wildcard`, `is_literal`, `literal_prefix_len`, `escape_glob`, and `match_prefix_suffix` all carry exact value-level specs in `specs/Lib.antt`.
+## Install
 
-## Quick Start
+```sh
+maraca add glob_match
+```
 
 ```toml
-# maraca.toml
 [dependencies]
 glob_match = "0.1.0"
 ```
 
-```rust
-use glob_match::{escape_glob, match_glob};
+## Proven API (`specs/Lib.antt`)
 
-assert!(match_glob(b"src/*.rt", b"src/lib.rt"));
-assert!(!match_glob(b"*a*a*a*a*a*a*a*a*b", &[b'a'; 100]));
+Wildcard byte is `*` (42) or `?` (63). Escape byte is `\\` (92).
+
+| Function | Proven property |
+|---|---|
+| `has_wildcard(pat) -> bool` | equals `has_wildcard_spec`: true iff any byte is `*` or `?` |
+| `is_literal(pat) -> bool` | equals `is_literal_spec`: `!has_wildcard` |
+| `literal_prefix_len(pat) -> usize` | equals `literal_prefix_len_spec`: index of first wildcard, or `len(pat)` |
+| `escape_glob(text) -> Vec<u8>` | equals `escape_glob_spec`: every `*`, `?`, `\` prefixed with `\` |
+| `match_glob(pat, text) -> bool` | equals `glob_match_spec`: backward DP equivalent to existential-suffix `any_suffix`; `*` matches 0+ bytes, `?` matches 1 byte, otherwise exact equality |
+| `match_prefix_suffix(pre, suf, text) -> bool` | equals `match_prefix_suffix_spec`: `len(pre) + len(suf) ≤ len(text)` and exact prefix & suffix slice equality (non-overlapping) |
+
+## Usage
+
+```rust
+use glob_match::{escape_glob, literal_prefix_len, match_glob, match_prefix_suffix};
+
+assert!(match_glob(b"*.txt", b"readme.txt"));
+assert!(match_glob(b"src/*.c", b"src/main.c"));
+assert!(!match_glob(b"src/*.c", b"src/"));
+assert!(match_glob(b"a?c", b"axc"));
+
+// Adversarial ReDoS pattern: finishes in microseconds thanks to O(P*T) DP
+let text100 = [b'a'; 100];
+assert!(!match_glob(b"*a*a*a*a*a*a*a*a*b", &text100));
+
 assert_eq!(escape_glob(b"a*b?").as_slice(), b"a\\*b\\?");
+assert_eq!(literal_prefix_len(b"file?.txt"), 4);
+
+assert!(match_prefix_suffix(b"pre", b"suf", b"prefixsuf"));
+assert!(!match_prefix_suffix(b"abc", b"xyz", b"abxyz")); // overlapping
+```
+
+## Verify
+
+```sh
+maraca shake --mutate              # 100% proof-level mutation kill rate
+maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
 ```

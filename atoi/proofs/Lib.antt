@@ -1,4 +1,443 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget, ◌↔◌
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.atoi.crate.needs use
+    parse_8_digits_swar_at-returns-then-wrapping_add-ascii0-goal,
+    parse_8_digits_swar_at-returns-goal,
+    parse_8_digits_swar_at-returns-clause-unnamed-2-goal,
+    parse_u64_from_off-returns-in-None-goal,
+    parse_u64_from_off-returns-in-None-2-goal,
+    parse_u64_from_off-loop-i-init-goal,
+    parse_u64_from_off-returns-then-b-gt57-goal,
+    parse_u64_from_off-returns-then-d-gt5-goal,
+    parse_u64_from_off-loop-i-preserved-goal,
+    parse_u64_from_off-returns-goal,
+    parse_hex_u64-returns-else-b-ge65-goal,
+    parse_hex_u64-returns-then-acc-gt1152921504606846975-goal,
+    parse_hex_u64-loop-i-preserved-goal,
+    parse_hex_u64-returns-goal
+from Rattle.atoi.specs use
+    U64_MAX_SPEC, idx_u8, is_dec_digit, dec_val8, all_dec8,
+    parse_u64_go, hex_digit_val, parse_hex_go
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one,
+    bit_and-le_right, mul-two-pow-bit_or, bit_or_comm, two-pow-pos
+from native.Bool use leb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use none, some
+from std.Path use ◌≡◌, ◌∙◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Generic lane-splitting law for `bit_and` across a `2^k` boundary:
+-- `bit_and (ahi * 2^k + alo) (mhi * 2^k + mlo) = bit_and ahi mhi * 2^k + bit_and alo mlo`
+bit_and_lane : (k ahi alo mhi mlo : ℕ) → alo < 2 ^ k → mlo < 2 ^ k
+  → bit_and (ahi * 2 ^ k + alo) (mhi * 2 ^ k + mlo) ≡ bit_and ahi mhi * 2 ^ k + bit_and alo mlo
+bit_and_lane k ahi alo mhi mlo ha hm =
+  let hp = two-pow-pos k in
+  let hd = bit_and-div-two-pow k (ahi * 2 ^ k + alo) (mhi * 2 ^ k + mlo) in
+  let hr = bit_and-mod-two-pow k (ahi * 2 ^ k + alo) (mhi * 2 ^ k + mlo) in
+  let hle = bit_and-le_right alo mlo in
+  let hdiv_a : (ahi * 2 ^ k + alo) / 2 ^ k ≡ ahi = grind (hp, ha) in
+  let hmod_a : (ahi * 2 ^ k + alo) % 2 ^ k ≡ alo = grind (hp, ha) in
+  let hdiv_m : (mhi * 2 ^ k + mlo) / 2 ^ k ≡ mhi = grind (hp, hm) in
+  let hmod_m : (mhi * 2 ^ k + mlo) % 2 ^ k ≡ mlo = grind (hp, hm) in
+  grind (hp, ha, hm, hd, hr, hle, hdiv_a, hmod_a, hdiv_m, hmod_m)
+
+-- Specialized 8-bit, 16-bit, and 32-bit lane splitters
+bit_and_b8 : (ahi alo mhi mlo : ℕ) → alo < 256 → mlo < 256
+  → bit_and (ahi * 256 + alo) (mhi * 256 + mlo) ≡ bit_and ahi mhi * 256 + bit_and alo mlo
+bit_and_b8 ahi alo mhi mlo ha hm = bit_and_lane 8 ahi alo mhi mlo (grind only ha) (grind only hm)
+
+bit_and_b16 : (ahi alo mhi mlo : ℕ) → alo < 65536 → mlo < 65536
+  → bit_and (ahi * 65536 + alo) (mhi * 65536 + mlo) ≡ bit_and ahi mhi * 65536 + bit_and alo mlo
+bit_and_b16 ahi alo mhi mlo ha hm = bit_and_lane 16 ahi alo mhi mlo (grind only ha) (grind only hm)
+
+bit_and_b32 : (ahi alo mhi mlo : ℕ) → alo < 4294967296 → mlo < 4294967296
+  → bit_and (ahi * 4294967296 + alo) (mhi * 4294967296 + mlo) ≡ bit_and ahi mhi * 4294967296 + bit_and alo mlo
+bit_and_b32 ahi alo mhi mlo ha hm = bit_and_lane 32 ahi alo mhi mlo (grind only ha) (grind only hm)
+
+-- Single-byte SWAR nibble identities:
+-- `bit_and b 240 = (b / 16) * 16` and `bit_and b 15 = b % 16`
+byte_hi_nibble : (b : ℕ) → b < 256 → bit_and b 240 ≡ (b / 16) * 16
+byte_hi_nibble b hb =
+  let h = bit_and_lane 4 (b / 16) (b % 16) 15 0 (grind) (grind) in
+  let h15 = bit_and-two-pow-sub-one 4 (b / 16) in
+  let h0 = bit_and-le_right (b % 16) 0 in
+  grind only (hb, h, h15, h0)
+
+byte_lo_nibble : (b : ℕ) → bit_and b 15 ≡ b % 16
+byte_lo_nibble b = bit_and-two-pow-sub-one 4 b
+
+-- Byte digit equivalence: `b < 256` satisfies `(b & 0xF0 == 0x30) && ((b + 6) & 0xF0 == 0x30)` iff `48 <= b <= 57`
+byte_swar_digit : (b : ℕ) → b < 256 →
+  ((bit_and b 240 ≡ 48) × (bit_and (b + 6) 240 ≡ 48)) ↔ ((48 ≤ b) × (b ≤ 57))
+byte_swar_digit b hb =
+  let h1 = byte_hi_nibble b hb in
+  let h2 = byte_hi_nibble (b + 6) in
+  grind only (hb, h1, h2)
+
+-- Pack 8 bytes with `bit_or` equals polynomial in base 256
+pack8_eq_poly : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+  → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256
+  → bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or b0 (b1 * 256)) (b2 * 65536)) (b3 * 16777216)) (b4 * 4294967296)) (b5 * 1099511627776)) (b6 * 281474976710656)) (b7 * 72057594037927936)
+    ≡ b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 + b7 * 72057594037927936
+pack8_eq_poly b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+  let o1 = bit_or_comm b0 (b1 * 256) ∙ mul-two-pow-bit_or 8 b1 b0 (grind only h0) in
+  let s1 = b0 + b1 * 256 in
+  let o2 = bit_or_comm s1 (b2 * 65536) ∙ mul-two-pow-bit_or 16 b2 s1 (grind only (h0, h1)) in
+  let s2 = s1 + b2 * 65536 in
+  let o3 = bit_or_comm s2 (b3 * 16777216) ∙ mul-two-pow-bit_or 24 b3 s2 (grind only (h0, h1, h2)) in
+  let s3 = s2 + b3 * 16777216 in
+  let o4 = bit_or_comm s3 (b4 * 4294967296) ∙ mul-two-pow-bit_or 32 b4 s3 (grind only (h0, h1, h2, h3)) in
+  let s4 = s3 + b4 * 4294967296 in
+  let o5 = bit_or_comm s4 (b5 * 1099511627776) ∙ mul-two-pow-bit_or 40 b5 s4 (grind only (h0, h1, h2, h3, h4)) in
+  let s5 = s4 + b5 * 1099511627776 in
+  let o6 = bit_or_comm s5 (b6 * 281474976710656) ∙ mul-two-pow-bit_or 48 b6 s5 (grind only (h0, h1, h2, h3, h4, h5)) in
+  let s6 = s5 + b6 * 281474976710656 in
+  let o7 = bit_or_comm s6 (b7 * 72057594037927936) ∙ mul-two-pow-bit_or 56 b7 s6 (grind only (h0, h1, h2, h3, h4, h5, h6)) in
+  grind only (o1, o2, o3, o4, o5, o6, o7)
+
+-- Bytewise `bit_and` of 8-byte polynomial with repeated byte mask `m < 256`
+poly8_and_mask : (b0 b1 b2 b3 b4 b5 b6 b7 m : ℕ)
+  → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256 → m < 256
+  → bit_and (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 + b7 * 72057594037927936)
+            (m + m * 256 + m * 65536 + m * 16777216 + m * 4294967296 + m * 1099511627776 + m * 281474976710656 + m * 72057594037927936)
+    ≡ bit_and b0 m
+      + bit_and b1 m * 256
+      + bit_and b2 m * 65536
+      + bit_and b3 m * 16777216
+      + bit_and b4 m * 4294967296
+      + bit_and b5 m * 1099511627776
+      + bit_and b6 m * 281474976710656
+      + bit_and b7 m * 72057594037927936
+poly8_and_mask b0 b1 b2 b3 b4 b5 b6 b7 m h0 h1 h2 h3 h4 h5 h6 h7 hm =
+  let a1 = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216 + b5 * 4294967296 + b6 * 1099511627776 + b7 * 281474976710656 in
+  let m1 = m + m * 256 + m * 65536 + m * 16777216 + m * 4294967296 + m * 1099511627776 + m * 281474976710656 in
+  let s0 = bit_and_b8 a1 b0 m1 m h0 hm in
+  let a2 = b2 + b3 * 256 + b4 * 65536 + b5 * 16777216 + b6 * 4294967296 + b7 * 1099511627776 in
+  let m2 = m + m * 256 + m * 65536 + m * 16777216 + m * 4294967296 + m * 1099511627776 in
+  let s1 = bit_and_b8 a2 b1 m2 m h1 hm in
+  let a3 = b3 + b4 * 256 + b5 * 65536 + b6 * 16777216 + b7 * 4294967296 in
+  let m3 = m + m * 256 + m * 65536 + m * 16777216 + m * 4294967296 in
+  let s2 = bit_and_b8 a3 b2 m3 m h2 hm in
+  let a4 = b4 + b5 * 256 + b6 * 65536 + b7 * 16777216 in
+  let m4 = m + m * 256 + m * 65536 + m * 16777216 in
+  let s3 = bit_and_b8 a4 b3 m4 m h3 hm in
+  let a5 = b5 + b6 * 256 + b7 * 65536 in
+  let m5 = m + m * 256 + m * 65536 in
+  let s4 = bit_and_b8 a5 b4 m5 m h4 hm in
+  let a6 = b6 + b7 * 256 in
+  let m6 = m + m * 256 in
+  let s5 = bit_and_b8 a6 b5 m6 m h5 hm in
+  let s6 = bit_and_b8 b7 b6 m m h6 hm in
+  grind only (s0, s1, s2, s3, s4, s5, s6)
+
+-- Complete 64-bit SWAR 8-digit validation equivalence theorem
+swar8_check_iff : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+  → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256
+  → let val = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 + b7 * 72057594037927936 in
+    ((bit_and val 17361641481138401520 ≡ 3472328296227680304)
+     × (bit_and ((val + 434041037028460038) % 18446744073709551616) 17361641481138401520 ≡ 3472328296227680304))
+    ↔ (all_dec8 b0 b1 b2 b3 b4 b5 b6 b7 ≡ true)
+swar8_check_iff b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+  let hm = poly8_and_mask b0 b1 b2 b3 b4 b5 b6 b7 240 h0 h1 h2 h3 h4 h5 h6 h7 (grind) in
+  let c0 = byte_swar_digit b0 h0 in
+  let c1 = byte_swar_digit b1 h1 in
+  let c2 = byte_swar_digit b2 h2 in
+  let c3 = byte_swar_digit b3 h3 in
+  let c4 = byte_swar_digit b4 h4 in
+  let c5 = byte_swar_digit b5 h5 in
+  let c6 = byte_swar_digit b6 h6 in
+  let c7 = byte_swar_digit b7 h7 in
+  let l0 = bit_and-le_right b0 240 in
+  let l1 = bit_and-le_right b1 240 in
+  let l2 = bit_and-le_right b2 240 in
+  let l3 = bit_and-le_right b3 240 in
+  let l4 = bit_and-le_right b4 240 in
+  let l5 = bit_and-le_right b5 240 in
+  let l6 = bit_and-le_right b6 240 in
+  let l7 = bit_and-le_right b7 240 in
+  let e0 = byte_hi_nibble b0 h0 in
+  let e1 = byte_hi_nibble b1 h1 in
+  let e2 = byte_hi_nibble b2 h2 in
+  let e3 = byte_hi_nibble b3 h3 in
+  let e4 = byte_hi_nibble b4 h4 in
+  let e5 = byte_hi_nibble b5 h5 in
+  let e6 = byte_hi_nibble b6 h6 in
+  let e7 = byte_hi_nibble b7 h7 in
+  ( λ p.
+      let hhi : (b0 < 64) × (b1 < 64) × (b2 < 64) × (b3 < 64) × (b4 < 64) × (b5 < 64) × (b6 < 64) × (b7 < 64) =
+        grind only (p.0, hm, l0, l1, l2, l3, l4, l5, l6, l7, e0, e1, e2, e3, e4, e5, e6, e7) in
+      let hm2 = poly8_and_mask (b0 + 6) (b1 + 6) (b2 + 6) (b3 + 6) (b4 + 6) (b5 + 6) (b6 + 6) (b7 + 6) 240
+        (grind only hhi) (grind only hhi) (grind only hhi) (grind only hhi)
+        (grind only hhi) (grind only hhi) (grind only hhi) (grind only hhi) (grind) in
+      let k0 = bit_and-le_right (b0 + 6) 240 in
+      let k1 = bit_and-le_right (b1 + 6) 240 in
+      let k2 = bit_and-le_right (b2 + 6) 240 in
+      let k3 = bit_and-le_right (b3 + 6) 240 in
+      let k4 = bit_and-le_right (b4 + 6) 240 in
+      let k5 = bit_and-le_right (b5 + 6) 240 in
+      let k6 = bit_and-le_right (b6 + 6) 240 in
+      let k7 = bit_and-le_right (b7 + 6) 240 in
+      grind only (p, hhi, hm, hm2, c0, c1, c2, c3, c4, c5, c6, c7, l0, l1, l2, l3, l4, l5, l6, l7, k0, k1, k2, k3, k4, k5, k6, k7),
+    λ ha.
+      let hm2 = poly8_and_mask (b0 + 6) (b1 + 6) (b2 + 6) (b3 + 6) (b4 + 6) (b5 + 6) (b6 + 6) (b7 + 6) 240
+        (grind only ha) (grind only ha) (grind only ha) (grind only ha)
+        (grind only ha) (grind only ha) (grind only ha) (grind only ha) (grind) in
+      grind only (ha, hm, hm2, c0, c1, c2, c3, c4, c5, c6, c7) )
+
+-- Complete 64-bit SWAR 3-multiplication decimal fold theorem!
+swar8_fold_eq : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+  → 48 ≤ b0 → b0 ≤ 57 → 48 ≤ b1 → b1 ≤ 57 → 48 ≤ b2 → b2 ≤ 57 → 48 ≤ b3 → b3 ≤ 57
+  → 48 ≤ b4 → b4 ≤ 57 → 48 ≤ b5 → b5 ≤ 57 → 48 ≤ b6 → b6 ≤ 57 → 48 ≤ b7 → b7 ≤ 57
+  → let val = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 + b7 * 72057594037927936 in
+    let d = bit_and val 1085102592571150095 in
+    let p2 = (((bit_and d 71777214294589695) * 10) % 18446744073709551616 + bit_and (d / 256) 71777214294589695) % 18446744073709551616 in
+    let p4 = (((bit_and p2 281470681808895) * 100) % 18446744073709551616 + bit_and (p2 / 65536) 281470681808895) % 18446744073709551616 in
+    let p8 = (((bit_and p4 4294967295) * 10000) % 18446744073709551616 + p4 / 4294967296) % 18446744073709551616 in
+    p8 ≡ dec_val8 b0 b1 b2 b3 b4 b5 b6 b7
+swar8_fold_eq b0 b1 b2 b3 b4 b5 b6 b7 l0 u0 l1 u1 l2 u2 l3 u3 l4 u4 l5 u5 l6 u6 l7 u7 =
+  let hd = poly8_and_mask b0 b1 b2 b3 b4 b5 b6 b7 15 (grind only u0) (grind only u1) (grind only u2) (grind only u3) (grind only u4) (grind only u5) (grind only u6) (grind only u7) (grind) in
+  let n0 = byte_lo_nibble b0 in
+  let n1 = byte_lo_nibble b1 in
+  let n2 = byte_lo_nibble b2 in
+  let n3 = byte_lo_nibble b3 in
+  let n4 = byte_lo_nibble b4 in
+  let n5 = byte_lo_nibble b5 in
+  let n6 = byte_lo_nibble b6 in
+  let n7 = byte_lo_nibble b7 in
+  let d0 = b0 - 48 in
+  let d1 = b1 - 48 in
+  let d2 = b2 - 48 in
+  let d3 = b3 - 48 in
+  let d4 = b4 - 48 in
+  let d5 = b5 - 48 in
+  let d6 = b6 - 48 in
+  let d7 = b7 - 48 in
+  let val = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656 + b7 * 72057594037927936 in
+  let dv = d0 + d1 * 256 + d2 * 65536 + d3 * 16777216 + d4 * 4294967296 + d5 * 1099511627776 + d6 * 281474976710656 + d7 * 72057594037927936 in
+  let hd_eq : bit_and val 1085102592571150095 ≡ dv =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, hd, n0, n1, n2, n3, n4, n5, n6, n7) in
+  -- Step 1: mask `0x00FF_00FF_00FF_00FF` on `dv` and `dv / 256`
+  let m2_a = bit_and_b16 (d2 + d3 * 256 + (d4 + d5 * 256) * 65536 + (d6 + d7 * 256) * 4294967296) (d0 + d1 * 256) (255 + 255 * 65536 + 255 * 4294967296) 255 (grind only (l0, u0, l1, u1)) (grind) in
+  let m2_b = bit_and_b16 (d4 + d5 * 256 + (d6 + d7 * 256) * 65536) (d2 + d3 * 256) (255 + 255 * 65536) 255 (grind only (l2, u2, l3, u3)) (grind) in
+  let m2_c = bit_and_b16 (d6 + d7 * 256) (d4 + d5 * 256) 255 255 (grind only (l4, u4, l5, u5)) (grind) in
+  let m2_0 = bit_and-two-pow-sub-one 8 (d0 + d1 * 256) in
+  let m2_1 = bit_and-two-pow-sub-one 8 (d2 + d3 * 256) in
+  let m2_2 = bit_and-two-pow-sub-one 8 (d4 + d5 * 256) in
+  let m2_3 = bit_and-two-pow-sub-one 8 (d6 + d7 * 256) in
+  let hdv_lo : bit_and dv 71777214294589695 ≡ d0 + d2 * 65536 + d4 * 4294967296 + d6 * 281474976710656 =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, m2_a, m2_b, m2_c, m2_0, m2_1, m2_2, m2_3) in
+  let s2_a = bit_and_b16 (d3 + d4 * 256 + (d5 + d6 * 256) * 65536 + d7 * 4294967296) (d1 + d2 * 256) (255 + 255 * 65536 + 255 * 4294967296) 255 (grind only (l1, u1, l2, u2)) (grind) in
+  let s2_b = bit_and_b16 (d5 + d6 * 256 + d7 * 65536) (d3 + d4 * 256) (255 + 255 * 65536) 255 (grind only (l3, u3, l4, u4)) (grind) in
+  let s2_c = bit_and_b16 d7 (d5 + d6 * 256) 255 255 (grind only (l5, u5, l6, u6)) (grind) in
+  let s2_0 = bit_and-two-pow-sub-one 8 (d1 + d2 * 256) in
+  let s2_1 = bit_and-two-pow-sub-one 8 (d3 + d4 * 256) in
+  let s2_2 = bit_and-two-pow-sub-one 8 (d5 + d6 * 256) in
+  let s2_3 = bit_and-two-pow-sub-one 8 d7 in
+  let hdv_hi : bit_and (dv / 256) 71777214294589695 ≡ d1 + d3 * 65536 + d5 * 4294967296 + d7 * 281474976710656 =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, s2_a, s2_b, s2_c, s2_0, s2_1, s2_2, s2_3) in
+  let q0 = d0 * 10 + d1 in
+  let q1 = d2 * 10 + d3 in
+  let q2 = d4 * 10 + d5 in
+  let q3 = d6 * 10 + d7 in
+  let p2v = q0 + q1 * 65536 + q2 * 4294967296 + q3 * 281474976710656 in
+  let hp2_eq : (((bit_and dv 71777214294589695) * 10) % 18446744073709551616 + bit_and (dv / 256) 71777214294589695) % 18446744073709551616 ≡ p2v =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, hdv_lo, hdv_hi) in
+  -- Step 2: mask `0x0000_FFFF_0000_FFFF` on `p2v` and `p2v / 65536`
+  let m4_a = bit_and_b32 (q2 + q3 * 65536) (q0 + q1 * 65536) 65535 65535 (grind only (l0, u0, l1, u1, l2, u2, l3, u3)) (grind) in
+  let m4_0 = bit_and-two-pow-sub-one 16 (q0 + q1 * 65536) in
+  let m4_1 = bit_and-two-pow-sub-one 16 (q2 + q3 * 65536) in
+  let hp2_lo : bit_and p2v 281470681808895 ≡ q0 + q2 * 4294967296 =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, m4_a, m4_0, m4_1) in
+  let s4_a = bit_and_b32 q3 (q1 + q2 * 65536) 65535 65535 (grind only (l2, u2, l3, u3, l4, u4, l5, u5)) (grind) in
+  let s4_0 = bit_and-two-pow-sub-one 16 (q1 + q2 * 65536) in
+  let s4_1 = bit_and-two-pow-sub-one 16 q3 in
+  let hp2_hi : bit_and (p2v / 65536) 281470681808895 ≡ q1 + q3 * 4294967296 =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, s4_a, s4_0, s4_1) in
+  let r0 = q0 * 100 + q1 in
+  let r1 = q2 * 100 + q3 in
+  let p4v = r0 + r1 * 4294967296 in
+  let hp4_eq : (((bit_and p2v 281470681808895) * 100) % 18446744073709551616 + bit_and (p2v / 65536) 281470681808895) % 18446744073709551616 ≡ p4v =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, hp2_lo, hp2_hi) in
+  -- Step 3: mask `0x0000_0000_FFFF_FFFF` on `p4v` and fold `r0 * 10000 + r1`
+  let m8 = bit_and-two-pow-sub-one 32 p4v in
+  let hp8_eq : (((bit_and p4v 4294967295) * 10000) % 18446744073709551616 + p4v / 4294967296) % 18446744073709551616 ≡ dec_val8 b0 b1 b2 b3 b4 b5 b6 b7 =
+    grind only (l0, u0, l1, u1, l2, u2, l3, u3, l4, u4, l5, u5, l6, u6, l7, u7, m8) in
+  grind only (hd_eq, hp2_eq, hp4_eq, hp8_eq)
+
+-- Step lemmas for `parse_u64_go` and `parse_hex_go`
+parse_u64_step : (bs : List ℕ) (acc i rem : ℕ) → 0 < rem
+  → parse_u64_go bs acc i rem ≡
+      let b = idx_u8 bs i in
+      cond (is_dec_digit b)
+        (let next = acc * 10 + (b - 48) in
+         cond (leb next U64_MAX_SPEC)
+           (parse_u64_go bs next (i + 1) (rem - 1))
+           none)
+        none
+unfolding parse_u64_go
+parse_u64_step _ _ _ zero h = absurd (grind only h)
+parse_u64_step _ _ _ (suc _) _ = grind
+
+-- 8-step unfolding connecting SWAR 8-digit chunk directly to `parse_u64_go`!
+parse_u64_step8 : (bs : List ℕ) (acc i rem : ℕ) → 8 ≤ rem → acc < 100000000
+  → let b0 = idx_u8 bs i in
+    let b1 = idx_u8 bs (i + 1) in
+    let b2 = idx_u8 bs (i + 2) in
+    let b3 = idx_u8 bs (i + 3) in
+    let b4 = idx_u8 bs (i + 4) in
+    let b5 = idx_u8 bs (i + 5) in
+    let b6 = idx_u8 bs (i + 6) in
+    let b7 = idx_u8 bs (i + 7) in
+    parse_u64_go bs acc i rem ≡
+      cond (all_dec8 b0 b1 b2 b3 b4 b5 b6 b7)
+        (parse_u64_go bs (acc * 100000000 + dec_val8 b0 b1 b2 b3 b4 b5 b6 b7) (i + 8) (rem - 8))
+        none
+parse_u64_step8 bs acc i rem h8 hacc =
+  let b0 = idx_u8 bs i in
+  let b1 = idx_u8 bs (i + 1) in
+  let b2 = idx_u8 bs (i + 2) in
+  let b3 = idx_u8 bs (i + 3) in
+  let b4 = idx_u8 bs (i + 4) in
+  let b5 = idx_u8 bs (i + 5) in
+  let b6 = idx_u8 bs (i + 6) in
+  let b7 = idx_u8 bs (i + 7) in
+  let s0 = parse_u64_step bs acc i rem (grind only h8) in
+  let a1 = acc * 10 + (b0 - 48) in
+  let s1 = parse_u64_step bs a1 (i + 1) (rem - 1) (grind only h8) in
+  let a2 = a1 * 10 + (b1 - 48) in
+  let s2 = parse_u64_step bs a2 (i + 2) (rem - 2) (grind only h8) in
+  let a3 = a2 * 10 + (b2 - 48) in
+  let s3 = parse_u64_step bs a3 (i + 3) (rem - 3) (grind only h8) in
+  let a4 = a3 * 10 + (b3 - 48) in
+  let s4 = parse_u64_step bs a4 (i + 4) (rem - 4) (grind only h8) in
+  let a5 = a4 * 10 + (b4 - 48) in
+  let s5 = parse_u64_step bs a5 (i + 5) (rem - 5) (grind only h8) in
+  let a6 = a5 * 10 + (b5 - 48) in
+  let s6 = parse_u64_step bs a6 (i + 6) (rem - 6) (grind only h8) in
+  let a7 = a6 * 10 + (b6 - 48) in
+  let s7 = parse_u64_step bs a7 (i + 7) (rem - 7) (grind only h8) in
+  grind only (h8, hacc, s0, s1, s2, s3, s4, s5, s6, s7)
+
+parse_hex_step : (bs : List ℕ) (acc i rem : ℕ) → 0 < rem
+  → parse_hex_go bs acc i rem ≡
+      elim (hex_digit_val (idx_u8 bs i)) [
+        | none ↦ none
+        | some d ↦
+            let next = acc * 16 + d in
+            cond (leb next U64_MAX_SPEC)
+              (parse_hex_go bs next (i + 1) (rem - 1))
+              none
+      ]
+unfolding parse_hex_go
+parse_hex_step _ _ _ zero h = absurd (grind only h)
+parse_hex_step _ _ _ (suc _) _ = grind
+
+-- Goals for `parse_8_digits_swar_at`
+pub parse_8_digits_swar_at-returns-then-wrapping_add-ascii0 : parse_8_digits_swar_at-returns-then-wrapping_add-ascii0-goal {𝓁}
+parse_8_digits_swar_at-returns-then-wrapping_add-ascii0 known =
+  let b0 = known.element-chunk.value in
+  let b1 = known.element-chunk-2.value in
+  let b2 = known.element-chunk-3.value in
+  let b3 = known.element-chunk-4.value in
+  let b4 = known.element-chunk-5.value in
+  let b5 = known.element-chunk-6.value in
+  let b6 = known.element-chunk-7.value in
+  let b7 = known.element-chunk-8.value in
+  let hp = pack8_eq_poly b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  let hc = swar8_check_iff b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  grind (hp, hc)
+
+pub parse_8_digits_swar_at-returns : parse_8_digits_swar_at-returns-goal {𝓁}
+parse_8_digits_swar_at-returns known =
+  let b0 = known.element-chunk.value in
+  let b1 = known.element-chunk-2.value in
+  let b2 = known.element-chunk-3.value in
+  let b3 = known.element-chunk-4.value in
+  let b4 = known.element-chunk-5.value in
+  let b5 = known.element-chunk-6.value in
+  let b6 = known.element-chunk-7.value in
+  let b7 = known.element-chunk-8.value in
+  let hp = pack8_eq_poly b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  let hc = swar8_check_iff b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  let hf = swar8_fold_eq b0 b1 b2 b3 b4 b5 b6 b7 in
+  grind (hp, hc, hf)
+
+pub parse_8_digits_swar_at-returns-clause-unnamed-2 : parse_8_digits_swar_at-returns-clause-unnamed-2-goal {𝓁}
+parse_8_digits_swar_at-returns-clause-unnamed-2 known =
+  let b0 = known.element-chunk.value in
+  let b1 = known.element-chunk-2.value in
+  let b2 = known.element-chunk-3.value in
+  let b3 = known.element-chunk-4.value in
+  let b4 = known.element-chunk-5.value in
+  let b5 = known.element-chunk-6.value in
+  let b6 = known.element-chunk-7.value in
+  let b7 = known.element-chunk-8.value in
+  let hp = pack8_eq_poly b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  let hc = swar8_check_iff b0 b1 b2 b3 b4 b5 b6 b7 known.ranges-chunk.value known.ranges-chunk-2.value known.ranges-chunk-3.value known.ranges-chunk-4.value known.ranges-chunk-5.value known.ranges-chunk-6.value known.ranges-chunk-7.value known.ranges-chunk-8.value in
+  let hf = swar8_fold_eq b0 b1 b2 b3 b4 b5 b6 b7 in
+  grind (hp, hc, hf)
+
+-- Goals for `parse_u64_from_off`
+pub parse_u64_from_off-returns-in-None : parse_u64_from_off-returns-in-None-goal {𝓁}
+parse_u64_from_off-returns-in-None known =
+  let h8 = parse_u64_step8 known.args.src.now 0 known.args.start (known.len-n.result - known.args.start) (grind) (grind) in
+  grind (h8)
+
+pub parse_u64_from_off-returns-in-None-2 : parse_u64_from_off-returns-in-None-2-goal {𝓁}
+parse_u64_from_off-returns-in-None-2 known =
+  let h8a = parse_u64_step8 known.args.src.now 0 known.args.start (known.len-n.result - known.args.start) (grind) (grind) in
+  let h8b = parse_u64_step8 known.args.src.now known.in-Some.field-0 (known.args.start + 8) (known.len-n.result - (known.args.start + 8)) (grind) (grind) in
+  grind (h8a, h8b)
+
+pub parse_u64_from_off-loop-i-init : parse_u64_from_off-loop-i-init-goal {𝓁}
+parse_u64_from_off-loop-i-init known =
+  let h8a = parse_u64_step8 known.args.src.now 0 known.args.start (known.len-n.result - known.args.start) in
+  let h8b = parse_u64_step8 known.args.src.now in
+  grind (h8a, h8b)
+
+pub parse_u64_from_off-returns-then-b-gt57 : parse_u64_from_off-returns-then-b-gt57-goal {𝓁}
+parse_u64_from_off-returns-then-b-gt57 known =
+  let hs = parse_u64_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_u64_from_off-returns-then-d-gt5 : parse_u64_from_off-returns-then-d-gt5-goal {𝓁}
+parse_u64_from_off-returns-then-d-gt5 known =
+  let hs = parse_u64_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_u64_from_off-loop-i-preserved : parse_u64_from_off-loop-i-preserved-goal {𝓁}
+parse_u64_from_off-loop-i-preserved known =
+  let hs = parse_u64_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_u64_from_off-returns : parse_u64_from_off-returns-goal {𝓁}
+unfolding parse_u64_go
+parse_u64_from_off-returns known = grind
+
+-- Goals for `parse_hex_u64`
+pub parse_hex_u64-returns-else-b-ge65 : parse_hex_u64-returns-else-b-ge65-goal {𝓁}
+parse_hex_u64-returns-else-b-ge65 known =
+  let hs = parse_hex_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_hex_u64-returns-then-acc-gt1152921504606846975 : parse_hex_u64-returns-then-acc-gt1152921504606846975-goal {𝓁}
+parse_hex_u64-returns-then-acc-gt1152921504606846975 known =
+  let hs = parse_hex_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_hex_u64-loop-i-preserved : parse_hex_u64-loop-i-preserved-goal {𝓁}
+parse_hex_u64-loop-i-preserved known =
+  let hs = parse_hex_step known.args.src.now known.loop-i.acc known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub parse_hex_u64-returns : parse_hex_u64-returns-goal {𝓁}
+unfolding parse_hex_go
+parse_hex_u64-returns known = grind

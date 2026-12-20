@@ -1,8 +1,159 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+-- Complete mathematical specification for `atoi` (v0.2.0):
+--   1. Exact 8-digit decimal chunk value (`parse_8_digits_spec`), proved equal to 64-bit SWAR folding
+--   2. Exact unsigned 64-bit decimal parser (`parse_u64_spec`, overflow-checked against 2^64 - 1)
+--   3. Exact signed 64-bit decimal parser (`parse_i64_spec`, over ℤ, handling i64::MIN = -2^63)
+--   4. Exact `parse_u32_spec`, `parse_i32_spec`, and `parse_hex_u64_spec`
 
--- A parsed 8-digit SWAR decimal chunk is always strictly below 10^8.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub U64_MAX_SPEC : ℕ
+U64_MAX_SPEC = 18446744073709551615
+
+abbrev pub I64_MAX_SPEC : ℕ
+I64_MAX_SPEC = 9223372036854775807
+
+abbrev pub I64_MIN_MAG : ℕ
+I64_MIN_MAG = 9223372036854775808
+
 abbrev pub EightDigitBound : ℕ → Type 0
 EightDigitBound n = n < 100000000
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub is_dec_digit : ℕ → Bool
+is_dec_digit b = leb 48 b && leb b 57
+
+abbrev pub dec_val8 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+dec_val8 b0 b1 b2 b3 b4 b5 b6 b7 =
+  (b0 - 48) * 10000000
+  + (b1 - 48) * 1000000
+  + (b2 - 48) * 100000
+  + (b3 - 48) * 10000
+  + (b4 - 48) * 1000
+  + (b5 - 48) * 100
+  + (b6 - 48) * 10
+  + (b7 - 48)
+
+abbrev pub all_dec8 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+all_dec8 b0 b1 b2 b3 b4 b5 b6 b7 =
+  is_dec_digit b0 && is_dec_digit b1 && is_dec_digit b2 && is_dec_digit b3
+  && is_dec_digit b4 && is_dec_digit b5 && is_dec_digit b6 && is_dec_digit b7
+
+-- Exact 8-digit decimal specification at offset `off` (proved bit-for-bit identical to 64-bit SWAR!)
+abbrev pub parse_8_digits_at_spec : List ℕ → ℕ → Option ℕ
+parse_8_digits_at_spec bs off =
+  cond (ltb (length bs) (off + 8))
+    none
+    (let b0 = idx_u8 bs off in
+     let b1 = idx_u8 bs (off + 1) in
+     let b2 = idx_u8 bs (off + 2) in
+     let b3 = idx_u8 bs (off + 3) in
+     let b4 = idx_u8 bs (off + 4) in
+     let b5 = idx_u8 bs (off + 5) in
+     let b6 = idx_u8 bs (off + 6) in
+     let b7 = idx_u8 bs (off + 7) in
+     cond (all_dec8 b0 b1 b2 b3 b4 b5 b6 b7)
+       (some (dec_val8 b0 b1 b2 b3 b4 b5 b6 b7))
+       none)
+
+abbrev pub parse_8_digits_spec : List ℕ → Option ℕ
+parse_8_digits_spec bs = parse_8_digits_at_spec bs 0
+
+-- Textbook digit-by-digit unsigned 64-bit decimal parser (with exact u64::MAX overflow check)
+unfoldable pub parse_u64_go : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+parse_u64_go _ acc _ zero = some acc
+parse_u64_go bs acc i (suc rem) =
+  let b = idx_u8 bs i in
+  cond (is_dec_digit b)
+    (let next = acc * 10 + (b - 48) in
+     cond (leb next U64_MAX_SPEC)
+       (parse_u64_go bs next (i + 1) rem)
+       none)
+    none
+
+abbrev pub parse_u64_from : List ℕ → ℕ → Option ℕ
+parse_u64_from bs start =
+  cond (leb (length bs) start)
+    none
+    (parse_u64_go bs 0 start (length bs - start))
+
+abbrev pub parse_u64_spec : List ℕ → Option ℕ
+parse_u64_spec bs = parse_u64_from bs 0
+
+abbrev pub neg_mag : ℕ → ℤ
+neg_mag zero = pos 0
+neg_mag (suc k) = negsuc k
+
+abbrev pub parse_i64_spec : List ℕ → Option ℤ
+parse_i64_spec bs =
+  cond (eqb (length bs) 0)
+    none
+    (let b0 = idx_u8 bs 0 in
+     cond (eqb b0 45) -- '-'
+       (elim (parse_u64_from bs 1) [
+         | none ↦ none
+         | some mag ↦ cond (leb mag I64_MIN_MAG) (some (neg_mag mag)) none
+       ])
+       (cond (eqb b0 43) -- '+'
+         (elim (parse_u64_from bs 1) [
+           | none ↦ none
+           | some mag ↦ cond (leb mag I64_MAX_SPEC) (some (pos mag)) none
+         ])
+         (elim (parse_u64_from bs 0) [
+           | none ↦ none
+           | some mag ↦ cond (leb mag I64_MAX_SPEC) (some (pos mag)) none
+         ])))
+
+abbrev pub parse_u32_spec : List ℕ → Option ℕ
+parse_u32_spec bs =
+  elim (parse_u64_spec bs) [
+    | none ↦ none
+    | some v ↦ cond (leb v 4294967295) (some v) none
+  ]
+
+abbrev pub parse_i32_spec : List ℕ → Option ℤ
+parse_i32_spec bs =
+  elim (parse_i64_spec bs) [
+    | none ↦ none
+    | some v ↦
+        elim v [
+          | pos p ↦ cond (leb p 2147483647) (some (pos p)) none
+          | negsuc k ↦ cond (leb k 2147483647) (some (negsuc k)) none
+        ]
+  ]
+
+abbrev pub hex_digit_val : ℕ → Option ℕ
+hex_digit_val b =
+  cond (leb 48 b && leb b 57) (some (b - 48))
+    (cond (leb 97 b && leb b 102) (some (b - 97 + 10))
+      (cond (leb 65 b && leb b 70) (some (b - 65 + 10)) none))
+
+unfoldable pub parse_hex_go : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+parse_hex_go _ acc _ zero = some acc
+parse_hex_go bs acc i (suc rem) =
+  elim (hex_digit_val (idx_u8 bs i)) [
+    | none ↦ none
+    | some d ↦
+        let next = acc * 16 + d in
+        cond (leb next U64_MAX_SPEC)
+          (parse_hex_go bs next (i + 1) rem)
+          none
+  ]
+
+abbrev pub parse_hex_u64_spec : List ℕ → Option ℕ
+parse_hex_u64_spec bs =
+  cond (eqb (length bs) 0)
+    none
+    (parse_hex_go bs 0 0 (length bs))
