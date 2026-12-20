@@ -1,12 +1,112 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for blake3: formally verified BLAKE3 cryptographic
--- hash, keyed MAC, KDF, and extendable-output function (XOF).
+-- Complete mathematical BLAKE3 specification in AnTT (Jakober & Wilcox-O'Hearn):
+-- IV, MSG_PERMUTATION, quarter-round G, column+diagonal round, 7-round
+-- compression with feed-forward, little-endian word serialization, and
+-- exact constant-time 32-byte equality.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 mod specs where
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
+
+-- Official BLAKE3 IV (8 32-bit words).
+abbrev pub blake3_iv : List ℕ
+blake3_iv =
+  0x6A09E667 ∷ 0xBB67AE85 ∷ 0x3C6EF372 ∷ 0xA54FF53A ∷
+  0x510E527F ∷ 0x9B05688C ∷ 0x1F83D9AB ∷ 0x5BE0CD19 ∷ []
+
+-- Official BLAKE3 quarter-round G(a, b, c, d, mx, my) -> [a', b', c', d'].
+unfoldable pub g_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+g_spec a b c d mx my =
+  let a1 = add32 (add32 a b) mx in
+  let d1 = rotate_right 32 (bit_xor d a1) 16 in
+  let c1 = add32 c d1 in
+  let b1 = rotate_right 32 (bit_xor b c1) 12 in
+  let a2 = add32 (add32 a1 b1) my in
+  let d2 = rotate_right 32 (bit_xor d1 a2) 8 in
+  let c2 = add32 c1 d2 in
+  let b2 = rotate_right 32 (bit_xor b1 c2) 7 in
+  a2 ∷ b2 ∷ c2 ∷ d2 ∷ []
+
+-- Official BLAKE3 message schedule permutation.
+unfoldable pub permute_spec : List ℕ → List ℕ
+permute_spec m =
+  idx m 2 ∷ idx m 6 ∷ idx m 3 ∷ idx m 10 ∷
+  idx m 7 ∷ idx m 0 ∷ idx m 4 ∷ idx m 13 ∷
+  idx m 1 ∷ idx m 11 ∷ idx m 12 ∷ idx m 5 ∷
+  idx m 9 ∷ idx m 14 ∷ idx m 15 ∷ idx m 8 ∷ []
+
+-- One complete BLAKE3 round (4 column G calls + 4 diagonal G calls).
+unfoldable pub round_spec : List ℕ → List ℕ → List ℕ
+round_spec s m =
+  let q0 = g_spec (idx s 0) (idx s 4) (idx s 8) (idx s 12) (idx m 0) (idx m 1) in
+  let q1 = g_spec (idx s 1) (idx s 5) (idx s 9) (idx s 13) (idx m 2) (idx m 3) in
+  let q2 = g_spec (idx s 2) (idx s 6) (idx s 10) (idx s 14) (idx m 4) (idx m 5) in
+  let q3 = g_spec (idx s 3) (idx s 7) (idx s 11) (idx s 15) (idx m 6) (idx m 7) in
+  let d0 = g_spec (idx q0 0) (idx q1 1) (idx q2 2) (idx q3 3) (idx m 8) (idx m 9) in
+  let d1 = g_spec (idx q1 0) (idx q2 1) (idx q3 2) (idx q0 3) (idx m 10) (idx m 11) in
+  let d2 = g_spec (idx q2 0) (idx q3 1) (idx q0 2) (idx q1 3) (idx m 12) (idx m 13) in
+  let d3 = g_spec (idx q3 0) (idx q0 1) (idx q1 2) (idx q2 3) (idx m 14) (idx m 15) in
+  idx d0 0 ∷ idx d1 0 ∷ idx d2 0 ∷ idx d3 0 ∷
+  idx d3 1 ∷ idx d0 1 ∷ idx d1 1 ∷ idx d2 1 ∷
+  idx d2 2 ∷ idx d3 2 ∷ idx d0 2 ∷ idx d1 2 ∷
+  idx d1 3 ∷ idx d2 3 ∷ idx d3 3 ∷ idx d0 3 ∷ []
+
+-- Feed-forward step of BLAKE3 compression.
+abbrev pub feed_forward_spec : List ℕ → List ℕ → List ℕ
+feed_forward_spec s cv =
+  bit_xor (idx s 0) (idx s 8) ∷
+  bit_xor (idx s 1) (idx s 9) ∷
+  bit_xor (idx s 2) (idx s 10) ∷
+  bit_xor (idx s 3) (idx s 11) ∷
+  bit_xor (idx s 4) (idx s 12) ∷
+  bit_xor (idx s 5) (idx s 13) ∷
+  bit_xor (idx s 6) (idx s 14) ∷
+  bit_xor (idx s 7) (idx s 15) ∷
+  bit_xor (idx s 8) (idx cv 0) ∷
+  bit_xor (idx s 9) (idx cv 1) ∷
+  bit_xor (idx s 10) (idx cv 2) ∷
+  bit_xor (idx s 11) (idx cv 3) ∷
+  bit_xor (idx s 12) (idx cv 4) ∷
+  bit_xor (idx s 13) (idx cv 5) ∷
+  bit_xor (idx s 14) (idx cv 6) ∷
+  bit_xor (idx s 15) (idx cv 7) ∷ []
+
+-- Complete 7-round BLAKE3 compression function specification.
+abbrev pub blake3_compress_spec : List ℕ → List ℕ → ℕ → ℕ → ℕ → List ℕ
+blake3_compress_spec cv m counter block_len flags =
+  let s0 =
+    idx cv 0 ∷ idx cv 1 ∷ idx cv 2 ∷ idx cv 3 ∷
+    idx cv 4 ∷ idx cv 5 ∷ idx cv 6 ∷ idx cv 7 ∷
+    0x6A09E667 ∷ 0xBB67AE85 ∷ 0x3C6EF372 ∷ 0xA54FF53A ∷
+    bit_and counter 0xffff_ffff ∷ (counter / 2 ^ 32) ∷ block_len ∷ flags ∷ [] in
+  let m1 = permute_spec m in
+  let m2 = permute_spec m1 in
+  let m3 = permute_spec m2 in
+  let m4 = permute_spec m3 in
+  let m5 = permute_spec m4 in
+  let m6 = permute_spec m5 in
+  let s1 = round_spec s0 m in
+  let s2 = round_spec s1 m1 in
+  let s3 = round_spec s2 m2 in
+  let s4 = round_spec s3 m3 in
+  let s5 = round_spec s4 m4 in
+  let s6 = round_spec s5 m5 in
+  let s7 = round_spec s6 m6 in
+  feed_forward_spec s7 cv
 
 -- BLAKE3 compression outputs exactly 16 32-bit words (64 bytes).
 abbrev pub CompressWords : ℕ → Type 0
@@ -19,3 +119,23 @@ Digest32 n = (n ≡ 32)
 -- Extendable output (XOF) length exactness.
 abbrev pub XofLen : ℕ → ℕ → Type 0
 XofLen n out_len = (n ≡ out_len)
+
+-- Exact index-wise 32-byte equality predicate.
+abbrev pub BytesEq32 : List ℕ → List ℕ → Type 0
+BytesEq32 a b =
+  (get_elem? a 0 ≡ get_elem? b 0) × (get_elem? a 1 ≡ get_elem? b 1)
+  × (get_elem? a 2 ≡ get_elem? b 2) × (get_elem? a 3 ≡ get_elem? b 3)
+  × (get_elem? a 4 ≡ get_elem? b 4) × (get_elem? a 5 ≡ get_elem? b 5)
+  × (get_elem? a 6 ≡ get_elem? b 6) × (get_elem? a 7 ≡ get_elem? b 7)
+  × (get_elem? a 8 ≡ get_elem? b 8) × (get_elem? a 9 ≡ get_elem? b 9)
+  × (get_elem? a 10 ≡ get_elem? b 10) × (get_elem? a 11 ≡ get_elem? b 11)
+  × (get_elem? a 12 ≡ get_elem? b 12) × (get_elem? a 13 ≡ get_elem? b 13)
+  × (get_elem? a 14 ≡ get_elem? b 14) × (get_elem? a 15 ≡ get_elem? b 15)
+  × (get_elem? a 16 ≡ get_elem? b 16) × (get_elem? a 17 ≡ get_elem? b 17)
+  × (get_elem? a 18 ≡ get_elem? b 18) × (get_elem? a 19 ≡ get_elem? b 19)
+  × (get_elem? a 20 ≡ get_elem? b 20) × (get_elem? a 21 ≡ get_elem? b 21)
+  × (get_elem? a 22 ≡ get_elem? b 22) × (get_elem? a 23 ≡ get_elem? b 23)
+  × (get_elem? a 24 ≡ get_elem? b 24) × (get_elem? a 25 ≡ get_elem? b 25)
+  × (get_elem? a 26 ≡ get_elem? b 26) × (get_elem? a 27 ≡ get_elem? b 27)
+  × (get_elem? a 28 ≡ get_elem? b 28) × (get_elem? a 29 ≡ get_elem? b 29)
+  × (get_elem? a 30 ≡ get_elem? b 30) × (get_elem? a 31 ≡ get_elem? b 31)

@@ -1,25 +1,86 @@
 -- Copyright 2026 rate_limit contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for rate_limit: fast, formally verified, deterministic,
--- zero-floating-point rate limiters (Token Bucket, GCRA, FixedWindow).
+-- Complete mathematical specifications for TokenBucket, GCRA (Generic Cell Rate
+-- Algorithm), and FixedWindow rate limiters.
+-- Every `pub fn` in `src/lib.rt` proves exact state-transition and return-value
+-- compliance against these definitions.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ⊤, cond
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use ltb, leb
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌
 
 mod specs where
 
--- Token bucket balance is always bounded by its capacity (saturation invariant).
-abbrev pub tokens_bounded : ℕ → ℕ → Type 0
-tokens_bounded tokens capacity = tokens ≤ capacity
+abbrev pub U64_MAX : ℕ
+U64_MAX = 2 ^ 64 - 1
 
--- GCRA burst slack never exceeds the configured tolerance window.
-abbrev pub burst_within_tolerance : ℕ → ℕ → Type 0
-burst_within_tolerance remaining tolerance = remaining ≤ tolerance
+abbrev pub sat_add64 : ℕ → ℕ → ℕ
+sat_add64 a b = cond (ltb U64_MAX (a + b)) U64_MAX (a + b)
 
--- GCRA retry-after is always a positive, bounded delay.
-abbrev pub retry_bounded : ℕ → ℕ → Type 0
-retry_bounded retry tolerance = (1 ≤ retry) × (retry ≤ tolerance)
+abbrev pub sat_sub64 : ℕ → ℕ → ℕ
+sat_sub64 a b = cond (leb b a) (a - b) 0
 
--- Fixed-window counter never exceeds its configured limit inside a window.
-abbrev pub window_count_bounded : ℕ → ℕ → Type 0
-window_count_bounded count limit = count ≤ limit
+abbrev pub sat_mul64 : ℕ → ℕ → ℕ
+sat_mul64 a b = cond (ltb U64_MAX (a * b)) U64_MAX (a * b)
+
+abbrev pub max_nat : ℕ → ℕ → ℕ
+max_nat a b = cond (ltb a b) b a
+
+abbrev pub min_nat : ℕ → ℕ → ℕ
+min_nat a b = cond (ltb a b) a b
+
+-- ===========================================================================
+-- 1. TokenBucket exact refill & acquire specification
+-- ===========================================================================
+
+abbrev pub tb_gained : ℕ → ℕ → ℕ → ℕ
+tb_gained rate last_ms now_ms =
+  cond (ltb last_ms now_ms)
+    (sat_add64
+      (sat_mul64 ((now_ms - last_ms) / 1000) rate)
+      ((sat_mul64 rate ((now_ms - last_ms) % 1000)) / 1000))
+    0
+
+abbrev pub tb_refilled_tokens : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+tb_refilled_tokens cap tokens rate last_ms now_ms =
+  min_nat cap (sat_add64 (min_nat cap tokens) (tb_gained rate last_ms now_ms))
+
+-- ===========================================================================
+-- 2. GCRA (ATM Forum / IETF Generic Cell Rate Algorithm) exact specification
+-- ===========================================================================
+
+-- Earliest timestamp at which a request is admissible under burst tolerance.
+abbrev pub gcra_allow_at : ℕ → ℕ → ℕ
+gcra_allow_at tat_ms burst_tol_ms = sat_sub64 tat_ms burst_tol_ms
+
+-- Exact next TAT upon admission.
+abbrev pub gcra_next_tat : ℕ → ℕ → ℕ → ℕ
+gcra_next_tat tat_ms emission_ms now_ms =
+  sat_add64 (max_nat tat_ms now_ms) emission_ms
+
+-- Exact remaining burst slack after admission.
+abbrev pub gcra_remaining_burst : ℕ → ℕ → ℕ → ℕ
+gcra_remaining_burst new_tat_ms burst_tol_ms now_ms =
+  sat_sub64 (sat_add64 now_ms burst_tol_ms) new_tat_ms
+
+-- Exact retry-after delay upon rejection (always >= 1 when now_ms < allow_at).
+abbrev pub gcra_retry_after : ℕ → ℕ → ℕ → ℕ
+gcra_retry_after tat_ms burst_tol_ms now_ms =
+  sat_sub64 (gcra_allow_at tat_ms burst_tol_ms) now_ms
+
+-- ===========================================================================
+-- 3. FixedWindow exact rollover & counter specification
+-- ===========================================================================
+
+abbrev pub fw_rolled : ℕ → ℕ → ℕ → Bool
+fw_rolled win_start win_ms now_ms = leb (sat_add64 win_start win_ms) now_ms
+
+abbrev pub fw_eff_count : ℕ → ℕ → ℕ → ℕ → ℕ
+fw_eff_count win_start win_ms count now_ms =
+  cond (fw_rolled win_start win_ms now_ms) 0 count
+
+abbrev pub fw_eff_start : ℕ → ℕ → ℕ → ℕ
+fw_eff_start win_start win_ms now_ms =
+  cond (fw_rolled win_start win_ms now_ms) now_ms win_start

@@ -14,7 +14,7 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.blake3.specs use CompressWords, Digest32, XofLen };
+ghost { from Rattle.blake3.specs use CompressWords, Digest32, XofLen, g_spec, permute_spec, round_spec, blake3_compress_spec, BytesEq32 };
 
 const IV: [u32; 8] = [
     0x6A09E667,
@@ -51,52 +51,62 @@ struct Output {
     flags: u32,
 }
 
+/// Official BLAKE3 quarter-round `G(a, b, c, d, mx, my)`.
+/// Proved exact mathematical equality to `g_spec`.
 #[total]
 #[inline(always)]
-fn g(mut state: [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) -> [u32; 16]
-    requires { a < 16 }
-    requires { b < 16 }
-    requires { c < 16 }
-    requires { d < 16 }
+pub fn quarter_round(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> [u32; 4]
+    ensures { result ≡ g_spec a b c d mx my }
 {
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
-    state[d] = (state[d] ^ state[a]).rotate_right(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(12);
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(my);
-    state[d] = (state[d] ^ state[a]).rotate_right(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(7);
-    state
+    let a1 = a.wrapping_add(b).wrapping_add(mx);
+    let d1 = (d ^ a1).rotate_right(16);
+    let c1 = c.wrapping_add(d1);
+    let b1 = (b ^ c1).rotate_right(12);
+    let a2 = a1.wrapping_add(b1).wrapping_add(my);
+    let d2 = (d1 ^ a2).rotate_right(8);
+    let c2 = c1.wrapping_add(d2);
+    let b2 = (b1 ^ c2).rotate_right(7);
+    [a2, b2, c2, d2]
 }
 
+/// One complete BLAKE3 round (4 column quarter-rounds + 4 diagonal quarter-rounds).
+/// Proved exact mathematical equality to `round_spec`.
 #[total]
 #[inline(always)]
-fn round_fn(mut state: [u32; 16], m: &[u32; 16]) -> [u32; 16] {
-    // Columns
-    state = g(state, 0, 4, 8, 12, m[0], m[1]);
-    state = g(state, 1, 5, 9, 13, m[2], m[3]);
-    state = g(state, 2, 6, 10, 14, m[4], m[5]);
-    state = g(state, 3, 7, 11, 15, m[6], m[7]);
-    // Diagonals
-    state = g(state, 0, 5, 10, 15, m[8], m[9]);
-    state = g(state, 1, 6, 11, 12, m[10], m[11]);
-    state = g(state, 2, 7, 8, 13, m[12], m[13]);
-    state = g(state, 3, 4, 9, 14, m[14], m[15]);
-    state
+pub fn round_compress(s: &[u32; 16], m: &[u32; 16]) -> [u32; 16]
+    ensures { result ≡ round_spec s.now m.now }
+{
+    let q0 = quarter_round(s[0], s[4], s[8], s[12], m[0], m[1]);
+    let q1 = quarter_round(s[1], s[5], s[9], s[13], m[2], m[3]);
+    let q2 = quarter_round(s[2], s[6], s[10], s[14], m[4], m[5]);
+    let q3 = quarter_round(s[3], s[7], s[11], s[15], m[6], m[7]);
+
+    let d0 = quarter_round(q0[0], q1[1], q2[2], q3[3], m[8], m[9]);
+    let d1 = quarter_round(q1[0], q2[1], q3[2], q0[3], m[10], m[11]);
+    let d2 = quarter_round(q2[0], q3[1], q0[2], q1[3], m[12], m[13]);
+    let d3 = quarter_round(q3[0], q0[1], q1[2], q2[3], m[14], m[15]);
+
+    [
+        d0[0], d1[0], d2[0], d3[0],
+        d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2],
+        d1[3], d2[3], d3[3], d0[3],
+    ]
 }
 
+/// Official BLAKE3 message-schedule permutation.
+/// Proved exact mathematical equality to `permute_spec`.
 #[total]
 #[inline(always)]
-fn permute(m: &[u32; 16]) -> [u32; 16] {
-    let mut out = [0u32; 16];
-    for i in 0usize..16usize {
-        let p = MSG_PERMUTATION[i];
-        if p < 16 {
-            out[i] = m[p];
-        }
-    }
-    out
+pub fn permute_msg(m: &[u32; 16]) -> [u32; 16]
+    ensures { result ≡ permute_spec m.now }
+{
+    [
+        m[2], m[6], m[3], m[10],
+        m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5],
+        m[9], m[14], m[15], m[8],
+    ]
 }
 
 #[total]
@@ -150,7 +160,8 @@ fn cv_to_bytes(cv: &[u32; 8]) -> [u8; 32] {
 }
 
 /// Official 7-round BLAKE3 compression function.
-/// Proved: returns exactly 16 32-bit words (`CompressWords (length result)`).
+/// Proved exact mathematical equality to `blake3_compress_spec` (all 7 rounds,
+/// all message permutations, counter/block_len/flags injection, and feed-forward).
 #[total]
 pub fn compress(
     cv: &[u32; 8],
@@ -160,8 +171,9 @@ pub fn compress(
     flags: u32,
 ) -> [u32; 16]
     ensures { CompressWords (length result) }
+    ensures { result ≡ blake3_compress_spec cv.now block_words.now counter block_len flags }
 {
-    let mut state: [u32; 16] = [
+    let s0: [u32; 16] = [
         cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
         IV[0], IV[1], IV[2], IV[3],
         (counter & 0xffff_ffff) as u32,
@@ -169,27 +181,39 @@ pub fn compress(
         block_len,
         flags,
     ];
-    let mut m: [u32; 16] = *block_words;
-    // 7 rounds with message permutation between rounds.
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
-    m = permute(&m);
-    state = round_fn(state, &m);
+    let m1 = permute_msg(block_words);
+    let m2 = permute_msg(&m1);
+    let m3 = permute_msg(&m2);
+    let m4 = permute_msg(&m3);
+    let m5 = permute_msg(&m4);
+    let m6 = permute_msg(&m5);
 
-    for i in 0usize..8usize {
-        state[i] = state[i] ^ state[i + 8];
-        state[i + 8] = state[i + 8] ^ cv[i];
-    }
-    state
+    let s1 = round_compress(&s0, block_words);
+    let s2 = round_compress(&s1, &m1);
+    let s3 = round_compress(&s2, &m2);
+    let s4 = round_compress(&s3, &m3);
+    let s5 = round_compress(&s4, &m4);
+    let s6 = round_compress(&s5, &m5);
+    let s7 = round_compress(&s6, &m6);
+
+    [
+        s7[0] ^ s7[8],
+        s7[1] ^ s7[9],
+        s7[2] ^ s7[10],
+        s7[3] ^ s7[11],
+        s7[4] ^ s7[12],
+        s7[5] ^ s7[13],
+        s7[6] ^ s7[14],
+        s7[7] ^ s7[15],
+        s7[8] ^ cv[0],
+        s7[9] ^ cv[1],
+        s7[10] ^ cv[2],
+        s7[11] ^ cv[3],
+        s7[12] ^ cv[4],
+        s7[13] ^ cv[5],
+        s7[14] ^ cv[6],
+        s7[15] ^ cv[7],
+    ]
 }
 
 #[total]
@@ -428,9 +452,11 @@ pub fn hash_xof(input: &[u8], out_len: usize) -> Vec<u8>
 }
 
 /// Constant-time 32-byte digest comparison (no secret-dependent early exit).
+/// Proved full biconditional: `result == true` iff all 32 bytes match (`BytesEq32`).
 #[total]
 pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
     ensures { a.now ≡ b.now → result ≡ true }
+    ensures { result ≡ true → BytesEq32 a.now b.now }
 {
     let mut diff: u8 = 0;
     let d0: u8 = (if a[0] != b[0] { 1 } else { 0 })

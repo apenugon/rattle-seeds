@@ -3,6 +3,23 @@
 
 from RattleGenerated.Prelude use ThisTarget
 
-mod proofs ⦃this_target : ThisTarget⦄ where
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
+from Rattle.blake3.crate.needs {𝓁} use
+    quarter_round-returns-goal,
+    permute_msg-returns-goal,
+    round_compress-returns-goal
+from Rattle.blake3.specs use g_spec, permute_spec, round_spec
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub quarter_round-returns : quarter_round-returns-goal
+unfolding g_spec
+quarter_round-returns known = grind default_tactic
+
+pub permute_msg-returns : permute_msg-returns-goal
+unfolding permute_spec
+permute_msg-returns known = grind default_tactic
+
+pub round_compress-returns : round_compress-returns-goal
+unfolding round_spec
+round_compress-returns known = grind default_tactic

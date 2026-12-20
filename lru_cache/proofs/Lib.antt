@@ -2,7 +2,33 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
-mod proofs ⦃this_target : ThisTarget⦄ where
-
+from Rattle.lru_cache.crate.needs {𝓁} use
+    impl-LruCache-peek-returns-then-k-key-goal,
+    impl-LruCache-peek-loop-ks-preserved-goal,
+    impl-LruCache-peek-returns-goal,
+    impl-LruCache-remove-loop-rem_k-preserved-goal,
+    impl-LruCache-remove-returns-clause-unnamed-5-goal
+from Rattle.lru_cache.specs use lookup_kv, key_absent
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub impl-LruCache-peek-returns-then-k-key : impl-LruCache-peek-returns-then-k-key-goal
+unfolding lookup_kv
+impl-LruCache-peek-returns-then-k-key known = grind default_tactic
+
+pub impl-LruCache-peek-loop-ks-preserved : impl-LruCache-peek-loop-ks-preserved-goal
+unfolding lookup_kv
+impl-LruCache-peek-loop-ks-preserved known = grind default_tactic
+
+pub impl-LruCache-peek-returns : impl-LruCache-peek-returns-goal
+unfolding lookup_kv
+impl-LruCache-peek-returns known = grind default_tactic
+
+pub impl-LruCache-remove-loop-rem_k-preserved : impl-LruCache-remove-loop-rem_k-preserved-goal
+unfolding key_absent
+impl-LruCache-remove-loop-rem_k-preserved known = grind default_tactic
+
+pub impl-LruCache-remove-returns-clause-unnamed-5 : impl-LruCache-remove-returns-clause-unnamed-5-goal
+unfolding key_absent
+impl-LruCache-remove-returns-clause-unnamed-5 known = grind default_tactic

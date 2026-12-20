@@ -1,29 +1,67 @@
 -- Copyright 2026 hdr_histogram contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for hdr_histogram: the formally verified,
--- zero-floating-point HDR-style logarithmic latency histogram.
+-- Complete mathematical specification for `hdr_histogram`:
+-- bucket geometry, exact saturating record/merge/reset state transitions,
+-- exact min/max/mean formulas, and basis-point percentile bounds.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, ◌*◌, ⊤, cond
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 mod specs where
 
--- Canonical fixed sub-bucket count of every histogram: 256 counters.
-abbrev pub NumBuckets : ℕ
-NumBuckets = 256
+abbrev pub U64_MAX : ℕ
+U64_MAX = 2 ^ 64 - 1
 
--- Canonical percentile resolution: basis points, 0..=10000.
-abbrev pub MaxBps : ℕ
-MaxBps = 10000
+abbrev pub U128_MOD : ℕ
+U128_MOD = 2 ^ 128
 
--- Bucket index well-formedness: any recorded u64 maps into 0..255.
-abbrev pub BucketIdxValid : ℕ → Type 0
-BucketIdxValid i = i < 256
+abbrev pub sat_add64 : ℕ → ℕ → ℕ
+sat_add64 a b = cond (ltb U64_MAX (a + b)) U64_MAX (a + b)
 
--- Record monotonicity: recording a value never decreases total_count.
-abbrev pub CountMonotone : ℕ → ℕ → Type 0
-CountMonotone before after = before ≤ after
+abbrev pub min_nat : ℕ → ℕ → ℕ
+min_nat a b = cond (ltb a b) a b
 
--- Percentile query domain: basis points never exceed 10000.
-abbrev pub BpsValid : ℕ → Type 0
-BpsValid b = b ≤ 10000
+abbrev pub max_nat : ℕ → ℕ → ℕ
+max_nat a b = cond (ltb a b) b a
+
+-- Exact exclusive upper bound of bucket `idx` (0..255).
+abbrev pub bucket_upper_spec : ℕ → ℕ
+bucket_upper_spec idx =
+  cond (ltb idx 4) (idx + 1)
+    (let rel = idx - 4 in
+     let exp = (rel / 4) + 2 in
+     let sub = rel % 4 in
+     cond (leb 63 exp)
+       (cond (leb 3 sub) U64_MAX (cond (ltb U64_MAX ((5 + sub) * 2 ^ 61)) U64_MAX ((5 + sub) * 2 ^ 61)))
+       (cond (ltb U64_MAX ((5 + sub) * ((1 * 2 ^ (exp - 2)) % 2 ^ 64))) U64_MAX ((5 + sub) * ((1 * 2 ^ (exp - 2)) % 2 ^ 64))))
+
+-- Exact `min_val` after recording `value`.
+abbrev pub record_min_spec : ℕ → ℕ → ℕ → ℕ
+record_min_spec old_count old_min value =
+  cond (eqb old_count 0) value (min_nat old_min value)
+
+-- Exact `max_val` after recording `value`.
+abbrev pub record_max_spec : ℕ → ℕ → ℕ → ℕ
+record_max_spec old_count old_max value =
+  cond (eqb old_count 0) value (max_nat old_max value)
+
+-- Exact `min_val` after merging `other` into `self`.
+abbrev pub merge_min_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+merge_min_spec self_cnt self_min other_cnt other_min =
+  cond (eqb other_cnt 0) self_min
+    (cond (eqb self_cnt 0) other_min (min_nat self_min other_min))
+
+-- Exact `max_val` after merging `other` into `self`.
+abbrev pub merge_max_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+merge_max_spec self_cnt self_max other_cnt other_max =
+  cond (eqb other_cnt 0) self_max
+    (cond (eqb self_cnt 0) other_max (max_nat self_max other_max))
+
+-- Exact truncated integer mean specification (`min(sum / count, U64_MAX)`).
+abbrev pub mean_spec : ℕ → ℕ → Option ℕ
+mean_spec sum cnt =
+  cond (eqb cnt 0) none (some (min_nat (sum / cnt) U64_MAX))

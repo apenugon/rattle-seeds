@@ -1,0 +1,52 @@
+-- Copyright 2026 lru_cache contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lru_cache.crate.given {𝓁} use
+    impl-LruCache-peek-given,
+    impl-LruCache-get-given,
+    impl-LruCache-put-given,
+    impl-LruCache-remove-given
+from Rattle.lru_cache.specs use lookup_kv, key_absent
+from native.List use get_elem?, length
+from std.Bool use true
+from std.Option use some
+from std.Path use ◌≡◌
+from Prim.Native.Nat use ◌≤◌
+
+abbrev pub impl-LruCache-peek : impl-LruCache-peek-given
+impl-LruCache-peek = record {
+  loop-ks = λ now.
+    lookup_kv now.ks.now now.vs.now now.args.key
+      ≡ lookup_kv now.args.self.now.keys now.args.self.now.vals now.args.key;
+  loop-ks-measure = λ now. length now.ks;
+}
+
+abbrev pub impl-LruCache-get : impl-LruCache-get-given
+impl-LruCache-get = record {
+  loop-i = λ now.
+    (length now.next_k ≡ length now.next_v)
+    × (get_elem? now.next_k 0 ≡ some now.args.key)
+    × (get_elem? now.next_v 0 ≡ some now.hit_val);
+}
+
+abbrev pub impl-LruCache-put : impl-LruCache-put-given
+impl-LruCache-put = record {
+  loop-i = λ now.
+    (length now.next_k ≡ length now.next_v)
+    × (length now.next_k ≤ now.args.self.old.cap)
+    × (get_elem? now.next_k 0 ≡ some now.args.key)
+    × (get_elem? now.next_v 0 ≡ some now.args.val);
+}
+
+abbrev pub impl-LruCache-remove : impl-LruCache-remove-given
+impl-LruCache-remove = record {
+  loop-i = λ now.
+    (length now.next_k ≡ length now.next_v)
+    × (length now.next_k ≤ now.i);
+  loop-rem_k = λ now.
+    key_absent now.next_k now.args.key ≡ key_absent now.rem_k.now now.args.key;
+  loop-rem_k-measure = λ now. length now.rem_k;
+}

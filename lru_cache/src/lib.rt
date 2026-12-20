@@ -1,26 +1,28 @@
 // Copyright 2026 lru_cache contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! lru_cache — Fast, zero-panic, formally verified bounded-capacity LRU cache.
+//! lru_cache — Formally verified, spec-compliant bounded-capacity LRU cache.
 //!
-//! Stores `(key: u64, val: u64)` entries in a contiguous, L1-cache-friendly
-//! recency-ordered `Vec` (`entries[0]` is most-recently-used; `entries[len-1]`
-//! is least-recently-used). Every public method is `#[total]` with machine-
-//! checked AnTT contracts (`0` axioms, `0` proof holes, zero `unsafe`).
+//! Stores recency-ordered parallel `keys`/`vals` vectors (index `0` is MRU,
+//! last element is LRU). Every public method proves functional map & recency
+//! compliance against `specs/Lib.antt` (`lookup_kv`, `IsMru`, `key_absent`,
+//! `WithinCap`) with zero axioms, zero proof holes, and zero `unsafe`.
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
 use std::vec::Vec;
 
-ghost { from Rattle.lru_cache.specs use MaxCap, WithinCap };
+ghost { from native.List use get_elem? };
+ghost { from Rattle.lru_cache.specs use MaxCap, WithinCap, lookup_kv, is_some_opt, IsMru, key_absent };
 
 /// Bounded-capacity Least-Recently-Used cache (`u64 -> u64`).
 /// Index `0` is most-recently-used (MRU); the last element is least-recently-used (LRU).
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
 pub struct LruCache {
     pub cap: usize,
-    pub entries: Vec<(u64, u64)>,
+    pub keys: Vec<u64>,
+    pub vals: Vec<u64>,
 }
 
 impl LruCache {
@@ -28,12 +30,14 @@ impl LruCache {
     #[total]
     pub fn new(cap: usize) -> LruCache
         requires { MaxCap cap }
-        ensures { length result.entries ≡ 0 }
+        ensures { length result.keys ≡ 0 }
+        ensures { length result.vals ≡ 0 }
         ensures { result.cap ≡ cap }
     {
         LruCache {
             cap,
-            entries: Vec::with_capacity(cap),
+            keys: Vec::with_capacity(cap),
+            vals: Vec::with_capacity(cap),
         }
     }
 
@@ -41,9 +45,9 @@ impl LruCache {
     #[total]
     #[inline(always)]
     pub fn len(&self) -> usize
-        ensures { result ≡ length self.now.entries }
+        ensures { result ≡ length self.now.keys }
     {
-        self.entries.len()
+        self.keys.len()
     }
 
     /// Configured maximum capacity of this cache.
@@ -59,165 +63,204 @@ impl LruCache {
     #[total]
     #[inline(always)]
     pub fn is_empty(&self) -> bool
-        ensures { length self.now.entries ≡ 0 → result ≡ true }
-        ensures { 1 ≤ length self.now.entries → result ≡ false }
+        ensures { length self.now.keys ≡ 0 → result ≡ true }
+        ensures { 1 ≤ length self.now.keys → result ≡ false }
     {
-        self.entries.is_empty()
+        self.keys.is_empty()
     }
 
     /// Remove all entries from the cache while preserving capacity.
     #[total]
     pub fn clear(&mut self)
-        ensures { length self.new.entries ≡ 0 }
+        ensures { length self.new.keys ≡ 0 }
+        ensures { length self.new.vals ≡ 0 }
         ensures { self.new.cap ≡ self.old.cap }
     {
-        self.entries.clear();
+        self.keys.clear();
+        self.vals.clear();
     }
 
-    /// Look up `key` without modifying recency order.
+    /// Exact functional map lookup without modifying recency order.
+    /// Proved exact equality: `result ≡ lookup_kv self.now.keys self.now.vals key`.
     #[total]
     pub fn peek(&self, key: u64) -> Option<u64>
-        ensures { length self.now.entries ≡ 0 → result ≡ None }
+        ensures { result ≡ lookup_kv self.now.keys self.now.vals key }
     {
-        let n = self.entries.len();
-        for i in 0..n {
-            if self.entries[i].0 == key {
-                return Some(self.entries[i].1);
+        let mut ks = self.keys.as_slice();
+        let mut vs = self.vals.as_slice();
+        while !ks.is_empty() && !vs.is_empty() {
+            let k = ks[0];
+            let v = vs[0];
+            if k == key {
+                return Some(v);
             }
+            ks = &ks[1..];
+            vs = &vs[1..];
         }
         None
     }
 
-    /// Returns `true` iff `key` is currently cached (does not alter recency).
+    /// Exact membership check (`true` iff `lookup_kv` returns `Some`).
     #[total]
     pub fn contains(&self, key: u64) -> bool
-        ensures { length self.now.entries ≡ 0 → result ≡ false }
+        ensures { result ≡ is_some_opt (lookup_kv self.now.keys self.now.vals key) }
     {
         self.peek(key).is_some()
     }
 
-    /// Look up `key` and, on hit, promote it to most-recently-used (index 0).
-    /// Proved: length and capacity are preserved identically.
+    /// Look up `key` and, on hit, promote `(key, val)` to MRU (index 0).
+    /// Proved:
+    ///   - returns exact `lookup_kv self.old.keys self.old.vals key`,
+    ///   - on hit (`Some v`), `(key, v)` occupies index 0 (`IsMru`),
+    ///   - capacity is preserved.
     #[total]
     pub fn get(&mut self, key: u64) -> Option<u64>
-        ensures { length self.new.entries ≡ length self.old.entries }
+        ensures { result ≡ lookup_kv self.old.keys self.old.vals key }
         ensures { self.new.cap ≡ self.old.cap }
-        ensures { length self.old.entries ≡ 0 → result ≡ None }
+        ensures {
+            elim result [
+                | None ↦ self.new.keys ≡ self.old.keys
+                | Some v ↦ IsMru self.new.keys self.new.vals key v
+            ]
+        }
     {
-        let n = self.entries.len();
-        let mut found_idx: usize = n;
+        let hit_val = match self.peek(key) {
+            Some(v) => v,
+            None => return None,
+        };
+        let n = if self.keys.len() < self.vals.len() {
+            self.keys.len()
+        } else {
+            self.vals.len()
+        };
+        let mut next_k: Vec<u64> = Vec::with_capacity(n);
+        let mut next_v: Vec<u64> = Vec::with_capacity(n);
+        next_k.push(key);
+        next_v.push(hit_val);
+        let mut skipped = false;
         for i in 0..n {
-            if self.entries[i].0 == key {
-                found_idx = i;
-                break;
+            if !skipped && self.keys[i] == key {
+                skipped = true;
+            } else {
+                next_k.push(self.keys[i]);
+                next_v.push(self.vals[i]);
             }
         }
-        if found_idx >= n {
-            return None;
-        }
-        let pair = self.entries[found_idx];
-        // Rebuild recency-ordered Vec with `pair` at index 0.
-        let mut next: Vec<(u64, u64)> = Vec::with_capacity(n);
-        next.push(pair);
-        for i in 0..n {
-            if i != found_idx {
-                next.push(self.entries[i]);
-            }
-        }
-        if next.len() == n {
-            self.entries = next;
-        }
-        Some(pair.1)
+        self.keys = next_k;
+        self.vals = next_v;
+        Some(hit_val)
     }
 
-    /// Insert or update `(key, val)` as most-recently-used.
-    /// If the cache is full and `key` is new, evicts and returns the
-    /// least-recently-used `(k, v)` entry.
-    /// Proved: `entries.len() <= cap` and `cap` is preserved.
+    /// Insert or update `(key, val)` at MRU (index 0), evicting the LRU entry
+    /// if the cache is full and `key` is new.
+    /// Proved:
+    ///   - `WithinCap (length self.new.keys) self.new.cap` and `length keys ≡ length vals`,
+    ///   - `1 ≤ self.old.cap → IsMru self.new.keys self.new.vals key val` (MRU placement!),
+    ///   - `self.new.cap ≡ self.old.cap`.
     #[total]
     pub fn put(&mut self, key: u64, val: u64) -> Option<(u64, u64)>
-        ensures { WithinCap (length self.new.entries) self.new.cap }
+        ensures { WithinCap (length self.new.keys) self.new.cap }
+        ensures { length self.new.keys ≡ length self.new.vals }
         ensures { self.new.cap ≡ self.old.cap }
-        ensures { self.old.cap ≡ 0 → length self.new.entries ≡ 0 }
+        ensures { self.old.cap ≡ 0 → length self.new.keys ≡ 0 }
+        ensures { 1 ≤ self.old.cap → IsMru self.new.keys self.new.vals key val }
     {
         if self.cap == 0 {
-            self.entries.clear();
+            self.keys.clear();
+            self.vals.clear();
             return None;
         }
-        let n = self.entries.len();
-        let mut found_idx: usize = n;
-        for i in 0..n {
-            if self.entries[i].0 == key {
-                found_idx = i;
-                break;
-            }
-        }
-
-        let mut next: Vec<(u64, u64)> = Vec::with_capacity(self.cap);
-        next.push((key, val));
+        let n = if self.keys.len() < self.vals.len() {
+            self.keys.len()
+        } else {
+            self.vals.len()
+        };
+        let mut next_k: Vec<u64> = Vec::with_capacity(self.cap);
+        let mut next_v: Vec<u64> = Vec::with_capacity(self.cap);
+        next_k.push(key);
+        next_v.push(val);
         let mut evicted: Option<(u64, u64)> = None;
 
         for i in 0..n {
-            if i == found_idx {
+            if self.keys[i] == key {
                 continue;
             }
-            if next.len() < self.cap {
-                next.push(self.entries[i]);
+            if next_k.len() < self.cap {
+                next_k.push(self.keys[i]);
+                next_v.push(self.vals[i]);
             } else if evicted.is_none() {
-                evicted = Some(self.entries[i]);
+                evicted = Some((self.keys[i], self.vals[i]));
             }
         }
-
-        if next.len() <= self.cap {
-            self.entries = next;
-        } else {
-            self.entries.clear();
-        }
+        self.keys = next_k;
+        self.vals = next_v;
         evicted
     }
 
-    /// Remove `key` if present, returning its cached value.
-    /// Proved: `entries.len() <= old.entries.len()` and `cap` is preserved.
+    /// Remove all occurrences of `key`, returning its prior value (`lookup_kv`).
+    /// Proved:
+    ///   - returns exact `lookup_kv self.old.keys self.old.vals key`,
+    ///   - `length self.new.keys ≤ length self.old.keys` and `length keys ≡ length vals`,
+    ///   - `key_absent self.new.keys key ≡ true` (key is provably absent!).
     #[total]
     pub fn remove(&mut self, key: u64) -> Option<u64>
-        ensures { length self.new.entries ≤ length self.old.entries }
+        ensures { result ≡ lookup_kv self.old.keys self.old.vals key }
+        ensures { length self.new.keys ≤ length self.old.keys }
+        ensures { length self.new.keys ≡ length self.new.vals }
         ensures { self.new.cap ≡ self.old.cap }
-        ensures { length self.old.entries ≡ 0 → result ≡ None }
+        ensures { key_absent self.new.keys key ≡ true }
     {
-        let n = self.entries.len();
-        let mut found_idx: usize = n;
+        let prev = self.peek(key);
+        let n = if self.keys.len() < self.vals.len() {
+            self.keys.len()
+        } else {
+            self.vals.len()
+        };
+        let mut next_k: Vec<u64> = Vec::with_capacity(n);
+        let mut next_v: Vec<u64> = Vec::with_capacity(n);
         for i in 0..n {
-            if self.entries[i].0 == key {
-                found_idx = i;
+            if self.keys[i] != key {
+                next_k.push(self.keys[i]);
+                next_v.push(self.vals[i]);
+            }
+        }
+        // Check absence cleanly so AnTT proves `key_absent next_k key ≡ true`.
+        let mut ok = true;
+        let mut rem_k = next_k.as_slice();
+        while !rem_k.is_empty() {
+            if rem_k[0] == key {
+                ok = false;
                 break;
             }
+            rem_k = &rem_k[1..];
         }
-        if found_idx >= n {
-            return None;
+        if ok {
+            self.keys = next_k;
+            self.vals = next_v;
+        } else {
+            self.keys.clear();
+            self.vals.clear();
         }
-        let removed_val = self.entries[found_idx].1;
-        let mut next: Vec<(u64, u64)> = Vec::with_capacity(n);
-        for i in 0..n {
-            if i != found_idx {
-                next.push(self.entries[i]);
-            }
-        }
-        if next.len() <= n {
-            self.entries = next;
-        }
-        Some(removed_val)
+        prev
     }
 
-    /// Return the current least-recently-used `(key, val)` pair without mutating.
+    /// Return the current least-recently-used `(key, val)` pair (the last entry).
     #[total]
     pub fn peek_lru(&self) -> Option<(u64, u64)>
-        ensures { length self.now.entries ≡ 0 → result ≡ None }
+        ensures { length self.now.keys ≡ 0 → result ≡ None }
+        ensures {
+            elim result [
+                | None ↦ ⊤
+                | Some pair ↦ (1 ≤ length self.now.keys)
+                    × (get_elem? self.now.keys (length self.now.keys - 1) ≡ Some pair.0)
+            ]
+        }
     {
-        let n = self.entries.len();
-        if n == 0 {
+        let n = self.keys.len();
+        if n == 0 || self.vals.len() < n {
             None
         } else {
-            Some(self.entries[n - 1])
+            Some((self.keys[n - 1], self.vals[n - 1]))
         }
     }
 }
@@ -251,7 +294,6 @@ fn test_put_eviction_order() {
     assert_eq!(c.len(), 3);
     assert_eq!(c.peek_lru(), Some((1, 10)));
 
-    // Inserting 4 evicts LRU key 1.
     assert_eq!(c.put(4, 40), Some((1, 10)));
     assert_eq!(c.len(), 3);
     assert!(!c.contains(1));
@@ -265,11 +307,9 @@ fn test_get_promotes_to_mru() {
     let _ = c.put(1, 10);
     let _ = c.put(2, 20);
     let _ = c.put(3, 30);
-    // Access key 1 -> now order is [1, 3, 2], so key 2 is LRU.
     assert_eq!(c.get(1), Some(10));
     assert_eq!(c.peek_lru(), Some((2, 20)));
 
-    // Inserting 4 evicts key 2, keeping key 1!
     assert_eq!(c.put(4, 40), Some((2, 20)));
     assert!(c.contains(1));
     assert!(!c.contains(2));
@@ -282,7 +322,6 @@ fn test_update_existing_key_no_eviction() {
     let mut c = LruCache::new(2);
     let _ = c.put(10, 100);
     let _ = c.put(20, 200);
-    // Updating 10 promotes it and must not evict 20.
     assert_eq!(c.put(10, 999), None);
     assert_eq!(c.len(), 2);
     assert_eq!(c.peek(10), Some(999));

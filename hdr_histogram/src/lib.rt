@@ -25,7 +25,11 @@
 
 use std::vec::Vec;
 
-ghost { from Rattle.hdr_histogram.specs use NumBuckets, MaxBps, BucketIdxValid, CountMonotone, BpsValid };
+ghost {
+    from Rattle.hdr_histogram.specs use
+        U64_MAX, U128_MOD, sat_add64, bucket_upper_spec,
+        record_min_spec, record_max_spec, merge_min_spec, merge_max_spec, mean_spec
+};
 
 // ===========================================================================
 // Bucket geometry
@@ -37,8 +41,7 @@ ghost { from Rattle.hdr_histogram.specs use NumBuckets, MaxBps, BucketIdxValid, 
 #[total]
 pub fn bucket_index(value: u64) -> usize
     ensures { result < 256 }
-    ensures { value ≡ 0 → result ≡ 0 }
-    ensures { value ≡ 1 → result ≡ 1 }
+    ensures { value < 4 → result ≡ value }
 {
     if value < 4 {
         return value as usize;
@@ -59,8 +62,8 @@ pub fn bucket_index(value: u64) -> usize
 #[total]
 pub fn bucket_upper_bound(idx: usize) -> u64
     requires { idx < 256 }
-    ensures { idx ≡ 0 → result ≡ 1 }
-    ensures { idx ≡ 1 → result ≡ 2 }
+    ensures { result ≡ bucket_upper_spec idx }
+    ensures { idx < 4 → result ≡ idx + 1 }
 {
     if idx < 4 {
         return (idx + 1) as u64;
@@ -119,9 +122,11 @@ impl Histogram {
     #[inline]
     pub fn record(&mut self, value: u64)
         ensures { length self.new.counts ≡ 256 }
+        ensures { self.new.total_count ≡ sat_add64 self.old.total_count 1 }
         ensures { self.old.total_count ≤ self.new.total_count }
-        ensures { value ≡ 0 → self.new.min_val ≡ 0 }
-        ensures { self.old.total_count ≡ 0 → self.new.max_val ≡ value }
+        ensures { self.new.min_val ≡ record_min_spec self.old.total_count self.old.min_val value }
+        ensures { self.new.max_val ≡ record_max_spec self.old.total_count self.old.max_val value }
+        ensures { self.new.sum ≡ (self.old.sum + value) % U128_MOD }
     {
         let idx = bucket_index(value);
         let was_empty = self.total_count == 0;
@@ -176,25 +181,21 @@ impl Histogram {
         Some(self.max_val)
     }
 
-    /// Exact integer mean (`sum / count`, truncated; `None` when empty).
+    /// Exact integer mean (`sum / count`, clamped to `u64::MAX`; `None` when empty).
     #[total]
     #[inline]
     pub fn mean(&self) -> Option<u64>
-        ensures { self.now.total_count ≡ 0 → result ≡ None }
-        ensures { self.now.total_count ≢ 0 → result ≢ None }
+        ensures { result ≡ mean_spec self.now.sum self.now.total_count }
     {
         if self.total_count == 0 {
             return None;
         }
-        let m = self.sum.saturating_div(self.total_count as u128);
+        let m = self.sum / (self.total_count as u128);
         if m > 18446744073709551615u128 {
-            return Some(18446744073709551615u64);
+            Some(18446744073709551615u64)
+        } else {
+            Some(m as u64)
         }
-        let mm = m as u64;
-        if mm < m as u64 {
-            return Some(18446744073709551615u64);
-        }
-        Some(mm)
     }
 
     /// Percentile in basis points (`0..=10000`; e.g. 9900 = p99, 9990 =
@@ -230,7 +231,11 @@ impl Histogram {
     #[inline]
     pub fn merge(&mut self, other: &Histogram)
         ensures { length self.new.counts ≡ 256 }
+        ensures { self.new.total_count ≡ sat_add64 self.old.total_count other.now.total_count }
         ensures { self.old.total_count ≤ self.new.total_count }
+        ensures { self.new.min_val ≡ merge_min_spec self.old.total_count self.old.min_val other.now.total_count other.now.min_val }
+        ensures { self.new.max_val ≡ merge_max_spec self.old.total_count self.old.max_val other.now.total_count other.now.max_val }
+        ensures { self.new.sum ≡ (self.old.sum + other.now.sum) % U128_MOD }
     {
         let was_empty = self.total_count == 0;
         for i in 0..256 {
