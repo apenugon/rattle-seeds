@@ -6,11 +6,14 @@ mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.bitfield.crate.needs {𝓁} use
     field_mask-returns-goal, flags_remove-returns-goal, get_bits-returns-goal,
-    mask_bits-overflow_sub-result-goal, mask_bits-returns-goal, toggle_bit-returns-goal
+    mask_bits-overflow_sub-result-goal, mask_bits-returns-goal, toggle_bit-returns-goal,
+    set_bits-returns-goal, set_bit-returns-goal,
+    sign_extend-cast-result-else-low-half-2-goal, sign_extend-returns-goal
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from native.Bits use
-    bit_and-bit_not-add, bit_and-two-pow-sub-one, bit_and_assoc, bit_and_comm, bit_and_self,
-    bit_not, bit_not_of_lt, mul-two-pow-lt-two-pow, two-pow-lt-two-pow, two-pow-pos
+    bit_and-bit_not-add, bit_and-le_right, bit_and-two-pow-sub-one, bit_and_assoc,
+    bit_and_comm, bit_and_self, bit_not, bit_not_of_lt, mul-two-pow-lt-two-pow,
+    two-pow-lt-two-pow, two-pow-pos
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub mask_bits-overflow_sub-result : mask_bits-overflow_sub-result-goal
@@ -36,10 +39,36 @@ get_bits-returns known =
     let h = bit_and-two-pow-sub-one known.args.width (known.args.reg / 2 ^ known.args.lsb) in
     grind (default_tactic, h)
 
+pub set_bits-returns : set_bits-returns-goal
+set_bits-returns known =
+    let p = two-pow-pos known.args.width in
+    let b1 : (2 ^ known.args.width - 1) * 2 ^ known.args.lsb < 2 ^ 64 =
+        mul-two-pow-lt-two-pow known.args.width known.args.lsb 64 (2 ^ known.args.width - 1) omega omega in
+    let hle = bit_and-le_right known.args.val (2 ^ known.args.width - 1) in
+    let b2 : bit_and known.args.val (2 ^ known.args.width - 1) * 2 ^ known.args.lsb < 2 ^ 64 =
+        mul-two-pow-lt-two-pow known.args.width known.args.lsb 64 (bit_and known.args.val (2 ^ known.args.width - 1)) omega omega in
+    grind (default_tactic, b1, b2)
+
+pub set_bit-returns : set_bit-returns-goal
+set_bit-returns known =
+    let lt = two-pow-lt-two-pow known.args.bit 64 omega in
+    grind (default_tactic, lt)
+
 pub toggle_bit-returns : toggle_bit-returns-goal
 toggle_bit-returns known =
     let lt = two-pow-lt-two-pow known.args.bit 64 omega in
     grind (default_tactic, lt)
+
+pub sign_extend-cast-result-else-low-half-2 : sign_extend-cast-result-else-low-half-2-goal
+sign_extend-cast-result-else-low-half-2 known =
+    let lt = two-pow-lt-two-pow (known.args.bits - 1) 63 omega in
+    grind (default_tactic, lt)
+
+pub sign_extend-returns : sign_extend-returns-goal
+sign_extend-returns known =
+    let h = bit_and-two-pow-sub-one known.args.bits known.args.val in
+    let lt = two-pow-lt-two-pow (known.args.bits - 1) 63 in
+    grind (default_tactic, h, lt)
 
 pub flags_remove-returns : flags_remove-returns-goal
 flags_remove-returns known =

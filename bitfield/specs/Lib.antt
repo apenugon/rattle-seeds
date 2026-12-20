@@ -2,7 +2,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleIntegers.Integer use ℤ
+from Rattle.core.specs.Numbers.Bits use count_ones
+from RattleIntegers.Integer use ℤ, pos, ◌-ℤ◌
+from native.Bool use ltb
+from std.Bool use Bool, cond
 from std.Path use ◌≡◌
 
 abbrev pub ValidBit : ℕ → Type 0
@@ -11,11 +14,32 @@ ValidBit b = b < 64
 abbrev pub ValidField : ℕ → ℕ → Type 0
 ValidField lsb width = (1 ≤ width) × (lsb + width ≤ 64)
 
+abbrev pub not64 : ℕ → ℕ
+not64 x = (2 ^ 64 - 1) - x
+
 abbrev pub get_bits_spec : ℕ → ℕ → ℕ → ℕ
 get_bits_spec reg lsb width = (reg / 2 ^ lsb) % 2 ^ width
 
 abbrev pub mask_bits_spec : ℕ → ℕ
 mask_bits_spec width = 2 ^ width - 1
+
+abbrev pub set_bits_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+set_bits_spec reg lsb width val =
+  let m = mask_bits_spec width in
+  bit_or (bit_and reg (not64 (m * 2 ^ lsb))) (bit_and val m * 2 ^ lsb)
+
+abbrev pub set_bit_spec : ℕ → ℕ → Bool → ℕ
+set_bit_spec reg bit on =
+  cond on (bit_or reg (2 ^ bit)) (bit_and reg (not64 (2 ^ bit)))
+
+abbrev pub sign_extend_spec : ℕ → ℕ → ℤ
+sign_extend_spec val bits =
+  let low = val % 2 ^ bits in
+  let half = 2 ^ (bits - 1) in
+  cond (ltb low half) (pos low) (pos (low - half) -ℤ pos half)
+
+abbrev pub flags_count_spec : ℕ → ℕ
+flags_count_spec flags = count_ones 64 flags
 
 abbrev pub IsSigned64 : ℤ → Type 0
 IsSigned64 z = z ≡ z

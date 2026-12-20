@@ -11,7 +11,9 @@
 #![total(derives)]
 
 ghost {
-    from Rattle.bitfield.specs use ValidBit, ValidField, get_bits_spec, mask_bits_spec, IsSigned64
+    from Rattle.bitfield.specs use
+        ValidBit, ValidField, not64, get_bits_spec, mask_bits_spec,
+        set_bits_spec, set_bit_spec, sign_extend_spec, flags_count_spec, IsSigned64
 };
 
 /// Return a `width`-bit mask with bits `0..width` set (`(1 << width) - 1`, or `u64::MAX` for 64).
@@ -55,7 +57,7 @@ pub fn get_bits(reg: u64, lsb: u32, width: u32) -> u64
 #[inline(always)]
 pub fn set_bits(reg: u64, lsb: u32, width: u32, val: u64) -> u64
     requires { ValidField lsb width }
-    ensures { result < 2 ^ 64 }
+    ensures { result ≡ set_bits_spec reg lsb width val }
 {
     let m = mask_bits(width);
     let cleared = reg & !(m << lsb);
@@ -77,7 +79,7 @@ pub fn get_bit(reg: u64, bit: u32) -> bool
 #[inline(always)]
 pub fn set_bit(reg: u64, bit: u32, on: bool) -> u64
     requires { ValidBit bit }
-    ensures { result < 2 ^ 64 }
+    ensures { result ≡ set_bit_spec reg bit on }
 {
     let m = 1u64 << bit;
     if on { reg | m } else { reg & !m }
@@ -99,11 +101,25 @@ pub fn toggle_bit(reg: u64, bit: u32) -> u64
 pub fn sign_extend(val: u64, bits: u32) -> i64
     requires { 1 ≤ bits }
     requires { bits ≤ 64 }
+    ensures { result ≡ sign_extend_spec val bits }
     ensures { IsSigned64 result }
 {
-    let shift = 64 - bits;
-    let shifted = val << shift;
-    i64::from_ne_bytes(shifted.to_ne_bytes()) >> shift
+    if bits == 64 {
+        let half: u64 = 9223372036854775808u64;
+        if val < half {
+            val as i64
+        } else {
+            ((val - half) as i64) - 4611686018427387904i64 - 4611686018427387904i64
+        }
+    } else {
+        let low = val & mask_bits(bits);
+        let half = 1u64 << (bits - 1);
+        if low < half {
+            low as i64
+        } else {
+            ((low - half) as i64) - (half as i64)
+        }
+    }
 }
 
 /// Returns true iff all bits in `mask` are set in `flags`.
@@ -138,6 +154,7 @@ pub fn flags_insert(flags: u64, mask: u64) -> u64
 #[inline(always)]
 pub fn flags_remove(flags: u64, mask: u64) -> u64
     ensures { bit_and result mask ≡ 0 }
+    ensures { result ≡ bit_and flags (not64 mask) }
 {
     flags & !mask
 }
@@ -146,6 +163,7 @@ pub fn flags_remove(flags: u64, mask: u64) -> u64
 #[total]
 #[inline(always)]
 pub fn flags_count(flags: u64) -> u32
+    ensures { result ≡ flags_count_spec flags }
     ensures { result ≤ 64 }
 {
     flags.count_ones()
