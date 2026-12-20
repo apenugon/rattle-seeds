@@ -1,46 +1,247 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for maraca_core: the formally verified brain of the
--- maraca zero-Bazel build system and zero-trust package manager.
+-- Complete 100% value-level mathematical specifications for `maraca_core`:
+-- the formally verified brain of the maraca zero-Bazel build system and
+-- zero-trust package manager.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ◌⊎◌, ⊤, cond
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
-mod specs where
+abbrev pub idx_nat : List ℕ → ℕ → ℕ
+idx_nat xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
--- Non-empty safe package identifier length (1..=128).
+abbrev pub idx_bool : List Bool → ℕ → Bool
+idx_bool xs i = elim (get_elem? xs i) [ | none ↦ false | some v ↦ v ]
+
+abbrev pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb xs ys = go xs ys
+  where
+    go : List ℕ → List ℕ → Bool
+    go [] [] = true
+    go [] (_ ∷ _) = false
+    go (_ ∷ _) [] = false
+    go (a ∷ as') (b ∷ bs) = cond (eqb a b) (go as' bs) false
+
+-- ===========================================================================
+-- 1. Subcommand routing (all 27 subcommands + "shake" alias)
+-- ===========================================================================
+
+-- Exact numeric tag (0..=26) matching `Subcommand` variants in declaration order.
+abbrev pub parse_subcommand_tag : List ℕ → Option ℕ
+parse_subcommand_tag cmd =
+  cond (eqb (length cmd) 0) none
+    (cond (list_eqb cmd (110 ∷ 101 ∷ 119 ∷ [])) (some 0) -- "new"
+    (cond (list_eqb cmd (105 ∷ 110 ∷ 105 ∷ 116 ∷ [])) (some 1) -- "init"
+    (cond (list_eqb cmd (97 ∷ 100 ∷ 100 ∷ [])) (some 2) -- "add"
+    (cond (list_eqb cmd (114 ∷ 101 ∷ 109 ∷ 111 ∷ 118 ∷ 101 ∷ [])) (some 3) -- "remove"
+    (cond (list_eqb cmd (105 ∷ 110 ∷ 115 ∷ 116 ∷ 97 ∷ 108 ∷ 108 ∷ [])) (some 4) -- "install"
+    (cond (list_eqb cmd (98 ∷ 101 ∷ 110 ∷ 99 ∷ 104 ∷ [])) (some 5) -- "bench"
+    (cond (list_eqb cmd (98 ∷ 117 ∷ 105 ∷ 108 ∷ 100 ∷ [])) (some 6) -- "build"
+    (cond (list_eqb cmd (116 ∷ 101 ∷ 115 ∷ 116 ∷ [])) (some 7) -- "test"
+    (cond (list_eqb cmd (114 ∷ 117 ∷ 110 ∷ [])) (some 8) -- "run"
+    (cond (list_eqb cmd (118 ∷ 101 ∷ 114 ∷ 105 ∷ 102 ∷ 121 ∷ []) || list_eqb cmd (115 ∷ 104 ∷ 97 ∷ 107 ∷ 101 ∷ [])) (some 9) -- "verify"|"shake"
+    (cond (list_eqb cmd (97 ∷ 117 ∷ 100 ∷ 105 ∷ 116 ∷ [])) (some 10) -- "audit"
+    (cond (list_eqb cmd (100 ∷ 105 ∷ 102 ∷ 102 ∷ [])) (some 11) -- "diff"
+    (cond (list_eqb cmd (117 ∷ 112 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ [])) (some 12) -- "update"
+    (cond (list_eqb cmd (112 ∷ 108 ∷ 97 ∷ 110 ∷ [])) (some 13) -- "plan"
+    (cond (list_eqb cmd (102 ∷ 109 ∷ 116 ∷ [])) (some 14) -- "fmt"
+    (cond (list_eqb cmd (100 ∷ 111 ∷ 99 ∷ [])) (some 15) -- "doc"
+    (cond (list_eqb cmd (115 ∷ 101 ∷ 97 ∷ 114 ∷ 99 ∷ 104 ∷ [])) (some 16) -- "search"
+    (cond (list_eqb cmd (105 ∷ 110 ∷ 102 ∷ 111 ∷ [])) (some 17) -- "info"
+    (cond (list_eqb cmd (105 ∷ 110 ∷ 115 ∷ 112 ∷ 101 ∷ 99 ∷ 116 ∷ [])) (some 18) -- "inspect"
+    (cond (list_eqb cmd (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ [])) (some 19) -- "publish"
+    (cond (list_eqb cmd (121 ∷ 97 ∷ 110 ∷ 107 ∷ [])) (some 20) -- "yank"
+    (cond (list_eqb cmd (116 ∷ 111 ∷ 111 ∷ 108 ∷ 99 ∷ 104 ∷ 97 ∷ 105 ∷ 110 ∷ [])) (some 21) -- "toolchain"
+    (cond (list_eqb cmd (108 ∷ 111 ∷ 103 ∷ 105 ∷ 110 ∷ [])) (some 22) -- "login"
+    (cond (list_eqb cmd (119 ∷ 104 ∷ 111 ∷ 97 ∷ 109 ∷ 105 ∷ [])) (some 23) -- "whoami"
+    (cond (list_eqb cmd (109 ∷ 99 ∷ 112 ∷ [])) (some 24) -- "mcp"
+    (cond (list_eqb cmd (108 ∷ 111 ∷ 99 ∷ 107 ∷ [])) (some 25) -- "lock"
+    (cond (list_eqb cmd (100 ∷ 111 ∷ 99 ∷ 116 ∷ 111 ∷ 114 ∷ [])) (some 26) -- "doctor"
+    none)))))))))))))))))))))))))))
+
+-- ===========================================================================
+-- 2. Package name, safe relative path, and SHA-256 hex specs
+-- ===========================================================================
+
 abbrev pub valid_pkg_len : ℕ → Type 0
 valid_pkg_len n = (1 ≤ n) × (n ≤ 128)
 
--- Zero-Bazel step ordering ranks: strictly monotone pipeline (0..=9).
+abbrev pub is_pkg_first_byte : ℕ → Bool
+is_pkg_first_byte b =
+  (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 95
+
+abbrev pub is_pkg_cont_byte : ℕ → Bool
+is_pkg_cont_byte b =
+  (leb 48 b && leb b 57) || is_pkg_first_byte b
+
+unfoldable pub all_pkg_cont : List ℕ → Bool
+all_pkg_cont [] = true
+all_pkg_cont (b ∷ rest) = cond (is_pkg_cont_byte b) (all_pkg_cont rest) false
+
+abbrev pub is_valid_pkg_name_spec : List ℕ → Bool
+is_valid_pkg_name_spec [] = false
+is_valid_pkg_name_spec (b0 ∷ rest) =
+  cond (leb (length (b0 ∷ rest)) 128)
+    (cond (is_pkg_first_byte b0) (all_pkg_cont rest) false)
+    false
+
+abbrev pub is_bad_path_at : List ℕ → ℕ → Bool
+is_bad_path_at p i =
+  let b = idx_nat p i in
+  let n = length p in
+  eqb b 0 || eqb b 92 ||
+  (eqb b 46 && ltb (i + 1) n && eqb (idx_nat p (i + 1)) 46 &&
+    (eqb i 0 || eqb (idx_nat p (i - 1)) 47) &&
+    (eqb (i + 2) n || eqb (idx_nat p (i + 2)) 47))
+
+unfoldable pub path_safe_from : List ℕ → ℕ → ℕ → Bool
+path_safe_from _ _ zero = true
+path_safe_from p i (suc rem) =
+  cond (is_bad_path_at p i) false (path_safe_from p (i + 1) rem)
+
+abbrev pub is_safe_rel_path_spec : List ℕ → Bool
+is_safe_rel_path_spec p =
+  cond (eqb (length p) 0) false
+    (cond (eqb (idx_nat p 0) 47) false
+      (path_safe_from p 0 (length p)))
+
+abbrev pub is_hex_byte : ℕ → Bool
+is_hex_byte b =
+  (leb 48 b && leb b 57) || (leb 97 b && leb b 102) || (leb 65 b && leb b 70)
+
+unfoldable pub all_hex_bytes : List ℕ → Bool
+all_hex_bytes [] = true
+all_hex_bytes (b ∷ rest) = cond (is_hex_byte b) (all_hex_bytes rest) false
+
+abbrev pub is_valid_sha256_hex_spec : List ℕ → Bool
+is_valid_sha256_hex_spec bs =
+  cond (eqb (length bs) 64) (all_hex_bytes bs) false
+
+-- ===========================================================================
+-- 3. Zero-Bazel build pipeline ordering & monotone step checker
+-- ===========================================================================
+
 abbrev pub step_rank_valid : ℕ → Type 0
 step_rank_valid r = r ≤ 9
 
--- Cache invalidation soundness: any mismatch in source hash OR compiler hash forces a purge.
 abbrev pub must_purge_cache : Bool → Bool → Bool
 must_purge_cache src_changed compiler_changed =
   cond src_changed true compiler_changed
 
--- Zero-trust base proved soundness predicate (0 admitted, 0 holes, 0 skipped, 0 foreign).
-abbrev pub base_proved_prop : Bool → ℕ → ℕ → ℕ → ℕ → Type 0
-base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt =
-  (ok ≡ true) × (ax_cnt ≡ 0) × (hole_cnt ≡ 0) × (skip_cnt ≡ 0) × (foreign_cnt ≡ 0)
+-- Polymorphic strict-monotonicity predicate over any step type with a rank function.
+unfoldable pub is_monotone_by : {A : Type 0} → (A → ℕ) → List A → Bool
+is_monotone_by _ [] = true
+is_monotone_by _ (_ ∷ []) = true
+is_monotone_by rank (a ∷ b ∷ rest) =
+  cond (ltb (rank a) (rank b)) (is_monotone_by rank (b ∷ rest)) false
 
-abbrev pub strict_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-strict_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt unsafe_cnt unconfined_cnt vacuous_cnt pub_fns contract_fns =
-  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt
-    × (unsafe_cnt ≡ 0) × (unconfined_cnt ≡ 0) × (vacuous_cnt ≡ 0) × (pub_fns ≤ contract_fns)
+-- ===========================================================================
+-- 4. Deterministic Kahn's topological sort & parallel swarm wave planner
+-- ===========================================================================
 
-abbrev pub full_functional_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-full_functional_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt pub_fns contract_fns =
-  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt × (pub_fns ≤ contract_fns)
+unfoldable pub rep_list : {A : Type 0} → ℕ → A → List A
+rep_list zero _ = []
+rep_list (suc n) v = v ∷ rep_list n v
 
-abbrev pub used_functional_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-used_functional_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt unverified_calls =
-  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt × (unverified_calls ≡ 0)
+abbrev pub sat_inc : ℕ → ℕ → ℕ
+sat_inc x max_v = cond (ltb x max_v) (x + 1) max_v
 
--- Contract-weakening soundness: any removed ensures, added requires, lost total,
--- gained unconfined, or added axiom/foreign/unsafe MUST classify as Weakened (true).
+unfoldable pub build_indeg_from : ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → Option (List ℕ)
+build_indeg_from _ _ _ _ indeg _ zero = some indeg
+build_indeg_from n max_u deps dependents indeg e (suc rem) =
+  let u = idx_nat deps e in
+  let v = idx_nat dependents e in
+  cond (leb n u || leb n v || eqb u v) none
+    (build_indeg_from n max_u deps dependents (set indeg v (sat_inc (idx_nat indeg v) max_u)) (e + 1) rem)
+
+unfoldable pub pick_ready_from : ℕ → List Bool → List ℕ → ℕ → ℕ → ℕ
+pick_ready_from n _ _ _ zero = n
+pick_ready_from n done indeg cand (suc rem) =
+  cond (not (idx_bool done cand) && eqb (idx_nat indeg cand) 0)
+    cand
+    (pick_ready_from n done indeg (cand + 1) rem)
+
+unfoldable pub dec_edges_from : ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → List ℕ
+dec_edges_from _ _ _ _ indeg _ zero = indeg
+dec_edges_from n pick deps dependents indeg e (suc rem) =
+  let u = idx_nat deps e in
+  let v = idx_nat dependents e in
+  let indeg' = cond (eqb u pick && ltb v n && ltb 0 (idx_nat indeg v))
+                 (set indeg v (idx_nat indeg v - 1))
+                 indeg in
+  dec_edges_from n pick deps dependents indeg' (e + 1) rem
+
+unfoldable pub kahn_steps_from : ℕ → List ℕ → List ℕ → List Bool → List ℕ → List ℕ → ℕ → Option (List ℕ)
+kahn_steps_from _ _ _ _ _ order zero = some order
+kahn_steps_from n deps dependents done indeg order (suc rem) =
+  let pick = pick_ready_from n done indeg 0 n in
+  cond (eqb pick n) none
+    (let done' = set done pick true in
+     let order' = order ++ (pick ∷ []) in
+     let indeg' = dec_edges_from n pick deps dependents indeg 0 (length deps) in
+     kahn_steps_from n deps dependents done' indeg' order' rem)
+
+abbrev pub kahn_topo_spec : ℕ → ℕ → List ℕ → List ℕ → Option (List ℕ)
+kahn_topo_spec n max_u deps dependents =
+  elim (build_indeg_from n max_u deps dependents (rep_list n 0) 0 (length deps)) [
+    | none ↦ none
+    | some indeg ↦ kahn_steps_from n deps dependents (rep_list n false) indeg [] n
+  ]
+
+unfoldable pub relax_edges_from : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Bool → ℕ → ℕ → List ℕ × Bool
+relax_edges_from _ _ _ _ waves changed _ zero = (waves, changed)
+relax_edges_from n max_u deps dependents waves changed e (suc rem) =
+  let u = idx_nat deps e in
+  let v = idx_nat dependents e in
+  let needed = sat_inc (idx_nat waves u) max_u in
+  let upd = ltb u n && ltb v n && ltb (idx_nat waves v) needed in
+  let waves' = cond upd (set waves v needed) waves in
+  let changed' = cond upd true changed in
+  relax_edges_from n max_u deps dependents waves' changed' (e + 1) rem
+
+unfoldable pub relax_passes_from : ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ
+relax_passes_from _ _ _ _ waves zero = waves
+relax_passes_from n max_u deps dependents waves (suc rem) =
+  let step = relax_edges_from n max_u deps dependents waves false 0 (length deps) in
+  cond step.1 (relax_passes_from n max_u deps dependents step.0 rem) step.0
+
+abbrev pub assign_waves_spec : ℕ → ℕ → List ℕ → List ℕ → Option (List ℕ)
+assign_waves_spec n max_u deps dependents =
+  elim (kahn_topo_spec n max_u deps dependents) [
+    | none ↦ none
+    | some _ ↦ some (relax_passes_from n max_u deps dependents (rep_list n 0) n)
+  ]
+
+-- ===========================================================================
+-- 5. Zero-trust [policy] evaluator & contract-weakening diff
+-- ===========================================================================
+
+abbrev pub base_proved_b : Bool → ℕ → ℕ → ℕ → ℕ → Bool
+base_proved_b ok ax hole skip frn =
+  ok && eqb ax 0 && eqb hole 0 && eqb skip 0 && eqb frn 0
+
+abbrev pub strict_b : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+strict_b ok ax hole skip frn uns unc vac pub_fns full_spec_fns =
+  base_proved_b ok ax hole skip frn && eqb uns 0 && eqb unc 0 && eqb vac 0 && leb pub_fns full_spec_fns
+
+abbrev pub full_spec_b : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+full_spec_b ok ax hole skip frn vac pub_fns full_spec_fns =
+  base_proved_b ok ax hole skip frn && eqb vac 0 && leb pub_fns full_spec_fns
+
+abbrev pub full_functional_b : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+full_functional_b ok ax hole skip frn pub_fns contract_fns =
+  base_proved_b ok ax hole skip frn && leb pub_fns contract_fns
+
+abbrev pub used_functional_b : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+used_functional_b ok ax hole skip frn unverified_calls =
+  base_proved_b ok ax hole skip frn && eqb unverified_calls 0
+
 abbrev pub is_weakening_spec : Bool → Bool → Bool → Bool → Bool → Bool
 is_weakening_spec removed_ensures added_requires lost_total gained_unconfined added_trust_risk =
   cond removed_ensures true
@@ -48,15 +249,21 @@ is_weakening_spec removed_ensures added_requires lost_total gained_unconfined ad
       (cond lost_total true
         (cond gained_unconfined true added_trust_risk)))
 
--- Proof-pinned lockfile entry soundness: a lockfile entry matches iff version,
--- source, tarball checksum, and compiler sha256 all match AND proved with 0 axioms, 0 holes.
-abbrev pub lock_entry_clean_prop : Bool → Bool → Bool → Bool → Bool → ℕ → ℕ → Type 0
-lock_entry_clean_prop ver_ok src_ok sum_ok cmp_ok proved ax_cnt hole_cnt =
-  (ver_ok ≡ true) × (src_ok ≡ true) × (sum_ok ≡ true) × (cmp_ok ≡ true)
-    × (proved ≡ true) × (ax_cnt ≡ 0) × (hole_cnt ≡ 0)
+abbrev pub is_vacuous_spec : List ℕ → Bool
+is_vacuous_spec clause =
+  eqb (length clause) 0
+  || list_eqb clause (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) -- "true"
+  || list_eqb clause (84 ∷ 114 ∷ 117 ∷ 101 ∷ [])  -- "True"
+  || list_eqb clause (40 ∷ 41 ∷ [])                -- "()"
 
--- Lockfile enforcement gate: `--frozen` or `--locked` blocks on any drift or missing lockfile.
+-- ===========================================================================
+-- 6. Proof-pinned lockfile integrity & enforcement
+-- ===========================================================================
+
+abbrev pub lock_entry_clean_b : Bool → Bool → Bool → Bool → Bool → ℕ → ℕ → Bool
+lock_entry_clean_b ver_ok src_ok sum_ok cmp_ok proved ax hole =
+  ver_ok && src_ok && sum_ok && cmp_ok && proved && eqb ax 0 && eqb hole 0
+
 abbrev pub lock_blocks_spec : Bool → Bool → Bool → Bool → Bool
 lock_blocks_spec frozen locked has_drift missing_lockfile =
   cond (cond frozen true locked) (cond has_drift true missing_lockfile) false
-

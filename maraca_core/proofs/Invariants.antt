@@ -1,25 +1,151 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, ◌+◌
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Rattle.maraca_core.crate.given use
-    topo_order_dag-given, assign_parallel_waves-given
-from native.List use length
+from Rattle.maraca_core.crate.given {𝓁} use
+    bytes_eq-given,
+    is_valid_pkg_name-given,
+    is_safe_rel_path-given,
+    is_monotone_step_plan-given,
+    make_zeros-given,
+    make_falses-given,
+    build_indeg-given,
+    pick_ready-given,
+    dec_edges-given,
+    topo_order_dag-given,
+    relax_edges-given,
+    assign_parallel_waves-given,
+    is_valid_sha256_hex-given
+from Rattle.maraca_core.specs use
+    list_eqb, all_pkg_cont, path_safe_from, is_monotone_by,
+    rep_list, build_indeg_from, pick_ready_from, dec_edges_from,
+    kahn_steps_from, relax_edges_from, relax_passes_from,
+    all_hex_bytes
+from Rattle.maraca_core.types use BuildStep
+from native.List use drop, length
+from std.Bool use false
 
-abbrev pub topo_order_dag : topo_order_dag-given {𝓁, _}
-topo_order_dag = record {
-  loop-i = λ now. length now.indeg ≡ now.i;
-  loop-e = λ now. length now.indeg ≡ now.n;
-  loop-j = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.j);
-  loop-step = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step);
-  loop-cand = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step) × (now.pick ≤ now.n);
-  loop-e2 = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step + 1);
+abbrev pub bytes_eq : bytes_eq-given
+bytes_eq = record {
+  loop-x = λ now. list_eqb now.ra.now now.rb.now ≡ list_eqb now.args.a.now now.args.b.now;
+  loop-x-measure = λ now. length now.ra;
 }
 
-abbrev pub assign_parallel_waves : assign_parallel_waves-given {𝓁, _}
+abbrev pub is_valid_pkg_name : is_valid_pkg_name-given
+is_valid_pkg_name = record {
+  loop-rest = λ now. all_pkg_cont now.rest.now ≡ all_pkg_cont (drop 1 now.args.name.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub is_safe_rel_path : is_safe_rel_path-given
+is_safe_rel_path = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.path.now)
+      × (path_safe_from now.args.path.now now.i (length now.args.path.now - now.i)
+         ≡ path_safe_from now.args.path.now 0 (length now.args.path.now));
+  loop-i-measure = λ now. length now.args.path - now.i;
+}
+
+abbrev pub step_rank_spec_fn : BuildStep → Prim.Native.Nat.ℕ
+step_rank_spec_fn s = elim s [
+  | BuildStep.PurgeStaleCache ↦ 0
+  | BuildStep.Interface ↦ 1
+  | BuildStep.Contracts ↦ 2
+  | BuildStep.Bodies ↦ 3
+  | BuildStep.Theorem ↦ 4
+  | BuildStep.Object ↦ 5
+  | BuildStep.Link ↦ 6
+  | BuildStep.Verdict ↦ 7
+  | BuildStep.Test ↦ 8
+  | BuildStep.CoreRecheck ↦ 9
+]
+
+abbrev pub is_monotone_step_plan : is_monotone_step_plan-given
+is_monotone_step_plan = record {
+  loop-rest = λ now.
+      is_monotone_by step_rank_spec_fn now.rest.now
+      ≡ is_monotone_by step_rank_spec_fn now.args.steps.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub make_zeros : make_zeros-given
+make_zeros = record {
+  loop-rem = λ now.
+      (length now.out + now.rem ≡ now.args.n)
+      × (now.out ++ rep_list now.rem 0 ≡ rep_list now.args.n 0);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub make_falses : make_falses-given
+make_falses = record {
+  loop-rem = λ now.
+      (length now.out + now.rem ≡ now.args.n)
+      × (now.out ++ rep_list now.rem false ≡ rep_list now.args.n false);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub build_indeg : build_indeg-given
+build_indeg = record {
+  loop-e = λ now.
+      (now.e ≤ length now.args.edges_dep.now)
+      × (length now.indeg ≡ now.args.n)
+      × (build_indeg_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now now.indeg now.e (length now.args.edges_dep.now - now.e)
+         ≡ build_indeg_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now (rep_list now.args.n 0) 0 (length now.args.edges_dep.now));
+  loop-e-measure = λ now. length now.args.edges_dep - now.e;
+}
+
+abbrev pub pick_ready : pick_ready-given
+pick_ready = record {
+  loop-cand = λ now.
+      (now.cand ≤ now.args.n)
+      × (pick_ready_from now.args.n now.args.done.now now.args.indeg.now now.cand (now.args.n - now.cand)
+         ≡ pick_ready_from now.args.n now.args.done.now now.args.indeg.now 0 now.args.n);
+  loop-cand-measure = λ now. now.args.n - now.cand;
+}
+
+abbrev pub dec_edges : dec_edges-given
+dec_edges = record {
+  loop-e = λ now.
+      (now.e ≤ length now.args.edges_dep.now)
+      × (length now.indeg.old ≡ now.args.n)
+      × (dec_edges_from now.args.n now.args.pick now.args.edges_dep.now now.args.edges_dependent.now now.indeg.old now.e (length now.args.edges_dep.now - now.e)
+         ≡ dec_edges_from now.args.n now.args.pick now.args.edges_dep.now now.args.edges_dependent.now now.args.indeg.old 0 (length now.args.edges_dep.now));
+  loop-e-measure = λ now. length now.args.edges_dep - now.e;
+}
+
+abbrev pub topo_order_dag : topo_order_dag-given
+topo_order_dag = record {
+  loop-rem = λ now.
+      (length now.indeg ≡ now.args.n)
+      × (length now.done ≡ now.args.n)
+      × (length now.order + now.rem ≡ now.args.n)
+      × (kahn_steps_from now.args.n now.args.edges_dep.now now.args.edges_dependent.now now.done now.indeg now.order now.rem
+         ≡ kahn_steps_from now.args.n now.args.edges_dep.now now.args.edges_dependent.now (rep_list now.args.n false) now.indeg-initial [] now.args.n);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub relax_edges : relax_edges-given
+relax_edges = record {
+  loop-e = λ now.
+      (now.e ≤ length now.args.edges_dep.now)
+      × (length now.waves.old ≡ now.args.n)
+      × (relax_edges_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now now.waves.old now.changed now.e (length now.args.edges_dep.now - now.e)
+         ≡ relax_edges_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now now.args.waves.old false 0 (length now.args.edges_dep.now));
+  loop-e-measure = λ now. length now.args.edges_dep - now.e;
+}
+
+abbrev pub assign_parallel_waves : assign_parallel_waves-given
 assign_parallel_waves = record {
-  loop-i = λ now. length now.waves ≡ now.i;
-  loop-pass = λ now. length now.waves ≡ now.n;
-  loop-e = λ now. length now.waves ≡ now.n;
+  loop-rem = λ now.
+      (length now.waves ≡ now.args.n)
+      × (relax_passes_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now now.waves now.rem
+         ≡ relax_passes_from now.args.n (2 ^ 64 - 1) now.args.edges_dep.now now.args.edges_dependent.now (rep_list now.args.n 0) now.args.n);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub is_valid_sha256_hex : is_valid_sha256_hex-given
+is_valid_sha256_hex = record {
+  loop-rest = λ now. all_hex_bytes now.rest.now ≡ all_hex_bytes now.args.hex.now;
+  loop-rest-measure = λ now. length now.rest;
 }

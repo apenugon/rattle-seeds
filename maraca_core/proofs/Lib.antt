@@ -1,7 +1,304 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.maraca_core.crate.needs {𝓁} use
+    bytes_eq-returns-then-x-y-goal,
+    bytes_eq-loop-x-preserved-goal,
+    bytes_eq-returns-goal,
+    is_valid_pkg_name-returns-then-not-ok-goal,
+    is_valid_pkg_name-loop-rest-preserved-goal,
+    is_valid_pkg_name-returns-goal,
+    is_safe_rel_path-returns-then-bad_dotdot-goal,
+    is_safe_rel_path-loop-i-preserved-goal,
+    is_safe_rel_path-returns-goal,
+    is_monotone_step_plan-returns-then-step_rank-step_rank-goal,
+    is_monotone_step_plan-loop-rest-preserved-goal,
+    is_monotone_step_plan-returns-goal,
+    make_zeros-loop-rem-preserved-goal,
+    make_zeros-returns-goal,
+    make_falses-loop-rem-preserved-goal,
+    make_falses-returns-goal,
+    build_indeg-returns-then-u-v-goal,
+    build_indeg-loop-e-preserved-goal,
+    build_indeg-returns-goal,
+    pick_ready-returns-then-indeg-eq0-goal,
+    pick_ready-loop-cand-preserved-goal,
+    pick_ready-returns-goal,
+    dec_edges-loop-e-preserved-goal,
+    dec_edges-returns-goal,
+    topo_order_dag-returns-then-pick-n-goal,
+    topo_order_dag-loop-rem-preserved-goal,
+    topo_order_dag-returns-goal,
+    relax_edges-loop-e-preserved-goal,
+    relax_edges-returns-goal,
+    assign_parallel_waves-returns-then-not-changed-goal,
+    assign_parallel_waves-loop-rem-preserved-goal,
+    assign_parallel_waves-returns-goal,
+    is_valid_sha256_hex-returns-then-not-ok-goal,
+    is_valid_sha256_hex-loop-rest-preserved-goal,
+    is_valid_sha256_hex-returns-goal
+from Rattle.maraca_core.specs use
+    idx_nat, idx_bool, list_eqb, all_pkg_cont, path_safe_from, is_bad_path_at,
+    is_monotone_by, rep_list, sat_inc,
+    build_indeg_from, pick_ready_from, dec_edges_from,
+    kahn_steps_from, relax_edges_from, relax_passes_from,
+    all_hex_bytes
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+-- ---------------------------------------------------------------------------
+-- Generic list & step-unfolding lemmas (0 axioms)
+-- ---------------------------------------------------------------------------
+
+list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+
+rep_list_step : {A : Type 0} → (n : ℕ) → (v : A) → 0 < n → rep_list n v ≡ v ∷ rep_list (n - 1) v
+unfolding rep_list
+rep_list_step zero _ h = absurd (omega h)
+rep_list_step (suc _) _ _ = grind default_tactic
+
+path_safe_step : (p : List ℕ) → (i rem : ℕ) → 0 < rem
+  → path_safe_from p i rem ≡ cond (is_bad_path_at p i) false (path_safe_from p (i + 1) (rem - 1))
+unfolding path_safe_from
+path_safe_step _ _ zero h = absurd (omega h)
+path_safe_step _ _ (suc _) _ = grind default_tactic
+
+build_indeg_step : (n max_u : ℕ) → (deps dependents indeg : List ℕ) → (e rem : ℕ) → 0 < rem
+  → build_indeg_from n max_u deps dependents indeg e rem
+    ≡ let u = idx_nat deps e in
+      let v = idx_nat dependents e in
+      cond (leb n u || leb n v || eqb u v) none
+        (build_indeg_from n max_u deps dependents (set indeg v (sat_inc (idx_nat indeg v) max_u)) (e + 1) (rem - 1))
+unfolding build_indeg_from
+build_indeg_step _ _ _ _ _ _ zero h = absurd (omega h)
+build_indeg_step _ _ _ _ _ _ (suc _) _ = grind default_tactic
+
+pick_ready_step : (n : ℕ) → (done : List Bool) → (indeg : List ℕ) → (cand rem : ℕ) → 0 < rem
+  → pick_ready_from n done indeg cand rem
+    ≡ cond (not (idx_bool done cand) && eqb (idx_nat indeg cand) 0)
+        cand
+        (pick_ready_from n done indeg (cand + 1) (rem - 1))
+unfolding pick_ready_from
+pick_ready_step _ _ _ _ zero h = absurd (omega h)
+pick_ready_step _ _ _ _ (suc _) _ = grind default_tactic
+
+dec_edges_step : (n pick : ℕ) → (deps dependents indeg : List ℕ) → (e rem : ℕ) → 0 < rem
+  → dec_edges_from n pick deps dependents indeg e rem
+    ≡ let u = idx_nat deps e in
+      let v = idx_nat dependents e in
+      let indeg' = cond (eqb u pick && ltb v n && ltb 0 (idx_nat indeg v))
+                     (set indeg v (idx_nat indeg v - 1))
+                     indeg in
+      dec_edges_from n pick deps dependents indeg' (e + 1) (rem - 1)
+unfolding dec_edges_from
+dec_edges_step _ _ _ _ _ _ zero h = absurd (omega h)
+dec_edges_step _ _ _ _ _ _ (suc _) _ = grind default_tactic
+
+kahn_steps_step : (n : ℕ) → (deps dependents : List ℕ) → (done : List Bool) → (indeg order : List ℕ) → (rem : ℕ) → 0 < rem
+  → kahn_steps_from n deps dependents done indeg order rem
+    ≡ let pick = pick_ready_from n done indeg 0 n in
+      cond (eqb pick n) none
+        (let done' = set done pick true in
+         let order' = order ++ (pick ∷ []) in
+         let indeg' = dec_edges_from n pick deps dependents indeg 0 (length deps) in
+         kahn_steps_from n deps dependents done' indeg' order' (rem - 1))
+unfolding kahn_steps_from
+kahn_steps_step _ _ _ _ _ _ zero h = absurd (omega h)
+kahn_steps_step _ _ _ _ _ _ (suc _) _ = grind default_tactic
+
+relax_edges_step : (n max_u : ℕ) → (deps dependents waves : List ℕ) → (changed : Bool) → (e rem : ℕ) → 0 < rem
+  → relax_edges_from n max_u deps dependents waves changed e rem
+    ≡ let u = idx_nat deps e in
+      let v = idx_nat dependents e in
+      let needed = sat_inc (idx_nat waves u) max_u in
+      let upd = ltb u n && ltb v n && ltb (idx_nat waves v) needed in
+      let waves' = cond upd (set waves v needed) waves in
+      let changed' = cond upd true changed in
+      relax_edges_from n max_u deps dependents waves' changed' (e + 1) (rem - 1)
+unfolding relax_edges_from
+relax_edges_step _ _ _ _ _ _ _ zero h = absurd (omega h)
+relax_edges_step _ _ _ _ _ _ _ (suc _) _ = grind default_tactic
+
+relax_passes_step : (n max_u : ℕ) → (deps dependents waves : List ℕ) → (rem : ℕ) → 0 < rem
+  → relax_passes_from n max_u deps dependents waves rem
+    ≡ let step = relax_edges_from n max_u deps dependents waves false 0 (length deps) in
+      cond step.1 (relax_passes_from n max_u deps dependents step.0 (rem - 1)) step.0
+unfolding relax_passes_from
+relax_passes_step _ _ _ _ _ zero h = absurd (omega h)
+relax_passes_step _ _ _ _ _ (suc _) _ = grind default_tactic
+
+-- ---------------------------------------------------------------------------
+-- Discharged goals
+-- ---------------------------------------------------------------------------
+
+pub bytes_eq-returns-then-x-y : bytes_eq-returns-then-x-y-goal
+bytes_eq-returns-then-x-y known = grind default_tactic
+
+pub bytes_eq-loop-x-preserved : bytes_eq-loop-x-preserved-goal
+bytes_eq-loop-x-preserved known = grind default_tactic
+
+pub bytes_eq-returns : bytes_eq-returns-goal
+bytes_eq-returns known = grind default_tactic
+
+pub is_valid_pkg_name-returns-then-not-ok : is_valid_pkg_name-returns-then-not-ok-goal
+unfolding all_pkg_cont
+is_valid_pkg_name-returns-then-not-ok known = grind default_tactic
+
+pub is_valid_pkg_name-loop-rest-preserved : is_valid_pkg_name-loop-rest-preserved-goal
+unfolding all_pkg_cont
+is_valid_pkg_name-loop-rest-preserved known = grind default_tactic
+
+pub is_valid_pkg_name-returns : is_valid_pkg_name-returns-goal
+unfolding all_pkg_cont
+is_valid_pkg_name-returns known = grind default_tactic
+
+pub is_safe_rel_path-returns-then-bad_dotdot : is_safe_rel_path-returns-then-bad_dotdot-goal
+is_safe_rel_path-returns-then-bad_dotdot known =
+  let hs = path_safe_step known.args.path.now known.loop-i.i (length known.args.path.now - known.loop-i.i) (omega) in
+  grind (default_tactic, hs)
+
+pub is_safe_rel_path-loop-i-preserved : is_safe_rel_path-loop-i-preserved-goal
+is_safe_rel_path-loop-i-preserved known =
+  let hs = path_safe_step known.args.path.now known.loop-i.i (length known.args.path.now - known.loop-i.i) (omega) in
+  grind (default_tactic, hs)
+
+pub is_safe_rel_path-returns : is_safe_rel_path-returns-goal
+unfolding path_safe_from
+is_safe_rel_path-returns known = grind default_tactic
+
+pub is_monotone_step_plan-returns-then-step_rank-step_rank : is_monotone_step_plan-returns-then-step_rank-step_rank-goal
+unfolding is_monotone_by
+is_monotone_step_plan-returns-then-step_rank-step_rank known = grind default_tactic
+
+pub is_monotone_step_plan-loop-rest-preserved : is_monotone_step_plan-loop-rest-preserved-goal
+unfolding is_monotone_by
+is_monotone_step_plan-loop-rest-preserved known = grind default_tactic
+
+pub is_monotone_step_plan-returns : is_monotone_step_plan-returns-goal
+unfolding is_monotone_by
+is_monotone_step_plan-returns known = grind default_tactic
+
+pub make_zeros-loop-rem-preserved : make_zeros-loop-rem-preserved-goal
+make_zeros-loop-rem-preserved known =
+  let hs = rep_list_step {A = ℕ} known.loop-rem.rem 0 (omega) in
+  let ha = list_append_assoc known.loop-rem.out (0 ∷ []) (rep_list (known.loop-rem.rem - 1) 0) in
+  grind (default_tactic, hs, ha)
+
+pub make_zeros-returns : make_zeros-returns-goal
+unfolding rep_list
+make_zeros-returns known =
+  let hn = list_append_nil known.loop-rem.out in
+  grind (default_tactic, hn)
+
+pub make_falses-loop-rem-preserved : make_falses-loop-rem-preserved-goal
+make_falses-loop-rem-preserved known =
+  let hs = rep_list_step known.loop-rem.rem false (omega) in
+  let ha = list_append_assoc known.loop-rem.out (false ∷ []) (rep_list (known.loop-rem.rem - 1) false) in
+  grind (default_tactic, hs, ha)
+
+pub make_falses-returns : make_falses-returns-goal
+unfolding rep_list
+make_falses-returns known =
+  let hn = list_append_nil known.loop-rem.out in
+  grind (default_tactic, hn)
+
+pub build_indeg-returns-then-u-v : build_indeg-returns-then-u-v-goal
+build_indeg-returns-then-u-v known =
+  let hs = build_indeg_step known.args.n (2 ^ 64 - 1) known.args.edges_dep.now known.args.edges_dependent.now known.loop-e.indeg known.loop-e.e (length known.args.edges_dep.now - known.loop-e.e) (omega) in
+  grind (default_tactic, hs)
+
+pub build_indeg-loop-e-preserved : build_indeg-loop-e-preserved-goal
+build_indeg-loop-e-preserved known =
+  let hs = build_indeg_step known.args.n (2 ^ 64 - 1) known.args.edges_dep.now known.args.edges_dependent.now known.loop-e.indeg known.loop-e.e (length known.args.edges_dep.now - known.loop-e.e) (omega) in
+  grind (default_tactic, hs)
+
+pub build_indeg-returns : build_indeg-returns-goal
+unfolding build_indeg_from
+build_indeg-returns known = grind default_tactic
+
+pub pick_ready-returns-then-indeg-eq0 : pick_ready-returns-then-indeg-eq0-goal
+pick_ready-returns-then-indeg-eq0 known =
+  let hs = pick_ready_step known.args.n known.args.done.now known.args.indeg.now known.loop-cand.cand (known.args.n - known.loop-cand.cand) (omega) in
+  grind (default_tactic, hs)
+
+pub pick_ready-loop-cand-preserved : pick_ready-loop-cand-preserved-goal
+pick_ready-loop-cand-preserved known =
+  let hs = pick_ready_step known.args.n known.args.done.now known.args.indeg.now known.loop-cand.cand (known.args.n - known.loop-cand.cand) (omega) in
+  grind (default_tactic, hs)
+
+pub pick_ready-returns : pick_ready-returns-goal
+unfolding pick_ready_from
+pick_ready-returns known = grind default_tactic
+
+pub dec_edges-loop-e-preserved : dec_edges-loop-e-preserved-goal
+dec_edges-loop-e-preserved known =
+  let hs = dec_edges_step known.args.n known.args.pick known.args.edges_dep.now known.args.edges_dependent.now known.loop-e.indeg known.loop-e.e (length known.args.edges_dep.now - known.loop-e.e) (omega) in
+  grind (default_tactic, hs)
+
+pub dec_edges-returns : dec_edges-returns-goal
+unfolding dec_edges_from
+dec_edges-returns known = grind default_tactic
+
+pub topo_order_dag-returns-then-pick-n : topo_order_dag-returns-then-pick-n-goal
+topo_order_dag-returns-then-pick-n known =
+  let hs = kahn_steps_step known.args.n known.args.edges_dep.now known.args.edges_dependent.now known.loop-rem.done known.loop-rem.indeg known.loop-rem.order known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub topo_order_dag-loop-rem-preserved : topo_order_dag-loop-rem-preserved-goal
+topo_order_dag-loop-rem-preserved known =
+  let hs = kahn_steps_step known.args.n known.args.edges_dep.now known.args.edges_dependent.now known.loop-rem.done known.loop-rem.indeg known.loop-rem.order known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub topo_order_dag-returns : topo_order_dag-returns-goal
+unfolding kahn_steps_from
+topo_order_dag-returns known = grind default_tactic
+
+pub relax_edges-loop-e-preserved : relax_edges-loop-e-preserved-goal
+relax_edges-loop-e-preserved known =
+  let hs = relax_edges_step known.args.n (2 ^ 64 - 1) known.args.edges_dep.now known.args.edges_dependent.now known.loop-e.waves known.loop-e.changed known.loop-e.e (length known.args.edges_dep.now - known.loop-e.e) (omega) in
+  grind (default_tactic, hs)
+
+pub relax_edges-returns : relax_edges-returns-goal
+unfolding relax_edges_from
+relax_edges-returns known = grind default_tactic
+
+pub assign_parallel_waves-returns-then-not-changed : assign_parallel_waves-returns-then-not-changed-goal
+assign_parallel_waves-returns-then-not-changed known =
+  let hs = relax_passes_step known.args.n (2 ^ 64 - 1) known.args.edges_dep.now known.args.edges_dependent.now known.loop-rem.waves known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub assign_parallel_waves-loop-rem-preserved : assign_parallel_waves-loop-rem-preserved-goal
+assign_parallel_waves-loop-rem-preserved known =
+  let hs = relax_passes_step known.args.n (2 ^ 64 - 1) known.args.edges_dep.now known.args.edges_dependent.now known.loop-rem.waves known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub assign_parallel_waves-returns : assign_parallel_waves-returns-goal
+unfolding relax_passes_from
+assign_parallel_waves-returns known = grind default_tactic
+
+pub is_valid_sha256_hex-returns-then-not-ok : is_valid_sha256_hex-returns-then-not-ok-goal
+unfolding all_hex_bytes
+is_valid_sha256_hex-returns-then-not-ok known = grind default_tactic
+
+pub is_valid_sha256_hex-loop-rest-preserved : is_valid_sha256_hex-loop-rest-preserved-goal
+unfolding all_hex_bytes
+is_valid_sha256_hex-loop-rest-preserved known = grind default_tactic
+
+pub is_valid_sha256_hex-returns : is_valid_sha256_hex-returns-goal
+unfolding all_hex_bytes
+is_valid_sha256_hex-returns known = grind default_tactic
