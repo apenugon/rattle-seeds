@@ -11,13 +11,19 @@
 #![targets("x86_64-linux")]
 #![total(derives)]
 
+use base32::decode as base32_decode;
 use hmac::hmac_sha256;
 
+ghost {
+    from Rattle.base32.specs use b32_decode_spec
+};
 ghost {
     from Rattle.totp.specs use
         counter_bytes_spec, dynamic_truncate_spec, pow10_digits_spec,
         hotp_sha256_spec, totp_step_spec, totp_sha256_spec,
-        check_window_steps, verify_totp_window_spec
+        check_window_steps, verify_totp_window_spec,
+        hotp_sha256_base32_spec, totp_sha256_base32_spec,
+        verify_totp_window_base32_spec
 };
 
 /// RFC 4226 §5.1 8-byte big-endian counter encoding.
@@ -151,6 +157,47 @@ pub fn verify_totp_window(
     matched
 }
 
+/// RFC 4226 HOTP-SHA256 accepting an RFC 4648 Base32-encoded secret (e.g. from `otpauth://` URIs).
+#[total]
+pub fn hotp_sha256_base32(b32_secret: &[u8], counter: u64, digits: u8) -> Option<u32>
+    ensures { result ≡ hotp_sha256_base32_spec b32_secret.now counter digits }
+{
+    let key = base32_decode(b32_secret)?;
+    hotp_sha256(key.as_slice(), counter, digits)
+}
+
+/// RFC 6238 TOTP-SHA256 accepting an RFC 4648 Base32-encoded secret (padded or unpadded, case-insensitive).
+#[total]
+pub fn totp_sha256_base32(
+    b32_secret: &[u8],
+    unix_time_secs: u64,
+    period_secs: u64,
+    digits: u8,
+) -> Option<u32>
+    ensures { result ≡ totp_sha256_base32_spec b32_secret.now unix_time_secs period_secs digits }
+{
+    let key = base32_decode(b32_secret)?;
+    totp_sha256(key.as_slice(), unix_time_secs, period_secs, digits)
+}
+
+/// Constant-window RFC 6238 TOTP-SHA256 verifier accepting an RFC 4648 Base32-encoded secret.
+#[total]
+pub fn verify_totp_window_base32(
+    b32_secret: &[u8],
+    unix_time_secs: u64,
+    period_secs: u64,
+    digits: u8,
+    window: u64,
+    code: u32,
+) -> bool
+    ensures { result ≡ verify_totp_window_base32_spec b32_secret.now unix_time_secs period_secs digits window code }
+{
+    match base32_decode(b32_secret) {
+        None => false,
+        Some(key) => verify_totp_window(key.as_slice(), unix_time_secs, period_secs, digits, window, code),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests — All 6 Official RFC 6238 Appendix B SHA-256 Test Vectors
 // ---------------------------------------------------------------------------
@@ -185,4 +232,18 @@ fn test_totp_window_verification() {
     // Wrong code or oversized window rejected
     assert!(!verify_totp_window(seed, 1234567890, 30, 8, 1, 12345678));
     assert!(!verify_totp_window(seed, 1234567890, 30, 8, 11, 91819424));
+}
+
+#[test]
+fn test_base32_secret_end_to_end() {
+    // Base32("12345678901234567890123456789012")
+    let b32_padded = b"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====";
+    let b32_unpadded = b"gezdgnbvgy3tqojqgezdgnbvgy3tqojqgezdgnbvgy3tqojqgeza";
+    assert_eq!(totp_sha256_base32(b32_padded, 59, 30, 8), Some(46119246));
+    assert_eq!(totp_sha256_base32(b32_unpadded, 1234567890, 30, 8), Some(91819424));
+    assert_eq!(hotp_sha256_base32(b32_unpadded, 1, 8), Some(46119246));
+    assert!(verify_totp_window_base32(b32_padded, 1234567920, 30, 8, 1, 91819424));
+    // Invalid Base32 secret rejected cleanly
+    assert_eq!(totp_sha256_base32(b"NOT_VALID_BASE32!!!", 59, 30, 8), None);
+    assert!(!verify_totp_window_base32(b"NOT_VALID_BASE32!!!", 59, 30, 8, 1, 46119246));
 }

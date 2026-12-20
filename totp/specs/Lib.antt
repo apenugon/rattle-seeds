@@ -6,6 +6,7 @@
 -- composes on `sha256_spec`).
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.base32.specs use b32_decode_spec
 from Rattle.hmac.specs use hmac_sha256_spec
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?
@@ -87,3 +88,25 @@ verify_totp_window_spec key t period digits window code =
                 check_window_steps key lo digits code (hi - lo + 1)
           ]
     ])
+
+-- Base32-secret convenience specs (RFC 4648 §6 Standard Base32 -> HOTP/TOTP-SHA256)
+abbrev pub hotp_sha256_base32_spec : List ℕ → ℕ → ℕ → Option ℕ
+hotp_sha256_base32_spec b32_secret counter digits =
+  elim (b32_decode_spec false b32_secret) [
+    | none ↦ none
+    | some key ↦ hotp_sha256_spec key counter digits
+  ]
+
+abbrev pub totp_sha256_base32_spec : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+totp_sha256_base32_spec b32_secret t period digits =
+  elim (b32_decode_spec false b32_secret) [
+    | none ↦ none
+    | some key ↦ totp_sha256_spec key t period digits
+  ]
+
+abbrev pub verify_totp_window_base32_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+verify_totp_window_base32_spec b32_secret t period digits window code =
+  elim (b32_decode_spec false b32_secret) [
+    | none ↦ false
+    | some key ↦ verify_totp_window_spec key t period digits window code
+  ]
