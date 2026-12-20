@@ -1,7 +1,7 @@
 -- Copyright 2026 binary_heap contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌, ◌-◌, ◌/◌, ◌++◌
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.binary_heap.crate.given use
     impl-MinHeap-push-given,
@@ -11,24 +11,41 @@ from Rattle.binary_heap.crate.given use
     heap_sort-given,
     impl-KeyedMinHeap-push-given,
     impl-KeyedMinHeap-pop-given
-from Rattle.binary_heap.specs use is_sorted_asc
-from native.List use length
+from Rattle.binary_heap.specs use
+    is_sorted_asc, sift_up_spec, heap_push_spec, sift_down_spec, heap_pop_spec,
+    heapify_loop_spec, heapify_spec, drain_heap_spec, heap_sort_spec,
+    keyed_sift_up_spec, keyed_push_spec, keyed_sift_down_spec, keyed_pop_state_spec
+from native.List use length, take
 
 abbrev pub impl-MinHeap-push : impl-MinHeap-push-given {𝓁, _}
 impl-MinHeap-push = record {
-  loop-_step = λ now. length now.self.old.data ≡ length now.args.self.old.data + 1;
+  loop-step = λ now.
+    (length now.self.old.data ≡ length now.args.self.old.data + 1)
+    × (sift_up_spec (64 - now.step) now.self.old.data now.i
+        ≡ heap_push_spec now.args.self.old.data now.args.val);
 }
 
 abbrev pub impl-MinHeap-pop : impl-MinHeap-pop-given {𝓁, _}
 impl-MinHeap-pop = record {
-  loop-_step = λ now. length now.self.old.data ≡ length now.args.self.old.data - 1;
+  loop-step = λ now.
+    (length now.self.old.data ≡ length now.args.self.old.data - 1)
+    × (sift_down_spec (64 - now.step) now.self.old.data now.i
+        ≡ heap_pop_spec now.args.self.old.data);
 }
 
 abbrev pub from_slice : from_slice-given {𝓁, _}
 from_slice = record {
-  loop-i = λ now. length now.data ≡ now.i;
-  loop-rev = λ now. length now.data ≡ length now.args.items.now;
-  loop-_step = λ now. length now.data ≡ length now.args.items.now;
+  loop-i = λ now.
+    (length now.data ≡ now.i)
+    × (now.data ≡ take now.i now.args.items.now);
+  loop-rev = λ now.
+    (length now.data ≡ length now.args.items.now)
+    × (heapify_loop_spec now.data (now.parents - now.rev)
+        ≡ heapify_spec now.args.items.now);
+  loop-step = λ now.
+    (length now.data ≡ length now.args.items.now)
+    × (heapify_loop_spec (sift_down_spec (64 - now.step) now.data now.cur) (now.parents - now.rev - 1)
+        ≡ heapify_spec now.args.items.now);
 }
 
 abbrev pub is_sorted : is_sorted-given {𝓁, _}
@@ -39,17 +56,26 @@ is_sorted = record {
 
 abbrev pub heap_sort : heap_sort-given {𝓁, _}
 heap_sort = record {
-  loop-i = λ now. length now.out ≡ now.i;
+  loop-i = λ now.
+    (length now.out ≡ now.i)
+    × (now.out ++ drain_heap_spec (now.n - now.i) now.heap.data
+        ≡ heap_sort_spec now.args.items.now);
 }
 
 abbrev pub impl-KeyedMinHeap-push : impl-KeyedMinHeap-push-given {𝓁, _}
 impl-KeyedMinHeap-push = record {
-  loop-_step = λ now. (length now.self.old.keys ≡ length now.args.self.old.keys + 1)
-    × (length now.self.old.vals ≡ length now.args.self.old.vals + 1);
+  loop-step = λ now.
+    (length now.self.old.keys ≡ length now.args.self.old.keys + 1)
+    × (length now.self.old.vals ≡ length now.args.self.old.vals + 1)
+    × (keyed_sift_up_spec (64 - now.step) now.self.old.keys now.self.old.vals now.i
+        ≡ keyed_push_spec now.args.self.old.keys now.args.self.old.vals now.args.priority now.args.value);
 }
 
 abbrev pub impl-KeyedMinHeap-pop : impl-KeyedMinHeap-pop-given {𝓁, _}
 impl-KeyedMinHeap-pop = record {
-  loop-_step = λ now. (length now.self.old.keys ≡ length now.args.self.old.keys - 1)
-    × (length now.self.old.vals ≡ length now.args.self.old.vals - 1);
+  loop-step = λ now.
+    (length now.self.old.keys ≡ length now.args.self.old.keys - 1)
+    × (length now.self.old.vals ≡ length now.args.self.old.vals - 1)
+    × (keyed_sift_down_spec (64 - now.step) now.self.old.keys now.self.old.vals now.i
+        ≡ keyed_pop_state_spec now.args.self.old.keys now.args.self.old.vals);
 }

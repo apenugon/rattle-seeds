@@ -1,22 +1,150 @@
 -- Copyright 2026 binary_heap contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Mathematical specifications for `binary_heap`:
--- non-decreasing sortedness (`is_sorted_asc`), exact root-element extraction,
--- and exact empty/length/pair-consistency invariants.
+-- Complete mathematical specifications for `binary_heap`:
+-- exact sift-up / sift-down / heapify / heap-sort state-transition specs for
+-- both `MinHeap` and `KeyedMinHeap`, exact root-element extraction, and exact
+-- non-decreasing sortedness (`is_sorted_asc`).
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from native.Bool use eqb, leb
-from native.List use get_elem?, length
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set, take
 from std.Bool use Bool, true, false, cond
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 mod specs where
+
+-- Safe 0-default indexing into a `List ℕ`.
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Swap elements at indices `i` and `j`.
+abbrev pub swap_elems : List ℕ → ℕ → ℕ → List ℕ
+swap_elems xs i j = set (set xs i (idx xs j)) j (idx xs i)
 
 -- Non-decreasing ascending order over a list of `u64` values.
 unfoldable pub is_sorted_asc : List ℕ → Bool
 is_sorted_asc [] = true
 is_sorted_asc (_ ∷ []) = true
 is_sorted_asc (x ∷ y ∷ rest) = cond (leb x y) (is_sorted_asc (y ∷ rest)) false
+
+-- Exact 64-step sift-up specification on a min-heap backing array.
+unfoldable pub sift_up_spec : ℕ → List ℕ → ℕ → List ℕ
+sift_up_spec zero xs _ = xs
+sift_up_spec (suc fuel) xs i =
+  cond (eqb i 0) xs
+    (cond (leb (length xs) i) xs
+      (let p = (i - 1) / 2 in
+       cond (leb (length xs) p) xs
+         (cond (leb (idx xs p) (idx xs i)) xs
+           (sift_up_spec fuel (swap_elems xs p i) p))))
+
+abbrev pub heap_push_spec : List ℕ → ℕ → List ℕ
+heap_push_spec xs v = sift_up_spec 64 (xs ++ (v ∷ [])) (length xs)
+
+-- Exact 64-step sift-down specification on a min-heap backing array.
+unfoldable pub sift_down_spec : ℕ → List ℕ → ℕ → List ℕ
+sift_down_spec zero xs _ = xs
+sift_down_spec (suc fuel) xs i =
+  let m = length xs in
+  cond (leb m i) xs
+    (let l = i * 2 + 1 in
+     cond (leb m l) xs
+       (let r = l + 1 in
+        let smaller = cond (ltb r m) (cond (ltb (idx xs r) (idx xs l)) r l) l in
+        cond (leb (idx xs i) (idx xs smaller)) xs
+          (sift_down_spec fuel (swap_elems xs i smaller) smaller)))
+
+abbrev pub heap_pop_spec : List ℕ → List ℕ
+heap_pop_spec [] = []
+heap_pop_spec (x ∷ rest) =
+  let xs = x ∷ rest in
+  let n = length xs in
+  let last = idx xs (n - 1) in
+  let shrunk = take (n - 1) (set xs 0 last) in
+  sift_down_spec 64 shrunk 0
+
+-- Exact Floyd's O(N) bottom-up heapify specification (`rem` steps from `parents` down to 0).
+unfoldable pub heapify_loop_spec : List ℕ → ℕ → List ℕ
+heapify_loop_spec xs zero = xs
+heapify_loop_spec xs (suc rem) =
+  heapify_loop_spec (sift_down_spec 64 xs rem) rem
+
+abbrev pub heapify_spec : List ℕ → List ℕ
+heapify_spec xs =
+  cond (ltb 1 (length xs)) (heapify_loop_spec xs (length xs / 2)) xs
+
+-- Exact repeated-pop drain specification for `heap_sort`.
+unfoldable pub drain_heap_spec : ℕ → List ℕ → List ℕ
+drain_heap_spec zero _ = []
+drain_heap_spec (suc n) xs = idx xs 0 ∷ drain_heap_spec n (heap_pop_spec xs)
+
+abbrev pub heap_sort_spec : List ℕ → List ℕ
+heap_sort_spec xs = drain_heap_spec (length xs) (heapify_spec xs)
+
+-- Exact root peek for `KeyedMinHeap`.
+abbrev pub keyed_peek_spec : List ℕ → List ℕ → Option (ℕ × ℕ)
+keyed_peek_spec ks vs =
+  elim (get_elem? ks 0) [
+    | none ↦ none
+    | some k ↦ elim (get_elem? vs 0) [
+      | none ↦ none
+      | some v ↦ some (k, v)
+    ]
+  ]
+
+-- Exact 64-step sift-up specification on parallel `(keys, vals)` arrays.
+unfoldable pub keyed_sift_up_spec : ℕ → List ℕ → List ℕ → ℕ → List ℕ × List ℕ
+keyed_sift_up_spec zero ks vs _ = (ks, vs)
+keyed_sift_up_spec (suc fuel) ks vs i =
+  cond (eqb i 0) (ks, vs)
+    (cond (leb (length ks) i) (ks, vs)
+      (cond (leb (length vs) i) (ks, vs)
+        (let p = (i - 1) / 2 in
+         cond (leb (length ks) p) (ks, vs)
+           (cond (leb (length vs) p) (ks, vs)
+             (cond (leb (idx ks p) (idx ks i)) (ks, vs)
+               (keyed_sift_up_spec fuel (swap_elems ks p i) (swap_elems vs p i) p))))))
+
+abbrev pub keyed_push_spec : List ℕ → List ℕ → ℕ → ℕ → List ℕ × List ℕ
+keyed_push_spec ks vs p v =
+  keyed_sift_up_spec 64 (ks ++ (p ∷ [])) (vs ++ (v ∷ [])) (length ks)
+
+-- Exact 64-step sift-down specification on parallel `(keys, vals)` arrays.
+unfoldable pub keyed_sift_down_spec : ℕ → List ℕ → List ℕ → ℕ → List ℕ × List ℕ
+keyed_sift_down_spec zero ks vs _ = (ks, vs)
+keyed_sift_down_spec (suc fuel) ks vs i =
+  let m = length ks in
+  cond (leb m i) (ks, vs)
+    (cond (leb (length vs) i) (ks, vs)
+      (let l = i * 2 + 1 in
+       cond (leb m l) (ks, vs)
+         (cond (leb (length vs) l) (ks, vs)
+           (let r = l + 1 in
+            let smaller =
+              cond (ltb r m)
+                (cond (ltb r (length vs))
+                  (cond (ltb (idx ks r) (idx ks l)) r l)
+                  l)
+                l in
+            cond (leb (idx ks i) (idx ks smaller)) (ks, vs)
+              (keyed_sift_down_spec fuel (swap_elems ks i smaller) (swap_elems vs i smaller) smaller)))))
+
+abbrev pub keyed_pop_result_spec : List ℕ → List ℕ → Option (ℕ × ℕ)
+keyed_pop_result_spec ks vs =
+  cond (eqb (length ks) 0) none
+    (cond (eqb (length vs) (length ks)) (keyed_peek_spec ks vs) none)
+
+abbrev pub keyed_pop_state_spec : List ℕ → List ℕ → List ℕ × List ℕ
+keyed_pop_state_spec ks vs =
+  let n = length ks in
+  cond (eqb n 0) (ks, vs)
+    (cond (eqb (length vs) n)
+      (let lk = idx ks (n - 1) in
+       let lv = idx vs (n - 1) in
+       let ks1 = take (n - 1) (set ks 0 lk) in
+       let vs1 = take (n - 1) (set vs 0 lv) in
+       keyed_sift_down_spec 64 ks1 vs1 0)
+      (ks, vs))

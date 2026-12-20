@@ -19,7 +19,7 @@ use std::vec::Vec;
 
 ghost { from native.List use get_elem? };
 ghost { from native.Bool use eqb };
-ghost { from Rattle.binary_heap.specs use is_sorted_asc };
+ghost { from Rattle.binary_heap.specs use is_sorted_asc, heap_push_spec, heap_pop_spec, heapify_spec, heap_sort_spec, keyed_peek_spec, keyed_push_spec, keyed_pop_result_spec, keyed_pop_state_spec };
 
 // ===========================================================================
 // MinHeap: verified binary min-heap of raw u64 values
@@ -37,7 +37,7 @@ impl MinHeap {
     #[total]
     #[inline]
     pub fn new() -> MinHeap
-        ensures { length result.data ≡ 0 }
+        ensures { result.data ≡ [] }
     {
         MinHeap { data: Vec::new() }
     }
@@ -46,7 +46,7 @@ impl MinHeap {
     #[total]
     #[inline]
     pub fn with_capacity(cap: usize) -> MinHeap
-        ensures { length result.data ≡ 0 }
+        ensures { result.data ≡ [] }
     {
         MinHeap { data: Vec::with_capacity(cap) }
     }
@@ -85,12 +85,14 @@ impl MinHeap {
     #[total]
     #[inline]
     pub fn push(&mut self, val: u64)
+        ensures { self.new.data ≡ heap_push_spec self.old.data val }
         ensures { length self.new.data ≡ length self.old.data + 1 }
     {
         self.data.push(val);
         let len = self.data.len();
         let mut i = len - 1;
-        for _step in 0usize..64usize {
+        for step in 0usize..64usize {
+            let _ = step;
             if i == 0 || i >= self.data.len() {
                 break;
             }
@@ -110,6 +112,7 @@ impl MinHeap {
     #[inline]
     pub fn pop(&mut self) -> Option<u64>
         ensures { result ≡ get_elem? self.old.data 0 }
+        ensures { self.new.data ≡ heap_pop_spec self.old.data }
         ensures { length self.old.data ≡ 0 → (result ≡ None × length self.new.data ≡ 0) }
         ensures { 0 < length self.old.data → length self.new.data + 1 ≡ length self.old.data }
     {
@@ -123,7 +126,8 @@ impl MinHeap {
         let _ = self.data.pop();
         let m = self.data.len();
         let mut i: usize = 0;
-        for _step in 0usize..64usize {
+        for step in 0usize..64usize {
+            let _ = step;
             if i >= self.data.len() {
                 break;
             }
@@ -149,6 +153,7 @@ impl MinHeap {
 #[total]
 #[inline]
 pub fn from_slice(items: &[u64]) -> MinHeap
+    ensures { result.data ≡ heapify_spec items.now }
     ensures { length result.data ≡ length items.now }
 {
     let n = items.len();
@@ -160,7 +165,8 @@ pub fn from_slice(items: &[u64]) -> MinHeap
         let parents = n / 2;
         for rev in 0..parents {
             let mut cur = parents - 1 - rev;
-            for _step in 0usize..64usize {
+            for step in 0usize..64usize {
+                let _ = step;
                 if cur >= data.len() {
                     break;
                 }
@@ -200,10 +206,11 @@ pub fn is_sorted(items: &[u64]) -> bool
 }
 
 /// Heap sort: `O(N log N)` selection of the minimum via repeated `pop`,
-/// returning elements in proved non-decreasing order (`is_sorted_asc`).
+/// proved exact equality to `heap_sort_spec`.
 #[total]
 #[inline]
 pub fn heap_sort(items: &[u64]) -> Vec<u64>
+    ensures { result ≡ heap_sort_spec items.now }
     ensures { length result ≡ length items.now }
 {
     let n = items.len();
@@ -235,7 +242,7 @@ impl KeyedMinHeap {
     #[total]
     #[inline]
     pub fn new() -> KeyedMinHeap
-        ensures { length result.keys ≡ length result.vals }
+        ensures { result.keys ≡ [] × result.vals ≡ [] }
     {
         KeyedMinHeap { keys: Vec::new(), vals: Vec::new() }
     }
@@ -262,14 +269,7 @@ impl KeyedMinHeap {
     #[total]
     #[inline(always)]
     pub fn peek(&self) -> Option<(u64, u64)>
-        ensures { length self.now.keys ≡ 0 → result ≡ None }
-        ensures {
-            elim result [
-                | None ↦ ⊤
-                | Some pair ↦ (get_elem? self.now.keys 0 ≡ Some pair.0)
-                    × (get_elem? self.now.vals 0 ≡ Some pair.1)
-            ]
-        }
+        ensures { result ≡ keyed_peek_spec self.now.keys self.now.vals }
     {
         if self.keys.is_empty() || self.vals.is_empty() {
             return None;
@@ -281,6 +281,7 @@ impl KeyedMinHeap {
     #[total]
     #[inline]
     pub fn push(&mut self, priority: u64, value: u64)
+        ensures { (self.new.keys, self.new.vals) ≡ keyed_push_spec self.old.keys self.old.vals priority value }
         ensures { length self.new.keys ≡ length self.old.keys + 1 }
         ensures { length self.new.vals ≡ length self.old.vals + 1 }
         ensures { length self.old.keys ≡ length self.old.vals → length self.new.keys ≡ length self.new.vals }
@@ -288,7 +289,8 @@ impl KeyedMinHeap {
         self.keys.push(priority);
         self.vals.push(value);
         let mut i = self.keys.len() - 1;
-        for _step in 0usize..64usize {
+        for step in 0usize..64usize {
+            let _ = step;
             if i == 0 || i >= self.keys.len() || i >= self.vals.len() {
                 break;
             }
@@ -313,6 +315,8 @@ impl KeyedMinHeap {
     #[total]
     #[inline]
     pub fn pop(&mut self) -> Option<(u64, u64)>
+        ensures { result ≡ keyed_pop_result_spec self.old.keys self.old.vals }
+        ensures { (self.new.keys, self.new.vals) ≡ keyed_pop_state_spec self.old.keys self.old.vals }
         ensures { length self.old.keys ≡ length self.old.vals → length self.new.keys ≡ length self.new.vals }
         ensures { length self.old.keys ≡ 0 → (result ≡ None × length self.new.keys ≡ 0) }
         ensures { (0 < length self.old.keys × length self.old.keys ≡ length self.old.vals) → length self.new.keys + 1 ≡ length self.old.keys }
@@ -330,7 +334,8 @@ impl KeyedMinHeap {
         let _ = self.vals.pop();
         let m = self.keys.len();
         let mut i: usize = 0;
-        for _step in 0usize..64usize {
+        for step in 0usize..64usize {
+            let _ = step;
             if i >= self.keys.len() || i >= self.vals.len() {
                 break;
             }

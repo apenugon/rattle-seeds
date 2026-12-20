@@ -4,12 +4,195 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.binary_heap.crate.needs {𝓁} use
+    impl-MinHeap-push-loop-step-preserved-goal,
+    impl-MinHeap-push-returns-goal,
+    impl-MinHeap-pop-loop-step-preserved-goal,
+    impl-MinHeap-pop-returns-clause-unnamed-2-goal,
+    from_slice-loop-i-preserved-goal,
+    from_slice-loop-rev-init-goal,
+    from_slice-loop-step-init-goal,
+    from_slice-loop-step-preserved-goal,
+    from_slice-loop-rev-preserved-goal,
+    from_slice-returns-goal,
     is_sorted-returns-then-rest-rest-goal,
     is_sorted-loop-rest-preserved-goal,
-    is_sorted-returns-goal
-from Rattle.binary_heap.specs use is_sorted_asc
+    is_sorted-returns-goal,
+    heap_sort-loop-i-preserved-goal,
+    heap_sort-returns-goal,
+    impl-KeyedMinHeap-push-loop-step-preserved-goal,
+    impl-KeyedMinHeap-push-returns-goal,
+    impl-KeyedMinHeap-pop-loop-step-preserved-goal,
+    impl-KeyedMinHeap-pop-returns-clause-unnamed-2-goal
+from Rattle.binary_heap.specs use
+    idx, swap_elems, is_sorted_asc, sift_up_spec, heap_push_spec, sift_down_spec, heap_pop_spec,
+    heapify_loop_spec, heapify_spec, drain_heap_spec, heap_sort_spec,
+    keyed_sift_up_spec, keyed_push_spec, keyed_sift_down_spec, keyed_pop_state_spec
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set, take
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+take_snoc_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (x ∷ xs) zero v h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+-- Non-recursive 1-step case-split lemmas (prevent `grind` from looping).
+sift_up_cases : (fuel : ℕ) (xs : List ℕ) (i : ℕ)
+  → ((fuel ≡ 0) → sift_up_spec fuel xs i ≡ xs)
+  × ((0 < fuel) → sift_up_spec fuel xs i ≡
+      cond (eqb i 0) xs
+        (cond (leb (length xs) i) xs
+          (let p = (i - 1) / 2 in
+           cond (leb (length xs) p) xs
+             (cond (leb (idx xs p) (idx xs i)) xs
+               (sift_up_spec (fuel - 1) (swap_elems xs p i) p)))))
+unfolding sift_up_spec
+sift_up_cases zero _ _ = (λ _. refl, λ h. absurd (omega only h))
+sift_up_cases (suc k) xs i = (λ h. absurd (omega only h), λ _. grind)
+
+sift_down_cases : (fuel : ℕ) (xs : List ℕ) (i : ℕ)
+  → ((fuel ≡ 0) → sift_down_spec fuel xs i ≡ xs)
+  × ((0 < fuel) → sift_down_spec fuel xs i ≡
+      let m = length xs in
+      cond (leb m i) xs
+        (let l = i * 2 + 1 in
+         cond (leb m l) xs
+           (let r = l + 1 in
+            let smaller = cond (ltb r m) (cond (ltb (idx xs r) (idx xs l)) r l) l in
+            cond (leb (idx xs i) (idx xs smaller)) xs
+              (sift_down_spec (fuel - 1) (swap_elems xs i smaller) smaller))))
+unfolding sift_down_spec
+sift_down_cases zero _ _ = (λ _. refl, λ h. absurd (omega only h))
+sift_down_cases (suc k) xs i = (λ h. absurd (omega only h), λ _. grind)
+
+heapify_step : (xs : List ℕ) (rem : ℕ)
+  → 0 < rem
+  → heapify_loop_spec xs rem ≡ heapify_loop_spec (sift_down_spec 64 xs (rem - 1)) (rem - 1)
+unfolding heapify_loop_spec
+heapify_step _ zero h = absurd (omega only h)
+heapify_step xs (suc k) _ = grind
+
+drain_step : (n : ℕ) (xs : List ℕ)
+  → 0 < n
+  → drain_heap_spec n xs ≡
+      (elim (get_elem? xs 0) [ | none ↦ 0 | some v ↦ v ]) ∷ drain_heap_spec (n - 1) (heap_pop_spec xs)
+unfolding drain_heap_spec
+drain_step zero _ h = absurd (omega only h)
+drain_step (suc k) xs _ = grind
+
+keyed_sift_up_cases : (fuel : ℕ) (ks vs : List ℕ) (i : ℕ)
+  → ((fuel ≡ 0) → keyed_sift_up_spec fuel ks vs i ≡ (ks, vs))
+  × ((0 < fuel) → keyed_sift_up_spec fuel ks vs i ≡
+      cond (eqb i 0) (ks, vs)
+        (cond (leb (length ks) i) (ks, vs)
+          (cond (leb (length vs) i) (ks, vs)
+            (let p = (i - 1) / 2 in
+             cond (leb (length ks) p) (ks, vs)
+               (cond (leb (length vs) p) (ks, vs)
+                 (cond (leb (idx ks p) (idx ks i)) (ks, vs)
+                   (keyed_sift_up_spec (fuel - 1) (swap_elems ks p i) (swap_elems vs p i) p)))))))
+unfolding keyed_sift_up_spec
+keyed_sift_up_cases zero _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+keyed_sift_up_cases (suc k) ks vs i = (λ h. absurd (omega only h), λ _. grind)
+
+keyed_sift_down_cases : (fuel : ℕ) (ks vs : List ℕ) (i : ℕ)
+  → ((fuel ≡ 0) → keyed_sift_down_spec fuel ks vs i ≡ (ks, vs))
+  × ((0 < fuel) → keyed_sift_down_spec fuel ks vs i ≡
+      let m = length ks in
+      cond (leb m i) (ks, vs)
+        (cond (leb (length vs) i) (ks, vs)
+          (let l = i * 2 + 1 in
+           cond (leb m l) (ks, vs)
+             (cond (leb (length vs) l) (ks, vs)
+               (let r = l + 1 in
+                let smaller =
+                  cond (ltb r m)
+                    (cond (ltb r (length vs))
+                      (cond (ltb (idx ks r) (idx ks l)) r l)
+                      l)
+                    l in
+                cond (leb (idx ks i) (idx ks smaller)) (ks, vs)
+                  (keyed_sift_down_spec (fuel - 1) (swap_elems ks i smaller) (swap_elems vs i smaller) smaller))))))
+unfolding keyed_sift_down_spec
+keyed_sift_down_cases zero _ _ _ = (λ _. refl, λ h. absurd (omega only h))
+keyed_sift_down_cases (suc k) ks vs i = (λ h. absurd (omega only h), λ _. grind)
+
+pub impl-MinHeap-push-loop-step-preserved : impl-MinHeap-push-loop-step-preserved-goal
+impl-MinHeap-push-loop-step-preserved known =
+  let h = (sift_up_cases (64 - known.loop-step.step) known.loop-step.self-data known.loop-step.i).1 (omega) in
+  grind (default_tactic, h)
+
+pub impl-MinHeap-push-returns : impl-MinHeap-push-returns-goal
+impl-MinHeap-push-returns known =
+  let h = sift_up_cases (64 - known.loop-step.step) known.loop-step.self-data known.loop-step.i in
+  grind (default_tactic, h)
+
+pub impl-MinHeap-pop-loop-step-preserved : impl-MinHeap-pop-loop-step-preserved-goal
+impl-MinHeap-pop-loop-step-preserved known =
+  let h = (sift_down_cases (64 - known.loop-step.step) known.loop-step.self-data known.loop-step.i).1 (omega) in
+  grind (default_tactic, h)
+
+pub impl-MinHeap-pop-returns-clause-unnamed-2 : impl-MinHeap-pop-returns-clause-unnamed-2-goal
+impl-MinHeap-pop-returns-clause-unnamed-2 known =
+  let h = sift_down_cases (64 - known.loop-step.step) known.loop-step.self-data known.loop-step.i in
+  grind (default_tactic, h)
+
+pub from_slice-loop-i-preserved : from_slice-loop-i-preserved-goal
+from_slice-loop-i-preserved known =
+  let h = take_snoc known.args.items.now known.loop-i.i known.element-items.value known.element-items.is in
+  grind (default_tactic, h)
+
+pub from_slice-loop-rev-init : from_slice-loop-rev-init-goal
+from_slice-loop-rev-init known =
+  let h = take_all known.args.items.now in
+  grind (default_tactic, h)
+
+pub from_slice-loop-step-init : from_slice-loop-step-init-goal
+from_slice-loop-step-init known =
+  let h = heapify_step known.loop-rev.data (known.parents.result - known.loop-rev.rev) (omega) in
+  grind (default_tactic, h)
+
+pub from_slice-loop-step-preserved : from_slice-loop-step-preserved-goal
+from_slice-loop-step-preserved known =
+  let h = (sift_down_cases (64 - known.loop-step.step) known.loop-step.data known.loop-step.cur).1 (omega) in
+  grind (default_tactic, h)
+
+pub from_slice-loop-rev-preserved : from_slice-loop-rev-preserved-goal
+from_slice-loop-rev-preserved known =
+  let h = sift_down_cases (64 - known.loop-step.step) known.loop-step.data known.loop-step.cur in
+  grind (default_tactic, h)
+
+pub from_slice-returns : from_slice-returns-goal
+unfolding heapify_loop_spec
+from_slice-returns known =
+  let h = take_all known.args.items.now in
+  grind (default_tactic, h)
 
 pub is_sorted-returns-then-rest-rest : is_sorted-returns-then-rest-rest-goal
 unfolding is_sorted_asc
@@ -22,3 +205,35 @@ is_sorted-loop-rest-preserved known = grind default_tactic
 pub is_sorted-returns : is_sorted-returns-goal
 unfolding is_sorted_asc
 is_sorted-returns known = grind default_tactic
+
+pub heap_sort-loop-i-preserved : heap_sort-loop-i-preserved-goal
+heap_sort-loop-i-preserved known =
+  let h1 = drain_step (known.len-n.result - known.loop-i.i) known.loop-i.heap.data (omega) in
+  let h2 = list_append_assoc known.loop-i.out (known.unwrap_or.result ∷ []) (drain_heap_spec (known.len-n.result - known.loop-i.i - 1) (heap_pop_spec known.loop-i.heap.data)) in
+  grind (default_tactic, h1, h2)
+
+pub heap_sort-returns : heap_sort-returns-goal
+unfolding drain_heap_spec
+heap_sort-returns known =
+  let h = list_append_nil known.loop-i.out in
+  grind (default_tactic, h)
+
+pub impl-KeyedMinHeap-push-loop-step-preserved : impl-KeyedMinHeap-push-loop-step-preserved-goal
+impl-KeyedMinHeap-push-loop-step-preserved known =
+  let h = (keyed_sift_up_cases (64 - known.loop-step.step) known.loop-step.self-keys known.loop-step.self-vals known.loop-step.i).1 (omega) in
+  grind (default_tactic, h)
+
+pub impl-KeyedMinHeap-push-returns : impl-KeyedMinHeap-push-returns-goal
+impl-KeyedMinHeap-push-returns known =
+  let h = keyed_sift_up_cases (64 - known.loop-step.step) known.loop-step.self-keys known.loop-step.self-vals known.loop-step.i in
+  grind (default_tactic, h)
+
+pub impl-KeyedMinHeap-pop-loop-step-preserved : impl-KeyedMinHeap-pop-loop-step-preserved-goal
+impl-KeyedMinHeap-pop-loop-step-preserved known =
+  let h = (keyed_sift_down_cases (64 - known.loop-step.step) known.loop-step.self-keys known.loop-step.self-vals known.loop-step.i).1 (omega) in
+  grind (default_tactic, h)
+
+pub impl-KeyedMinHeap-pop-returns-clause-unnamed-2 : impl-KeyedMinHeap-pop-returns-clause-unnamed-2-goal
+impl-KeyedMinHeap-pop-returns-clause-unnamed-2 known =
+  let h = keyed_sift_down_cases (64 - known.loop-step.step) known.loop-step.self-keys known.loop-step.self-vals known.loop-step.i in
+  grind (default_tactic, h)
