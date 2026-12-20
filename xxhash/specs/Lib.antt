@@ -1,22 +1,198 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
-from std.Path use ◌≡◌
+-- Complete bit-for-bit mathematical specification of:
+--   * XXH64 (Cyan4973 4-lane parallel 32-byte stripes + 8B/4B/1B tails + avalanche)
+--   * FxHash64 (rustc-hash 64-bit word-at-a-time)
+--   * FNV-1a 32-bit and FNV-1a 64-bit (IETF draft)
 
--- Exact FNV-1a offset basis constants.
-abbrev pub FNV32_OFFSET : ℕ
-FNV32_OFFSET = 2166136261
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
 
-abbrev pub FNV64_OFFSET : ℕ
-FNV64_OFFSET = 14695981039346656037
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
--- Exact XXH64 prime constants.
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+abbrev pub sub64 : ℕ → ℕ → ℕ
+sub64 a b = (a + 2 ^ 64 - b) % 2 ^ 64
+
+abbrev pub mul64 : ℕ → ℕ → ℕ
+mul64 a b = (a * b) % 2 ^ 64
+
+abbrev pub mul32 : ℕ → ℕ → ℕ
+mul32 a b = (a * b) % 2 ^ 32
+
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x r = rotate_left 64 x r
+
 abbrev pub PRIME64_1 : ℕ
-PRIME64_1 = 11400714785074694791
+PRIME64_1 = 0x9E3779B185EBCA87
 
 abbrev pub PRIME64_2 : ℕ
-PRIME64_2 = 14029467366897019727
+PRIME64_2 = 0xC2B2AE3D27D4EB4F
+
+abbrev pub PRIME64_3 : ℕ
+PRIME64_3 = 0x165667B19E3779F9
+
+abbrev pub PRIME64_4 : ℕ
+PRIME64_4 = 0x85EBCA77C2B2AE63
 
 abbrev pub PRIME64_5 : ℕ
-PRIME64_5 = 2870177450012600261
+PRIME64_5 = 0x27D4EB2F165667C5
+
+abbrev pub FX_K : ℕ
+FX_K = 0x517cc1b727220a95
+
+abbrev pub FNV32_OFFSET : ℕ
+FNV32_OFFSET = 0x811c9dc5
+
+abbrev pub FNV32_PRIME : ℕ
+FNV32_PRIME = 0x01000193
+
+abbrev pub FNV64_OFFSET : ℕ
+FNV64_OFFSET = 0xcbf29ce484222325
+
+abbrev pub FNV64_PRIME : ℕ
+FNV64_PRIME = 0x00000100000001B3
+
+abbrev pub load_le32_spec : List ℕ → ℕ → ℕ
+load_le32_spec xs off =
+  idx xs off + idx xs (off + 1) * 2 ^ 8 + idx xs (off + 2) * 2 ^ 16 + idx xs (off + 3) * 2 ^ 24
+
+abbrev pub load_le64_spec : List ℕ → ℕ → ℕ
+load_le64_spec xs off =
+  idx xs off +
+  idx xs (off + 1) * 2 ^ 8 +
+  idx xs (off + 2) * 2 ^ 16 +
+  idx xs (off + 3) * 2 ^ 24 +
+  idx xs (off + 4) * 2 ^ 32 +
+  idx xs (off + 5) * 2 ^ 40 +
+  idx xs (off + 6) * 2 ^ 48 +
+  idx xs (off + 7) * 2 ^ 56
+
+-- XXH64 round & merge & avalanche
+abbrev pub xxh64_round_spec : ℕ → ℕ → ℕ
+xxh64_round_spec acc input =
+  mul64 (rotl64 (add64 acc (mul64 input PRIME64_2)) 31) PRIME64_1
+
+abbrev pub xxh64_merge_round_spec : ℕ → ℕ → ℕ
+xxh64_merge_round_spec acc val =
+  add64 (mul64 (bit_xor acc (xxh64_round_spec 0 val)) PRIME64_1) PRIME64_4
+
+abbrev pub xxh64_avalanche_spec : ℕ → ℕ
+xxh64_avalanche_spec h0 =
+  let h1 = bit_xor h0 (h0 / 2 ^ 33) in
+  let h2 = mul64 h1 PRIME64_2 in
+  let h3 = bit_xor h2 (h2 / 2 ^ 29) in
+  let h4 = mul64 h3 PRIME64_3 in
+  bit_xor h4 (h4 / 2 ^ 32)
+
+-- 4-lane stripe fold over `rem` 32-byte stripes
+unfoldable pub xxh64_stripes_spec : List ℕ → ℕ → ℕ → List ℕ → List ℕ
+xxh64_stripes_spec _ _ zero st = st
+xxh64_stripes_spec xs off (suc rem) st =
+  let v1 = xxh64_round_spec (idx st 0) (load_le64_spec xs off) in
+  let v2 = xxh64_round_spec (idx st 1) (load_le64_spec xs (off + 8)) in
+  let v3 = xxh64_round_spec (idx st 2) (load_le64_spec xs (off + 16)) in
+  let v4 = xxh64_round_spec (idx st 3) (load_le64_spec xs (off + 24)) in
+  xxh64_stripes_spec xs (off + 32) rem (v1 ∷ v2 ∷ v3 ∷ v4 ∷ [])
+
+abbrev pub xxh64_combine_lanes_spec : List ℕ → ℕ
+xxh64_combine_lanes_spec st =
+  let v1 = idx st 0 in
+  let v2 = idx st 1 in
+  let v3 = idx st 2 in
+  let v4 = idx st 3 in
+  let h0 = add64 (add64 (add64 (rotl64 v1 1) (rotl64 v2 7)) (rotl64 v3 12)) (rotl64 v4 18) in
+  let h1 = xxh64_merge_round_spec h0 v1 in
+  let h2 = xxh64_merge_round_spec h1 v2 in
+  let h3 = xxh64_merge_round_spec h2 v3 in
+  xxh64_merge_round_spec h3 v4
+
+-- 8-byte chunk fold
+unfoldable pub xxh64_chunks8_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+xxh64_chunks8_spec _ _ zero h = h
+xxh64_chunks8_spec xs off (suc rem) h =
+  let k1 = xxh64_round_spec 0 (load_le64_spec xs off) in
+  let h' = add64 (mul64 (rotl64 (bit_xor h k1) 27) PRIME64_1) PRIME64_4 in
+  xxh64_chunks8_spec xs (off + 8) rem h'
+
+-- Single-byte tail fold
+unfoldable pub xxh64_bytes_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+xxh64_bytes_spec _ _ zero h = h
+xxh64_bytes_spec xs off (suc rem) h =
+  let k1 = mul64 (idx xs off) PRIME64_5 in
+  let h' = mul64 (rotl64 (bit_xor h k1) 11) PRIME64_1 in
+  xxh64_bytes_spec xs (off + 1) rem h'
+
+-- Full Cyan4973 XXH64 spec
+abbrev pub xxh64_spec : List ℕ → ℕ → ℕ
+xxh64_spec xs seed =
+  let n = length xs in
+  let stripes = n / 32 in
+  let pos0 = stripes * 32 in
+  let h_init =
+    cond (leb 32 n)
+      (let st0 = add64 (add64 seed PRIME64_1) PRIME64_2 ∷ add64 seed PRIME64_2 ∷ seed ∷ sub64 seed PRIME64_1 ∷ [] in
+       xxh64_combine_lanes_spec (xxh64_stripes_spec xs 0 stripes st0))
+      (add64 seed PRIME64_5) in
+  let h_len = add64 h_init (n % 2 ^ 64) in
+  let rem8 = (n - pos0) / 8 in
+  let h8 = xxh64_chunks8_spec xs pos0 rem8 h_len in
+  let pos1 = pos0 + rem8 * 8 in
+  let has4 = leb 4 (n - pos1) in
+  let h4 =
+    cond has4
+      (add64 (mul64 (rotl64 (bit_xor h8 (mul64 (load_le32_spec xs pos1) PRIME64_1)) 23) PRIME64_2) PRIME64_3)
+      h8 in
+  let pos2 = cond has4 (pos1 + 4) pos1 in
+  let h1 = xxh64_bytes_spec xs pos2 (n - pos2) h4 in
+  xxh64_avalanche_spec h1
+
+-- FxHash64 spec
+unfoldable pub fx_words8_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+fx_words8_spec _ _ zero h = h
+fx_words8_spec xs off (suc rem) h =
+  let h' = mul64 (bit_xor (rotl64 h 5) (load_le64_spec xs off)) FX_K in
+  fx_words8_spec xs (off + 8) rem h'
+
+unfoldable pub fx_bytes_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+fx_bytes_spec _ _ zero h = h
+fx_bytes_spec xs off (suc rem) h =
+  let h' = mul64 (bit_xor (rotl64 h 5) (idx xs off)) FX_K in
+  fx_bytes_spec xs (off + 1) rem h'
+
+abbrev pub fxhash64_spec : List ℕ → ℕ
+fxhash64_spec xs =
+  let n = length xs in
+  let words = n / 8 in
+  let h8 = fx_words8_spec xs 0 words 0 in
+  let pos1 = words * 8 in
+  let has4 = leb 4 (n - pos1) in
+  let h4 = cond has4 (mul64 (bit_xor (rotl64 h8 5) (load_le32_spec xs pos1)) FX_K) h8 in
+  let pos2 = cond has4 (pos1 + 4) pos1 in
+  fx_bytes_spec xs pos2 (n - pos2) h4
+
+-- FNV-1a 32-bit & 64-bit specs
+unfoldable pub fnv1a_32_fold : List ℕ → ℕ → ℕ → ℕ → ℕ
+fnv1a_32_fold _ _ zero h = h
+fnv1a_32_fold xs off (suc rem) h =
+  fnv1a_32_fold xs (off + 1) rem (mul32 (bit_xor h (idx xs off)) FNV32_PRIME)
+
+abbrev pub fnv1a_32_spec : List ℕ → ℕ
+fnv1a_32_spec xs = fnv1a_32_fold xs 0 (length xs) FNV32_OFFSET
+
+unfoldable pub fnv1a_64_fold : List ℕ → ℕ → ℕ → ℕ → ℕ
+fnv1a_64_fold _ _ zero h = h
+fnv1a_64_fold xs off (suc rem) h =
+  fnv1a_64_fold xs (off + 1) rem (mul64 (bit_xor h (idx xs off)) FNV64_PRIME)
+
+abbrev pub fnv1a_64_spec : List ℕ → ℕ
+fnv1a_64_spec xs = fnv1a_64_fold xs 0 (length xs) FNV64_OFFSET

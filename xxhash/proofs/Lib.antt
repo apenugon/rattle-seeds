@@ -1,4 +1,161 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.xxhash.crate.needs {𝓁} use
+    xxh64_run_stripes-loop-rem-preserved-goal, xxh64_run_stripes-returns-goal,
+    xxh64_run_chunks8-loop-rem-preserved-goal, xxh64_run_chunks8-returns-goal,
+    xxh64_run_bytes-loop-rem-preserved-goal, xxh64_run_bytes-returns-goal,
+    fx_run_words8-loop-rem-preserved-goal, fx_run_words8-returns-goal,
+    fx_run_bytes-loop-rem-preserved-goal, fx_run_bytes-returns-goal,
+    fnv1a_32-loop-rem-preserved-goal, fnv1a_32-returns-goal,
+    fnv1a_64-loop-rem-preserved-goal, fnv1a_64-returns-goal,
+    xxh64-returns-goal
+from Rattle.xxhash.specs use
+    PRIME64_1, PRIME64_4, PRIME64_5, FX_K, FNV32_PRIME, FNV64_PRIME,
+    add64, mul32, mul64, rotl64, idx, load_le64_spec, xxh64_round_spec,
+    xxh64_stripes_spec, xxh64_chunks8_spec, xxh64_bytes_spec,
+    fx_words8_spec, fx_bytes_spec, fnv1a_32_fold, fnv1a_64_fold
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+stripes_step : (xs : List ℕ) → (off rem : ℕ) → (st : List ℕ) → 0 < rem
+  → xxh64_stripes_spec xs off rem st
+    ≡ xxh64_stripes_spec xs (off + 32) (rem - 1)
+        (xxh64_round_spec (idx st 0) (load_le64_spec xs off)
+         ∷ xxh64_round_spec (idx st 1) (load_le64_spec xs (off + 8))
+         ∷ xxh64_round_spec (idx st 2) (load_le64_spec xs (off + 16))
+         ∷ xxh64_round_spec (idx st 3) (load_le64_spec xs (off + 24)) ∷ [])
+unfolding xxh64_stripes_spec
+stripes_step _ _ zero _ h = absurd (omega h)
+stripes_step _ _ (suc _) _ _ = grind default_tactic
+
+chunks8_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → xxh64_chunks8_spec xs off rem h
+    ≡ xxh64_chunks8_spec xs (off + 8) (rem - 1)
+        (add64 (mul64 (rotl64 (bit_xor h (xxh64_round_spec 0 (load_le64_spec xs off))) 27) PRIME64_1) PRIME64_4)
+unfolding xxh64_chunks8_spec
+chunks8_step _ _ zero _ h = absurd (omega h)
+chunks8_step _ _ (suc _) _ _ = grind default_tactic
+
+bytes_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → xxh64_bytes_spec xs off rem h
+    ≡ xxh64_bytes_spec xs (off + 1) (rem - 1)
+        (mul64 (rotl64 (bit_xor h (mul64 (idx xs off) PRIME64_5)) 11) PRIME64_1)
+unfolding xxh64_bytes_spec
+bytes_step _ _ zero _ h = absurd (omega h)
+bytes_step _ _ (suc _) _ _ = grind default_tactic
+
+fx8_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → fx_words8_spec xs off rem h
+    ≡ fx_words8_spec xs (off + 8) (rem - 1) (mul64 (bit_xor (rotl64 h 5) (load_le64_spec xs off)) FX_K)
+unfolding fx_words8_spec
+fx8_step _ _ zero _ h = absurd (omega h)
+fx8_step _ _ (suc _) _ _ = grind default_tactic
+
+fxb_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → fx_bytes_spec xs off rem h
+    ≡ fx_bytes_spec xs (off + 1) (rem - 1) (mul64 (bit_xor (rotl64 h 5) (idx xs off)) FX_K)
+unfolding fx_bytes_spec
+fxb_step _ _ zero _ h = absurd (omega h)
+fxb_step _ _ (suc _) _ _ = grind default_tactic
+
+fnv32_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → fnv1a_32_fold xs off rem h
+    ≡ fnv1a_32_fold xs (off + 1) (rem - 1) (mul32 (bit_xor h (idx xs off)) FNV32_PRIME)
+unfolding fnv1a_32_fold
+fnv32_step _ _ zero _ h = absurd (omega h)
+fnv32_step _ _ (suc _) _ _ = grind default_tactic
+
+fnv64_step : (xs : List ℕ) → (off rem h : ℕ) → 0 < rem
+  → fnv1a_64_fold xs off rem h
+    ≡ fnv1a_64_fold xs (off + 1) (rem - 1) (mul64 (bit_xor h (idx xs off)) FNV64_PRIME)
+unfolding fnv1a_64_fold
+fnv64_step _ _ zero _ h = absurd (omega h)
+fnv64_step _ _ (suc _) _ _ = grind default_tactic
+
+pub xxh64_run_stripes-loop-rem-preserved : xxh64_run_stripes-loop-rem-preserved-goal
+unfolding xxh64_stripes_spec
+xxh64_run_stripes-loop-rem-preserved known =
+  let hs = stripes_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.st (omega) in
+  grind (default_tactic, hs)
+
+pub xxh64_run_stripes-returns : xxh64_run_stripes-returns-goal
+unfolding xxh64_stripes_spec
+xxh64_run_stripes-returns known = grind default_tactic
+
+pub xxh64_run_chunks8-loop-rem-preserved : xxh64_run_chunks8-loop-rem-preserved-goal
+unfolding xxh64_chunks8_spec
+xxh64_run_chunks8-loop-rem-preserved known =
+  let hs = chunks8_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub xxh64_run_chunks8-returns : xxh64_run_chunks8-returns-goal
+unfolding xxh64_chunks8_spec
+xxh64_run_chunks8-returns known = grind default_tactic
+
+pub xxh64_run_bytes-loop-rem-preserved : xxh64_run_bytes-loop-rem-preserved-goal
+unfolding xxh64_bytes_spec
+xxh64_run_bytes-loop-rem-preserved known =
+  let hs = bytes_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub xxh64_run_bytes-returns : xxh64_run_bytes-returns-goal
+unfolding xxh64_bytes_spec
+xxh64_run_bytes-returns known = grind default_tactic
+
+pub fx_run_words8-loop-rem-preserved : fx_run_words8-loop-rem-preserved-goal
+unfolding fx_words8_spec
+fx_run_words8-loop-rem-preserved known =
+  let hs = fx8_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub fx_run_words8-returns : fx_run_words8-returns-goal
+unfolding fx_words8_spec
+fx_run_words8-returns known = grind default_tactic
+
+pub fx_run_bytes-loop-rem-preserved : fx_run_bytes-loop-rem-preserved-goal
+unfolding fx_bytes_spec
+fx_run_bytes-loop-rem-preserved known =
+  let hs = fxb_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub fx_run_bytes-returns : fx_run_bytes-returns-goal
+unfolding fx_bytes_spec
+fx_run_bytes-returns known = grind default_tactic
+
+pub fnv1a_32-loop-rem-preserved : fnv1a_32-loop-rem-preserved-goal
+unfolding fnv1a_32_fold
+fnv1a_32-loop-rem-preserved known =
+  let hs = fnv32_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub fnv1a_32-returns : fnv1a_32-returns-goal
+unfolding fnv1a_32_fold
+fnv1a_32-returns known = grind default_tactic
+
+pub fnv1a_64-loop-rem-preserved : fnv1a_64-loop-rem-preserved-goal
+unfolding fnv1a_64_fold
+fnv1a_64-loop-rem-preserved known =
+  let hs = fnv64_step known.args.input.now known.loop-rem.off known.loop-rem.rem known.loop-rem.h (omega) in
+  grind (default_tactic, hs)
+
+pub fnv1a_64-returns : fnv1a_64-returns-goal
+unfolding fnv1a_64_fold
+fnv1a_64-returns known = grind default_tactic
+
+pub xxh64-returns : xxh64-returns-goal
+xxh64-returns known =
+  grind only (
+    known.len-len.ensures.value, known.len-len.range, known.wide_words.address_space,
+    known.target-width, known.stripes.is, known.pos0.is,
+    known.if-len-ge32.branch,
+    known.wrapping_add-h_len.ensures.value,
+    known.rem8.is, known.xxh64_run_chunks8-h8.ensures.value, known.pos1.is,
+    known.if-len-ge4.branch,
+    known.xxh64_run_bytes-h1.ensures.value, known.xxh64_avalanche.ensures.value
+  )

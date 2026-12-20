@@ -1,0 +1,83 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.xxhash.crate.given {𝓁} use
+    xxh64_run_stripes-given, xxh64_run_chunks8-given, xxh64_run_bytes-given,
+    fx_run_words8-given, fx_run_bytes-given, fnv1a_32-given, fnv1a_64-given
+from Rattle.xxhash.specs use
+    PRIME64_1, PRIME64_2, FNV32_OFFSET, FNV64_OFFSET,
+    xxh64_stripes_spec, xxh64_chunks8_spec, xxh64_bytes_spec,
+    fx_words8_spec, fx_bytes_spec, fnv1a_32_fold, fnv1a_64_fold
+from native.List use length
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub xxh64_run_stripes : xxh64_run_stripes-given
+xxh64_run_stripes = record {
+  loop-rem = λ now.
+      (now.off + now.rem * 32 ≡ now.args.stripes * 32)
+      × (xxh64_stripes_spec now.args.input.now now.off now.rem now.st
+         ≡ xxh64_stripes_spec now.args.input.now 0 now.args.stripes
+             (((now.args.seed + PRIME64_1) % 2 ^ 64 + PRIME64_2) % 2 ^ 64
+              ∷ (now.args.seed + PRIME64_2) % 2 ^ 64
+              ∷ now.args.seed
+              ∷ (now.args.seed + 2 ^ 64 - PRIME64_1) % 2 ^ 64 ∷ []));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub xxh64_run_chunks8 : xxh64_run_chunks8-given
+xxh64_run_chunks8 = record {
+  loop-rem = λ now.
+      (now.off + now.rem * 8 ≡ now.args.start + now.args.count * 8)
+      × (xxh64_chunks8_spec now.args.input.now now.off now.rem now.h
+         ≡ xxh64_chunks8_spec now.args.input.now now.args.start now.args.count now.args.h);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub xxh64_run_bytes : xxh64_run_bytes-given
+xxh64_run_bytes = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ now.args.start + now.args.count)
+      × (xxh64_bytes_spec now.args.input.now now.off now.rem now.h
+         ≡ xxh64_bytes_spec now.args.input.now now.args.start now.args.count now.args.h);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub fx_run_words8 : fx_run_words8-given
+fx_run_words8 = record {
+  loop-rem = λ now.
+      (now.off + now.rem * 8 ≡ now.args.count * 8)
+      × (fx_words8_spec now.args.input.now now.off now.rem now.h
+         ≡ fx_words8_spec now.args.input.now 0 now.args.count 0);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub fx_run_bytes : fx_run_bytes-given
+fx_run_bytes = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ now.args.start + now.args.count)
+      × (fx_bytes_spec now.args.input.now now.off now.rem now.h
+         ≡ fx_bytes_spec now.args.input.now now.args.start now.args.count now.args.h);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub fnv1a_32 : fnv1a_32-given
+fnv1a_32 = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.input.now)
+      × (fnv1a_32_fold now.args.input.now now.off now.rem now.h
+         ≡ fnv1a_32_fold now.args.input.now 0 (length now.args.input.now) FNV32_OFFSET);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub fnv1a_64 : fnv1a_64-given
+fnv1a_64 = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.input.now)
+      × (fnv1a_64_fold now.args.input.now now.off now.rem now.h
+         ≡ fnv1a_64_fold now.args.input.now 0 (length now.args.input.now) FNV64_OFFSET);
+  loop-rem-measure = λ now. now.rem;
+}
