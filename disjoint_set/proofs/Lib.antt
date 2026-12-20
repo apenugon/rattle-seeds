@@ -1,0 +1,130 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.disjoint_set.crate.needs use
+    impl-DisjointSet-new-loop-i-preserved-goal,
+    impl-DisjointSet-new-returns-goal,
+    impl-DisjointSet-find-returns-then-p-cur-goal,
+    impl-DisjointSet-find-returns-else-p-n-goal,
+    impl-DisjointSet-find-loop-rem-preserved-goal,
+    impl-DisjointSet-find-returns-goal,
+    impl-DisjointSet-find_compress-returns-then-p-cur-goal,
+    impl-DisjointSet-find_compress-returns-else-p-n-goal,
+    impl-DisjointSet-find_compress-loop-rem-preserved-goal,
+    impl-DisjointSet-find_compress-returns-goal,
+    impl-DisjointSet-union-returns-goal
+from Rattle.disjoint_set.specs use
+    idx_n, iota_go, rep_n, find_go, compress_go
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
+
+append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+iota_step : (i rem : ℕ) → 0 < rem → iota_go i rem ≡ i ∷ iota_go (i + 1) (rem - 1)
+unfolding iota_go
+iota_step _ zero h = absurd (grind only h)
+iota_step _ (suc _) _ = grind
+
+rep_step : (v rem : ℕ) → 0 < rem → rep_n v rem ≡ v ∷ rep_n v (rem - 1)
+unfolding rep_n
+rep_step _ zero h = absurd (grind only h)
+rep_step _ (suc _) _ = grind
+
+find_step : (parent : List ℕ) (cur rem : ℕ) → 0 < rem
+  → find_go parent cur rem ≡
+      let p = idx_n parent cur in
+      cond (eqb p cur)
+        cur
+        (cond (ltb p (length parent))
+          (find_go parent p (rem - 1))
+          cur)
+unfolding find_go
+find_step _ _ zero h = absurd (grind only h)
+find_step _ _ (suc _) _ = grind
+
+compress_step : (parent : List ℕ) (cur root rem : ℕ) → 0 < rem
+  → compress_go parent cur root rem ≡
+      let p = idx_n parent cur in
+      cond (eqb p cur)
+        parent
+        (cond (ltb p (length parent))
+          (compress_go (set parent cur root) p root (rem - 1))
+          parent)
+unfolding compress_go
+compress_step _ _ _ zero h = absurd (grind only h)
+compress_step _ _ _ (suc _) _ = grind
+
+pub impl-DisjointSet-new-loop-i-preserved : impl-DisjointSet-new-loop-i-preserved-goal {𝓁}
+impl-DisjointSet-new-loop-i-preserved known =
+  let hi = iota_step known.loop-i.i (known.args.n - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  let hr0 = rep_step 0 (known.args.n - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  let hr1 = rep_step 1 (known.args.n - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hi, hr0, hr1, append_assoc, len_append)
+
+pub impl-DisjointSet-new-returns : impl-DisjointSet-new-returns-goal {𝓁}
+unfolding iota_go rep_n
+impl-DisjointSet-new-returns known = grind (append_nil)
+
+pub impl-DisjointSet-find-returns-then-p-cur : impl-DisjointSet-find-returns-then-p-cur-goal {𝓁}
+impl-DisjointSet-find-returns-then-p-cur known =
+  let hs = find_step known.args.self.now.parent known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-DisjointSet-find-returns-else-p-n : impl-DisjointSet-find-returns-else-p-n-goal {𝓁}
+impl-DisjointSet-find-returns-else-p-n known =
+  let hs = find_step known.args.self.now.parent known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-DisjointSet-find-loop-rem-preserved : impl-DisjointSet-find-loop-rem-preserved-goal {𝓁}
+impl-DisjointSet-find-loop-rem-preserved known =
+  let hs = find_step known.args.self.now.parent known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-DisjointSet-find-returns : impl-DisjointSet-find-returns-goal {𝓁}
+unfolding find_go
+impl-DisjointSet-find-returns known = grind
+
+pub impl-DisjointSet-find_compress-returns-then-p-cur : impl-DisjointSet-find_compress-returns-then-p-cur-goal {𝓁}
+impl-DisjointSet-find_compress-returns-then-p-cur known =
+  let hs = compress_step known.loop-rem.self-parent known.loop-rem.cur known.in-Some.field-0 known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-DisjointSet-find_compress-returns-else-p-n : impl-DisjointSet-find_compress-returns-else-p-n-goal {𝓁}
+impl-DisjointSet-find_compress-returns-else-p-n known =
+  let hs = compress_step known.loop-rem.self-parent known.loop-rem.cur known.in-Some.field-0 known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-DisjointSet-find_compress-loop-rem-preserved : impl-DisjointSet-find_compress-loop-rem-preserved-goal {𝓁}
+impl-DisjointSet-find_compress-loop-rem-preserved known =
+  let hs = compress_step known.loop-rem.self-parent known.loop-rem.cur known.in-Some.field-0 known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs, len_set)
+
+pub impl-DisjointSet-find_compress-returns : impl-DisjointSet-find_compress-returns-goal {𝓁}
+unfolding compress_go
+impl-DisjointSet-find_compress-returns known = grind
+
+pub impl-DisjointSet-union-returns : impl-DisjointSet-union-returns-goal {𝓁}
+impl-DisjointSet-union-returns known = grind (len_set)

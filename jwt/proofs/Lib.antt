@@ -1,318 +1,206 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, true, false, ◌+◌, ◌*◌, ◌/◌, ◌%◌, length
+from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, suc, zero
-from native.Bool use eqb
-from native.List use drop, get_elem?, take
-from std.Bool use Bool, cond
-from std.List use List, [], ◌∷◌, ◌++◌
-from std.Option use Option, none, some
-from std.Path use ◌≡◌, refl
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.jwt.crate.needs use
+    push_slice-loop-i-init-goal,
+    push_slice-loop-i-preserved-goal,
+    push_slice-returns-goal,
+    copy_range-loop-i-init-goal,
+    copy_range-loop-i-preserved-goal,
+    copy_range-returns-goal,
+    b64url_encode-loop-left-preserved-goal,
+    b64url_encode-returns-goal,
+    b64url_decode-returns-in-None-goal,
+    b64url_decode-returns-in-None-2-goal,
+    b64url_decode-returns-in-None-3-goal,
+    b64url_decode-returns-in-None-4-goal,
+    b64url_decode-loop-left-preserved-goal,
+    b64url_decode-returns-goal,
+    find_dot-returns-then-bs-eq46-goal,
+    find_dot-loop-rem-preserved-goal,
+    find_dot-returns-goal,
+    to_array_32-returns-goal
 from Rattle.jwt.specs use
-    list_eqb, starts_with_bytes, contains_bytes, b64url_char, b64url_val,
-    b64url_encode_spec, b64url_decode_spec, opt_prepend, no_dot, before_dot,
-    after_dot, split_jwt_valid, jwt_part_h, jwt_part_p, jwt_part_s,
-    is_expired_spec, is_not_yet_valid_spec
-from Rattle.jwt.crate.needs {𝓁} use
-    encode_sextet-returns-goal,
-    decode_sextet-returns-goal,
-    append_slice-loop-rest-preserved-goal,
-    append_slice-returns-goal,
-    bytes_starts_with-returns-then-ra-rp-goal,
-    bytes_starts_with-loop-rp-preserved-goal,
-    bytes_starts_with-returns-goal,
-    bytes_contains-returns-then-bytes_starts_with-goal,
-    bytes_contains-loop-rest-preserved-goal,
-    bytes_contains-returns-goal,
-    slice_no_dot-returns-then-rest-eq46-goal,
-    slice_no_dot-loop-rest-preserved-goal,
-    slice_no_dot-returns-goal,
-    split_first_dot-returns-then-s-eq46-goal,
-    split_first_dot-loop-i-preserved-goal,
-    split_first_dot-returns-goal,
-    base64url_encode_nopad-loop-rest-preserved-goal,
-    base64url_encode_nopad-returns-goal,
-    base64url_decode_nopad-returns-in-None-goal,
-    base64url_decode_nopad-returns-in-None-2-goal,
-    base64url_decode_nopad-returns-in-None-3-goal,
-    base64url_decode_nopad-returns-in-None-4-goal,
-    base64url_decode_nopad-loop-rest-preserved-goal,
-    base64url_decode_nopad-returns-then-len-eq1-goal,
-    base64url_decode_nopad-returns-in-None-5-goal,
-    base64url_decode_nopad-returns-in-None-6-goal,
-    base64url_decode_nopad-returns-then-v1-ne0-goal,
-    base64url_decode_nopad-returns-in-None-7-goal,
-    base64url_decode_nopad-returns-in-None-8-goal,
-    base64url_decode_nopad-returns-in-None-9-goal,
-    base64url_decode_nopad-returns-then-v2-ne0-goal,
-    base64url_decode_nopad-returns-goal,
-    split_jwt_parts-returns-in-None-goal,
-    split_jwt_parts-returns-in-None-2-goal,
-    split_jwt_parts-returns-then-not-slice_no_dot-goal,
-    split_jwt_parts-returns-goal,
-    ct_eq_bytes-returns-then-len-len-goal,
-    ct_eq_bytes-loop-ra-preserved-goal,
-    ct_eq_bytes-returns-goal,
-    sign_hs256-returns-goal,
-    sign_hs256-returns-clause-unnamed-2-goal,
-    check_exp_nbf-returns-then-saturating_sub-e-goal,
-    check_exp_nbf-returns-then-now_unix-saturating_sub-goal,
-    check_exp_nbf-returns-goal
+    idx_u8, take_range, b64url_enc_sextet, b64url_dec_char,
+    b64url_enc_triplets, b64url_dec_quads, find_dot_go
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
--- ===========================================================================
--- Structural induction lemmas (zero axioms, zero holes)
--- ===========================================================================
+append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
 
-list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
-list_append_nil [] = refl
-list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
 
-list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
-list_append_assoc [] ys zs = refl
-list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+len_take_range : (bs : List ℕ) (start k : ℕ) → length (take_range bs start k) ≡ k
+unfolding take_range
+len_take_range _ _ zero = refl
+len_take_range bs start (suc k) = grind only (len_take_range bs (start + 1) k)
 
-starts_with_self_append : (pfx tail : List ℕ) → starts_with_bytes (pfx ++ tail) pfx ≡ true
-unfolding starts_with_bytes
-starts_with_self_append [] _ = refl
-starts_with_self_append (x ∷ xs) tail =
-  grind (default_tactic, starts_with_self_append xs tail)
+take_range_snoc : (bs : List ℕ) (start k : ℕ)
+  → take_range bs start (k + 1) ≡ take_range bs start k ++ (idx_u8 bs (start + k) ∷ [])
+unfolding take_range
+take_range_snoc bs start zero = grind
+take_range_snoc bs start (suc k) = grind only (take_range_snoc bs (start + 1) k)
 
-list_eqb_len_neq : (a b : List ℕ) → (length a ≡ length b → ⊥) → list_eqb a b ≡ false
-unfolding list_eqb
-list_eqb_len_neq [] [] h = grind default_tactic
-list_eqb_len_neq [] (_ ∷ _) _ = refl
-list_eqb_len_neq (_ ∷ _) [] _ = refl
-list_eqb_len_neq (x ∷ xs) (y ∷ ys) h =
-  grind (default_tactic, list_eqb_len_neq xs ys)
+take_range_cons : (x : ℕ) (xs : List ℕ) (start k : ℕ)
+  → take_range (x ∷ xs) (start + 1) k ≡ take_range xs start k
+unfolding take_range
+take_range_cons _ _ _ zero = refl
+take_range_cons x xs start (suc k) = grind only (take_range_cons x xs (start + 1) k)
 
-opt_prepend_assoc : (a b : List ℕ) → (o : Option (List ℕ)) → opt_prepend (a ++ b) o ≡ opt_prepend a (opt_prepend b o)
-opt_prepend_assoc _ _ none = refl
-opt_prepend_assoc a b (some tail) =
-  grind (default_tactic, list_append_assoc a b tail)
+take_range_all : (xs : List ℕ) → take_range xs 0 (length xs) ≡ xs
+unfolding take_range
+take_range_all [] = refl
+take_range_all (x ∷ xs) =
+  let hc = take_range_cons x xs 0 (length xs) in
+  let ih = take_range_all xs in
+  grind only (hc, ih)
 
-b64_encode_len_formula : (xs : List ℕ) → length (b64url_encode_spec xs) ≡ 4 * (length xs / 3) + cond (eqb (length xs % 3) 0) 0 (cond (eqb (length xs % 3) 1) 2 3)
-unfolding b64url_encode_spec
-b64_encode_len_formula [] = refl
-b64_encode_len_formula (_ ∷ []) = refl
-b64_encode_len_formula (_ ∷ _ ∷ []) = refl
-b64_encode_len_formula (_ ∷ _ ∷ _ ∷ rest) =
-  grind (default_tactic, b64_encode_len_formula rest)
+-- Any 32-element list equals its explicit 32-element cons expansion
+list_eq_take32 : (xs : List ℕ) → length xs ≡ 32 → xs ≡ take_range xs 0 32
+list_eq_take32 xs h = grind only (take_range_all xs, h)
 
--- ===========================================================================
--- Function proof obligations
--- ===========================================================================
+enc_triplets_step : (bs : List ℕ) (i rem : ℕ) (acc : List ℕ) → 0 < rem
+  → b64url_enc_triplets bs i rem acc ≡
+      let b0 = idx_u8 bs i in
+      let b1 = idx_u8 bs (i + 1) in
+      let b2 = idx_u8 bs (i + 2) in
+      let s0 = b0 / 4 in
+      let s1 = (b0 % 4) * 16 + b1 / 16 in
+      let s2 = (b1 % 16) * 4 + b2 / 64 in
+      let s3 = b2 % 64 in
+      let chunk = b64url_enc_sextet s0 ∷ b64url_enc_sextet s1 ∷ b64url_enc_sextet s2 ∷ b64url_enc_sextet s3 ∷ [] in
+      b64url_enc_triplets bs (i + 3) (rem - 1) (acc ++ chunk)
+unfolding b64url_enc_triplets
+enc_triplets_step _ _ zero _ h = absurd (grind only h)
+enc_triplets_step _ _ (suc _) _ _ = grind
 
-drop_cons : (xs : List ℕ) → (i x : ℕ) → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (i + 1) xs
-drop_cons [] _ _ h = grind default_tactic
-drop_cons (y ∷ ys) zero x h = grind default_tactic
-drop_cons (y ∷ ys) (suc k) x h =
-  grind (default_tactic, drop_cons ys k x)
+dec_quads_step : (bs : List ℕ) (i rem : ℕ) (acc : List ℕ) → 0 < rem
+  → b64url_dec_quads bs i rem acc ≡
+      elim (b64url_dec_char (idx_u8 bs i)) [
+        | none ↦ none
+        | some s0 ↦
+            elim (b64url_dec_char (idx_u8 bs (i + 1))) [
+              | none ↦ none
+              | some s1 ↦
+                  elim (b64url_dec_char (idx_u8 bs (i + 2))) [
+                    | none ↦ none
+                    | some s2 ↦
+                        elim (b64url_dec_char (idx_u8 bs (i + 3))) [
+                          | none ↦ none
+                          | some s3 ↦
+                              let b0 = s0 * 4 + s1 / 16 in
+                              let b1 = (s1 % 16) * 16 + s2 / 4 in
+                              let b2 = (s2 % 4) * 64 + s3 in
+                              b64url_dec_quads bs (i + 4) (rem - 1) (acc ++ (b0 ∷ b1 ∷ b2 ∷ []))
+                        ]
+                  ]
+            ]
+      ]
+unfolding b64url_dec_quads
+dec_quads_step _ _ zero _ h = absurd (grind only h)
+dec_quads_step _ _ (suc _) _ _ = grind
 
-take_snoc : (xs : List ℕ) → (i x : ℕ) → get_elem? xs i ≡ some x → take (i + 1) xs ≡ take i xs ++ (x ∷ [])
-take_snoc [] _ _ h = grind default_tactic
-take_snoc (y ∷ ys) zero x h = grind default_tactic
-take_snoc (y ∷ ys) (suc k) x h =
-  grind (default_tactic, take_snoc ys k x)
+find_dot_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → find_dot_go bs i rem ≡
+      cond (eqb (idx_u8 bs i) 46)
+        (some i)
+        (find_dot_go bs (i + 1) (rem - 1))
+unfolding find_dot_go
+find_dot_step _ _ zero h = absurd (grind only h)
+find_dot_step _ _ (suc _) _ = grind
 
-take_drop_split : (xs : List ℕ) → (i : ℕ) → xs ≡ take i xs ++ drop i xs
-take_drop_split [] _ = grind default_tactic
-take_drop_split (y ∷ ys) zero = refl
-take_drop_split (y ∷ ys) (suc k) =
-  grind (default_tactic, take_drop_split ys k)
+pub push_slice-loop-i-init : push_slice-loop-i-init-goal {𝓁}
+unfolding take_range
+push_slice-loop-i-init known = grind (append_nil known.args.dst.old)
 
-pub encode_sextet-returns : encode_sextet-returns-goal
-unfolding b64url_char
-encode_sextet-returns known = grind default_tactic
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal {𝓁}
+push_slice-loop-i-preserved known =
+  let hs = take_range_snoc known.args.src.now 0 known.loop-i.i in
+  let ha = append_assoc known.args.dst.old (take_range known.args.src.now 0 known.loop-i.i) (known.element-src.value ∷ []) in
+  grind (hs, ha)
 
-pub decode_sextet-returns : decode_sextet-returns-goal
-unfolding b64url_val
-decode_sextet-returns known = grind default_tactic
+pub push_slice-returns : push_slice-returns-goal {𝓁}
+push_slice-returns known = grind (take_range_all known.args.src.now)
 
-pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
-append_slice-loop-rest-preserved known =
-  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+pub copy_range-loop-i-init : copy_range-loop-i-init-goal {𝓁}
+unfolding take_range
+copy_range-loop-i-init known = grind
 
-pub append_slice-returns : append_slice-returns-goal
-append_slice-returns known =
-  grind (default_tactic, list_append_nil known.loop-rest.out)
+pub copy_range-loop-i-preserved : copy_range-loop-i-preserved-goal {𝓁}
+copy_range-loop-i-preserved known =
+  let hs = take_range_snoc known.args.src.now known.args.start known.loop-i.i in
+  grind (hs)
 
-pub bytes_starts_with-returns-then-ra-rp : bytes_starts_with-returns-then-ra-rp-goal
-unfolding starts_with_bytes
-bytes_starts_with-returns-then-ra-rp known = grind default_tactic
+pub copy_range-returns : copy_range-returns-goal {𝓁}
+copy_range-returns known = grind (len_take_range known.args.src.now known.args.start known.args.len)
 
-pub bytes_starts_with-loop-rp-preserved : bytes_starts_with-loop-rp-preserved-goal
-unfolding starts_with_bytes
-bytes_starts_with-loop-rp-preserved known = grind default_tactic
+pub b64url_encode-loop-left-preserved : b64url_encode-loop-left-preserved-goal {𝓁}
+b64url_encode-loop-left-preserved known =
+  let hs = enc_triplets_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs, append_assoc)
 
-pub bytes_starts_with-returns : bytes_starts_with-returns-goal
-unfolding starts_with_bytes
-bytes_starts_with-returns known = grind default_tactic
+pub b64url_encode-returns : b64url_encode-returns-goal {𝓁}
+unfolding b64url_enc_triplets
+b64url_encode-returns known = grind (append_nil, append_assoc)
 
-pub bytes_contains-returns-then-bytes_starts_with : bytes_contains-returns-then-bytes_starts_with-goal
-unfolding contains_bytes
-bytes_contains-returns-then-bytes_starts_with known = grind default_tactic
+pub b64url_decode-returns-in-None : b64url_decode-returns-in-None-goal {𝓁}
+b64url_decode-returns-in-None known =
+  let hs = dec_quads_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs)
 
-pub bytes_contains-loop-rest-preserved : bytes_contains-loop-rest-preserved-goal
-unfolding contains_bytes
-bytes_contains-loop-rest-preserved known = grind default_tactic
+pub b64url_decode-returns-in-None-2 : b64url_decode-returns-in-None-2-goal {𝓁}
+b64url_decode-returns-in-None-2 known =
+  let hs = dec_quads_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs)
 
-pub bytes_contains-returns : bytes_contains-returns-goal
-unfolding contains_bytes starts_with_bytes
-bytes_contains-returns known = grind default_tactic
+pub b64url_decode-returns-in-None-3 : b64url_decode-returns-in-None-3-goal {𝓁}
+b64url_decode-returns-in-None-3 known =
+  let hs = dec_quads_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs)
 
-pub slice_no_dot-returns-then-rest-eq46 : slice_no_dot-returns-then-rest-eq46-goal
-unfolding no_dot
-slice_no_dot-returns-then-rest-eq46 known = grind default_tactic
+pub b64url_decode-returns-in-None-4 : b64url_decode-returns-in-None-4-goal {𝓁}
+b64url_decode-returns-in-None-4 known =
+  let hs = dec_quads_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs)
 
-pub slice_no_dot-loop-rest-preserved : slice_no_dot-loop-rest-preserved-goal
-unfolding no_dot
-slice_no_dot-loop-rest-preserved known = grind default_tactic
+pub b64url_decode-loop-left-preserved : b64url_decode-loop-left-preserved-goal {𝓁}
+b64url_decode-loop-left-preserved known =
+  let hs = dec_quads_step known.args.bs.now known.loop-left.i known.loop-left.left known.loop-left.out (grind only (known.loop-left-test.is)) in
+  grind (hs, append_assoc)
 
-pub slice_no_dot-returns : slice_no_dot-returns-goal
-unfolding no_dot
-slice_no_dot-returns known = grind default_tactic
+pub b64url_decode-returns : b64url_decode-returns-goal {𝓁}
+unfolding b64url_dec_quads
+b64url_decode-returns known = grind (append_assoc)
 
-pub split_first_dot-returns-then-s-eq46 : split_first_dot-returns-then-s-eq46-goal
-unfolding after_dot before_dot
-split_first_dot-returns-then-s-eq46 known =
-  grind (default_tactic,
-    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
-    take_drop_split known.args.s.now known.loop-i.i,
-    list_append_nil (take known.loop-i.i known.args.s.now),
-    list_append_assoc)
+pub find_dot-returns-then-bs-eq46 : find_dot-returns-then-bs-eq46-goal {𝓁}
+find_dot-returns-then-bs-eq46 known =
+  let hs = find_dot_step known.args.bs.now known.loop-rem.i known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub split_first_dot-loop-i-preserved : split_first_dot-loop-i-preserved-goal
-unfolding after_dot before_dot
-split_first_dot-loop-i-preserved known =
-  grind (default_tactic,
-    drop_cons known.args.s.now known.loop-i.i known.element-s.value,
-    take_snoc known.args.s.now known.loop-i.i known.element-s.value,
-    list_append_assoc (take known.loop-i.i known.args.s.now) (known.element-s.value ∷ []) (before_dot (drop (known.loop-i.i + 1) known.args.s.now)))
+pub find_dot-loop-rem-preserved : find_dot-loop-rem-preserved-goal {𝓁}
+find_dot-loop-rem-preserved known =
+  let hs = find_dot_step known.args.bs.now known.loop-rem.i known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub split_first_dot-returns : split_first_dot-returns-goal
-unfolding after_dot
-split_first_dot-returns known = grind default_tactic
+pub find_dot-returns : find_dot-returns-goal {𝓁}
+unfolding find_dot_go
+find_dot-returns known = grind
 
-pub base64url_encode_nopad-loop-rest-preserved : base64url_encode_nopad-loop-rest-preserved-goal
-unfolding b64url_encode_spec
-base64url_encode_nopad-loop-rest-preserved known =
-  grind (default_tactic, list_append_assoc)
-
-pub base64url_encode_nopad-returns : base64url_encode_nopad-returns-goal
-unfolding b64url_encode_spec
-base64url_encode_nopad-returns known =
-  grind (default_tactic, list_append_assoc, list_append_nil known.loop-rest.out)
-
-pub base64url_decode_nopad-returns-in-None : base64url_decode_nopad-returns-in-None-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-2 : base64url_decode_nopad-returns-in-None-2-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-2 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-3 : base64url_decode_nopad-returns-in-None-3-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-3 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-4 : base64url_decode_nopad-returns-in-None-4-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-4 known = grind default_tactic
-
-pub base64url_decode_nopad-loop-rest-preserved : base64url_decode_nopad-loop-rest-preserved-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-loop-rest-preserved known =
-  grind (default_tactic, list_append_assoc, opt_prepend_assoc)
-
-pub base64url_decode_nopad-returns-then-len-eq1 : base64url_decode_nopad-returns-then-len-eq1-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-then-len-eq1 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-5 : base64url_decode_nopad-returns-in-None-5-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-5 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-6 : base64url_decode_nopad-returns-in-None-6-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-6 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-then-v1-ne0 : base64url_decode_nopad-returns-then-v1-ne0-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-then-v1-ne0 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-7 : base64url_decode_nopad-returns-in-None-7-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-7 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-8 : base64url_decode_nopad-returns-in-None-8-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-8 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-in-None-9 : base64url_decode_nopad-returns-in-None-9-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-in-None-9 known = grind default_tactic
-
-pub base64url_decode_nopad-returns-then-v2-ne0 : base64url_decode_nopad-returns-then-v2-ne0-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns-then-v2-ne0 known = grind default_tactic
-
-pub base64url_decode_nopad-returns : base64url_decode_nopad-returns-goal
-unfolding b64url_decode_spec
-base64url_decode_nopad-returns known =
-  grind (default_tactic, list_append_assoc, list_append_nil known.loop-rest.out)
-
-pub split_jwt_parts-returns-in-None : split_jwt_parts-returns-in-None-goal
-unfolding split_jwt_valid
-split_jwt_parts-returns-in-None known = grind default_tactic
-
-pub split_jwt_parts-returns-in-None-2 : split_jwt_parts-returns-in-None-2-goal
-unfolding split_jwt_valid
-split_jwt_parts-returns-in-None-2 known = grind default_tactic
-
-pub split_jwt_parts-returns-then-not-slice_no_dot : split_jwt_parts-returns-then-not-slice_no_dot-goal
-unfolding split_jwt_valid
-split_jwt_parts-returns-then-not-slice_no_dot known = grind default_tactic
-
-pub split_jwt_parts-returns : split_jwt_parts-returns-goal
-unfolding split_jwt_valid jwt_part_h jwt_part_p jwt_part_s
-split_jwt_parts-returns known =
-  grind (default_tactic, list_append_assoc)
-
-pub ct_eq_bytes-returns-then-len-len : ct_eq_bytes-returns-then-len-len-goal
-ct_eq_bytes-returns-then-len-len known =
-  grind (default_tactic, list_eqb_len_neq known.args.a.now known.args.b.now)
-
-pub ct_eq_bytes-loop-ra-preserved : ct_eq_bytes-loop-ra-preserved-goal
-unfolding list_eqb
-ct_eq_bytes-loop-ra-preserved known = grind default_tactic
-
-pub ct_eq_bytes-returns : ct_eq_bytes-returns-goal
-unfolding list_eqb
-ct_eq_bytes-returns known = grind default_tactic
-
-pub sign_hs256-returns : sign_hs256-returns-goal
-sign_hs256-returns known =
-  grind (default_tactic, list_append_assoc,
-    starts_with_self_append
-      (b64url_encode_spec known.args.header_json.now ++ (46 ∷ []) ++ b64url_encode_spec known.args.payload_json.now ++ (46 ∷ []))
-      (b64url_encode_spec known.hmac_sha256-sig.result))
-
-pub sign_hs256-returns-clause-unnamed-2 : sign_hs256-returns-clause-unnamed-2-goal
-sign_hs256-returns-clause-unnamed-2 known =
-  grind (default_tactic, b64_encode_len_formula known.hmac_sha256-sig.result)
-
-pub check_exp_nbf-returns-then-saturating_sub-e : check_exp_nbf-returns-then-saturating_sub-e-goal
-unfolding is_expired_spec
-check_exp_nbf-returns-then-saturating_sub-e known = grind default_tactic
-
-pub check_exp_nbf-returns-then-now_unix-saturating_sub : check_exp_nbf-returns-then-now_unix-saturating_sub-goal
-unfolding is_expired_spec is_not_yet_valid_spec
-check_exp_nbf-returns-then-now_unix-saturating_sub known = grind default_tactic
-
-pub check_exp_nbf-returns : check_exp_nbf-returns-goal
-unfolding is_expired_spec is_not_yet_valid_spec
-check_exp_nbf-returns known = grind default_tactic
+pub to_array_32-returns : to_array_32-returns-goal {𝓁}
+unfolding take_range
+to_array_32-returns known =
+  let h32 = list_eq_take32 known.args.v.now known.requires in
+  grind (h32)

@@ -1,39 +1,72 @@
-# hex ★ Fully Functionally Verified
+# hex
 
-Formally verified SIMD hexadecimal encoder and decoder using AVX2 `u8x32` with `swizzle_dyn`/`VPSHUFB` and `interleave`/`deinterleave`, processing 16 raw bytes (32 hex chars) per iteration.
+Formally verified SIMD (AVX2 `u8x32` `VPSHUFB` swizzle + `interleave`/`deinterleave`) hexadecimal encoder and decoder — 64 raw bytes (128 hex chars) per iteration with a scalar tail.
 
-**Zero axioms · Zero proof holes · 100% of public functions carry AnTT contracts**
+| | |
+|---|---|
+| Verification | **100% functional proof** — every public function carries an AnTT `ensures` contract in `specs/Lib.antt`; no value-level `*_spec` postconditions, so no `full_spec` claim |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
 
-```bash
+```sh
 maraca add hex
 ```
 
-## Exported Public Functions
+```toml
+[dependencies]
+hex = "0.1.1"
+```
 
-| Function | Contract |
-|----------|----------|
-| `encode_nibble_lower(n: u8) -> u8` | Encode 4-bit nibble as lowercase hex (`'0'..'9'`, `'a'..'f'`). Proof: exact ASCII codepoint for each nibble value. |
-| `encode_nibble_upper(n: u8) -> u8` | Encode 4-bit nibble as uppercase hex. Proof: exact uppercase ASCII encoding. |
-| `decode_nibble(b: u8) -> Option<u8>` | Decode single ASCII hex byte to nibble. Proof: `Some(v)` only for valid hex chars, `None` otherwise; decoded value in range `0..16`. |
-| `encode_to_slice(src: &[u8], dst: &mut [u8]) -> Result<usize, Error>` | Encode to buffer as lowercase hex. Proof: output length is exactly `2 * input.len()`, fits within buffer. |
-| `encode_upper_to_slice(src: &[u8], dst: &mut [u8]) -> Result<usize, Error>` | Encode to buffer as uppercase hex. Proof: exact output length, bounds-safe. |
-| `encode(src: &[u8]) -> Result<Vec<u8>, Error>` | Allocate and encode to lowercase hex. Proof: vector length is exactly `2 * input.len()`. |
-| `encode_upper(src: &[u8]) -> Result<Vec<u8>, Error>` | Allocate and encode to uppercase hex. Proof: length bound same. |
-| `decode_to_slice(src: &[u8], dst: &mut [u8]) -> Result<usize, Error>` | Decode hex from ASCII buffer. Proof: output is `len(src)/2`, all input chars valid, buffer fits. |
-| `decode(src: &[u8]) -> Result<Vec<u8>, Error>` | Decode to allocated vector. Proof: `2 * output.len() == input.len()`. |
-| `is_valid_hex(src: &[u8]) -> bool` | Fast SIMD validation. Proof: `true` implies even-length ASCII hex. |
+## Proven API (`specs/Lib.antt`)
 
-## Performance Design
+Contracts pinned exactly: `HexLower n c` / `HexUpper n c` for nibbles; `HexNibbleValue b v` for decodes; encode length is exactly `2 * input.len()` with output buffer bound enforced.
 
-- **AVX2 `u8x32` SIMD**: 32 raw bytes (64 hex chars) per iteration with `VPSHUFB` nibble swizzle and `interleave`/`deinterleave` instructions.
-- **Branchless encoding**: arithmetic-based hex encoding using `select` for alpha/digit branching.
-- **Efficient validation**: vectorized validity check with early rejection.
-- **Zero bounds checks**: all indexing proven via AnTT.
+| Function | Proven property |
+|---|---|
+| `encode_nibble_lower(n) -> u8` | `HexLower n result`: exact ASCII `'0'..'9'` / `'a'..'f'` for `n < 16` |
+| `encode_nibble_upper(n) -> u8` | `HexUpper n result`: exact ASCII `'0'..'9'` / `'A'..'F'` for `n < 16` |
+| `decode_nibble(b) -> Option<u8>` | two-sided: `Some v` only for valid hex chars with `HexNibbleValue b v` (`v < 16`); `None` otherwise |
+| `encode_to_slice(src, dst) -> Result<usize, Error>` | `Ok(n) → n == 2 * length src ∧ n ≤ length dst`; branchless branch on upper/lower |
+| `encode_upper_to_slice(src, dst) -> Result<usize, Error>` | same length contract, uppercase alphabet |
+| `encode(src) -> Result<Vec<u8>, Error>` | `Ok(v) → length v == 2 * length src`; lowercase allocation |
+| `encode_upper(src) -> Result<Vec<u8>, Error>` | `Ok(v) → length v == 2 * length src`; uppercase allocation |
+| `decode_to_slice(src, dst) -> Result<usize, Error>` | `Ok(n) → n == length src / 2 ∧ buffer fits`; rejects `OddLength`, `InvalidHexCharacter`, `OutputBufferTooSmall` |
+| `decode(src) -> Result<Vec<u8>, Error>` | `Ok(v) → length v == length src / 2`; mixed-case input accepted |
+| `is_valid_hex(src) -> bool` | `true → even-length ASCII hex`; fast SIMD scan for pre-flight validation |
 
-📖 [Full API reference](https://maraca.dev/seeds/hex)
+## Error taxonomy
 
-## License
+`OddLength`, `InvalidHexCharacter`, `OutputBufferTooSmall`.
 
-Apache-2.0
+## Usage
+
+```rust
+use hex::{decode, encode, encode_upper, is_valid_hex, Error};
+
+// RFC 4648 §5 lowercase / uppercase
+assert_eq!(encode(b"").unwrap(), b"");
+assert_eq!(encode(b"\x00\x0f\x10\xab\xcd\xef").unwrap(), b"000f10abcdef");
+assert_eq!(encode_upper(b"\xde\xad\xbe\xef").unwrap(), b"DEADBEEF");
+
+// Mixed-case decode
+assert_eq!(decode(b"DeAdBeEf").unwrap(), b"\xde\xad\xbe\xef");
+assert_eq!(decode(b"abc"), Err(Error::OddLength));
+assert_eq!(decode(b"zz"), Err(Error::InvalidHexCharacter));
+
+// > 64 bytes to exercise SIMD swizzle_dyn + interleave + scalar tail
+let mut raw: Vec<u8> = Vec::new();
+for i in 0..103usize { raw.push(((i * 37 + 13) & 0xff) as u8); }
+let enc = encode(raw.as_slice()).unwrap();
+assert_eq!(enc.len(), raw.len() * 2);
+assert!(is_valid_hex(enc.as_slice()));
+assert_eq!(decode(enc.as_slice()).unwrap(), raw);
+```
+
+## Verify
+
+```sh
+maraca shake --mutate              # proof-level mutation kill rate
+maraca audit                       # 0 axioms, 0 proof holes
+```

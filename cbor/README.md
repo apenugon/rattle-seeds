@@ -1,36 +1,82 @@
-# `cbor`
+# cbor
 
-Fast, zero-dependency, **100% mathematically spec-verified (`13/13 full_spec`)** RFC 8949 Concise Binary Object Representation (CBOR) deterministic encoder & strict §4.2.1 canonical decoder for Rattle.
+Formally verified RFC 8949 §4.2.1 Core Deterministic CBOR encoder, strict canonical decoder, and non-recursive structural validator (WebAuthn/COSE/IoT safe).
 
-## What Is Formally Proved (`0` axioms, `0` proof holes)
-
-Every public function is `#[total]` and proved **byte-for-byte identical** to the official RFC 8949 specification in `specs/Lib.antt`:
-
-| Function | Machine-Checked Theorem |
+| | |
 |---|---|
-| `encode_head` | `result ≡ cbor_head_spec major arg` (shortest-form §4.2.1 encoding) |
-| `decode_head` | Exact two-sided `elim` against `cbor_decode_head_spec` — rejects truncation, reserved `ai` `28..=31`, and all non-shortest integer encodings |
-| `encode_uint`, `encode_negint` | `result ≡ cbor_head_spec 0 v` / `cbor_head_spec 1 n` |
-| `encode_bool`, `encode_null` | Exact `0xf4`/`0xf5` and `0xf6` simple values |
-| `encode_bytes`, `encode_text` | Exact `cbor_head_spec 2/3 (length s) ++ s` |
-| `encode_array_header`, `encode_map_header` | Exact `cbor_head_spec 4 len` / `cbor_head_spec 5 pairs` |
-| `decode_uint`, `decode_bool`, `decode_bytes` | Exact two-sided `elim` against `cbor_decode_*_spec` |
+| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]` |
 
-## Usage
+## Install
+
+```sh
+maraca add cbor
+```
 
 ```toml
 [dependencies]
 cbor = "0.1.0"
 ```
 
-```rust
-use cbor::{encode_uint, decode_uint, encode_text};
+## Proven API (`specs/Lib.antt`)
 
-assert_eq!(encode_uint(1000).as_slice(), &[0x19, 0x03, 0xe8]);
-assert_eq!(decode_uint(&[0x19, 0x03, 0xe8]), Ok((1000, 3)));
-assert_eq!(encode_text("IETF").as_slice(), &[0x64, b'I', b'E', b'T', b'F']);
+Canonicality pinned exactly: shortest-form integers only (`ai=24..27` rejected if the value fits a smaller form), `ai >= 28` (indefinite/reserved) rejected, major type `6` (tags) rejected by the validator.
+
+| Function | Proven property |
+|---|---|
+| `encode_head(major, arg) -> Option<Vec<u8>>` | equals `encode_head_spec`: shortest-form head bytes; `None` iff `major > 7` |
+| `decode_head(bs, pos) -> Option<(u8, u64, usize)>` | equals `decode_head_spec`: two-sided — rejects truncation, reserved `ai >= 28`, and all non-shortest integer encodings |
+| `encode_uint(v) -> Vec<u8>` | equals `encode_uint_spec`: canonical Major 0 unsigned integer |
+| `encode_negint(n) -> Vec<u8>` | equals `encode_negint_spec`: canonical Major 1 negative integer representing `-(n+1)` |
+| `encode_bytes(payload) -> Vec<u8>` | equals `encode_bytes_spec`: `head(2, len) ++ payload` |
+| `encode_text(text) -> Vec<u8>` | equals `encode_text_spec`: `head(3, len) ++ text` |
+| `encode_bool(b) -> u8` | equals `encode_bool_spec`: exact `0xF4` / `0xF5` |
+| `encode_null() -> u8` | equals `encode_null_spec`: exact `0xF6` |
+| `decode_bytes(bs, pos) -> Option<(Vec<u8>, usize)>` | equals `decode_bytes_spec`: two-sided Major 2 byte string |
+| `decode_bool(bs, pos) -> Option<(bool, usize)>` | equals `decode_bool_spec`: two-sided boolean simple value |
+| `validate_cbor(bs) -> bool` | equals `validate_cbor_spec`: non-recursive structural validity — canonical heads throughout, no trailing garbage, no indefinite-length forms |
+
+## Usage
+
+```rust
+use cbor::{encode_uint, encode_negint, encode_bytes, encode_text,
+           encode_bool, encode_null, decode_head, decode_bytes, decode_bool,
+           validate_cbor};
+
+// RFC 8949 Appendix A canonical integer vectors
+assert_eq!(encode_uint(0), vec![0x00]);
+assert_eq!(encode_uint(23), vec![0x17]);
+assert_eq!(encode_uint(24), vec![0x18, 0x18]);
+assert_eq!(encode_uint(1000), vec![0x19, 0x03, 0xe8]);
+assert_eq!(encode_negint(0), vec![0x20]);            // -1
+assert_eq!(encode_negint(99), vec![0x38, 0x63]);     // -100
+
+// Strict non-canonical rejection (§4.2.1)
+assert_eq!(decode_head(&[0x18, 0x05], 0), None);       // overlong 1-byte uint 5
+assert_eq!(decode_head(&[0x19, 0x00, 0xff], 0), None); // overlong 2-byte uint 255
+assert_eq!(decode_head(&[0x19, 0x03, 0xe8], 0), Some((0, 1000, 3)));
+
+let bs = encode_bytes(b"\x01\x02\x03\x04");
+assert_eq!(bs, vec![0x44, 0x01, 0x02, 0x03, 0x04]);
+assert_eq!(decode_bytes(bs.as_slice(), 0), Some((vec![1, 2, 3, 4], 5)));
+assert_eq!(encode_text(b"IETF"), vec![0x64, 0x49, 0x45, 0x54, 0x46]);
+
+assert_eq!(encode_bool(false), 0xF4);
+assert_eq!(encode_bool(true), 0xF5);
+assert_eq!(encode_null(), 0xF6);
+assert_eq!(decode_bool(&[0xF5], 0), Some((true, 1)));
+
+// Nested canonical map: {"a": 1, "b": [2, 3]}
+let ok: [u8; 9] = [0xa2, 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03];
+assert!(validate_cbor(&ok));
+assert!(!validate_cbor(&[0x81, 0x18, 0x01, 0x00])); // non-canonical inside map
+assert!(!validate_cbor(&[0xa2, 0x61, 0x61, 0x01]));  // truncated
 ```
 
-## License
+## Verify
 
-Apache-2.0
+```sh
+maraca shake --mutate              # 100% proof-level mutation kill rate
+maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+```

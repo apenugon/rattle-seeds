@@ -1,0 +1,116 @@
+#![targets("x86_64-linux")]
+
+use rate_limiter::{GcraLimiter, TokenBucket, sliding_window_allow};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_gcra_check_and_update() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let mut limiter = GcraLimiter::new(100u64, 3u64).unwrap();
+        let now = ((i as u64) * 10) ^ (acc as u64);
+        let cost = 1 + (i as u64 % 2);
+        let (admitted, retry_after) = limiter.check_and_update(now, cost);
+        if admitted {
+            acc = acc.wrapping_add(1).wrapping_add(limiter.tat()).wrapping_add(i as u64);
+        } else {
+            acc = acc.wrapping_add(retry_after).wrapping_add(i as u64);
+        }
+        if i % 1000 == 0 {
+            limiter.reset();
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("gcra_check_and_update", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_tb_refill() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let capacity = 100u64;
+        let refill_per_tick = 5u64;
+        let mut bucket = TokenBucket::new(capacity, refill_per_tick, 0).unwrap();
+        let tick = ((i as u64) * 2) ^ (acc as u64);
+        bucket.refill(tick);
+        acc = acc.wrapping_add(bucket.available()).wrapping_add(i as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("tb_refill", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_tb_try_acquire() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let capacity = 100u64;
+        let refill_per_tick = 5u64;
+        let mut bucket = TokenBucket::new(capacity, refill_per_tick, 0).unwrap();
+        let tick = ((i as u64) * 3) ^ (acc as u64);
+        let cost = 1 + (i as u64 % 3);
+        let acquired = bucket.try_acquire(tick, cost);
+        if acquired {
+            acc = acc.wrapping_add(1).wrapping_add(bucket.available()).wrapping_add(i as u64);
+        } else {
+            acc = acc.wrapping_add(0).wrapping_add(bucket.available()).wrapping_add(i as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("tb_try_acquire", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_sliding_window_allow() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let prev_count = ((i as u64) % 10) ^ (acc as u64 % 3);
+        let curr_count = ((i as u64) % 8) ^ (acc as u64 % 2);
+        let elapsed = ((i as u64) % 50);
+        let window_size = 100u64;
+        let limit = 10u64;
+        match sliding_window_allow(prev_count, curr_count, elapsed, window_size, limit) {
+            Some(b) => acc = acc.wrapping_add(if b { 1 } else { 0 }).wrapping_add(i as u64),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("sliding_window_allow", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_gcra_check_and_update();
+    bench_tb_refill();
+    bench_tb_try_acquire();
+    bench_sliding_window_allow();
+}

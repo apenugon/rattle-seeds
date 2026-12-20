@@ -1,0 +1,53 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.disjoint_set.crate.given use
+    impl-DisjointSet-new-given,
+    impl-DisjointSet-find-given,
+    impl-DisjointSet-find_compress-given
+from Rattle.disjoint_set.specs use
+    iota_go, rep_n, find_go, compress_go
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub impl-DisjointSet-new : impl-DisjointSet-new-given {𝓁, _}
+impl-DisjointSet-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.parent ≡ now.i)
+    × (length now.rank ≡ now.i)
+    × (length now.size ≡ now.i)
+    × (now.parent ++ iota_go now.i (now.args.n - now.i) ≡ iota_go 0 now.args.n)
+    × (now.rank ++ rep_n 0 (now.args.n - now.i) ≡ rep_n 0 now.args.n)
+    × (now.size ++ rep_n 1 (now.args.n - now.i) ≡ rep_n 1 now.args.n);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub impl-DisjointSet-find : impl-DisjointSet-find-given {𝓁, _}
+impl-DisjointSet-find = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (now.cur < now.n)
+    × (find_go now.args.self.now.parent now.cur now.rem
+        ≡ find_go now.args.self.now.parent now.args.x now.n);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub impl-DisjointSet-find_compress : impl-DisjointSet-find_compress-given {𝓁, _}
+impl-DisjointSet-find_compress = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (now.cur < now.n)
+    × (length now.self.old.parent ≡ now.n)
+    × (now.self.old.rank ≡ now.args.self.old.rank)
+    × (now.self.old.size ≡ now.args.self.old.size)
+    × (now.self.old.components ≡ now.args.self.old.components)
+    × (compress_go now.self.old.parent now.cur now.root now.rem
+        ≡ compress_go now.args.self.old.parent now.args.x now.root now.n);
+  loop-rem-measure = λ now. now.rem;
+}

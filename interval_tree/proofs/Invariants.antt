@@ -1,0 +1,45 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.interval_tree.crate.given use
+    stab_point-given,
+    merge_sorted_intervals-given,
+    total_covered_length-given
+from Rattle.interval_tree.specs use
+    stab_go, merge_go, union_len_go
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub stab_point : stab_point-given {𝓁, _}
+stab_point = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (stab_go now.args.starts.now now.args.ends.now now.args.x now.i (now.n - now.i)
+        ≡ stab_go now.args.starts.now now.args.ends.now now.args.x 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub merge_sorted_intervals : merge_sorted_intervals-given {𝓁, _}
+merge_sorted_intervals = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (merge_go now.args.starts.now now.args.ends.now now.i (now.n - now.i) now.cur_s now.cur_e now.out_s now.out_e
+        ≡ merge_go now.args.starts.now now.args.ends.now 1 (now.n - 1) now.cur_s-initial now.cur_e-initial [] []);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub total_covered_length : total_covered_length-given {𝓁, _}
+total_covered_length = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.cur_s < now.cur_e)
+    × (union_len_go now.args.starts.now now.args.ends.now now.i (now.n - now.i) now.cur_s now.cur_e now.acc
+        ≡ union_len_go now.args.starts.now now.args.ends.now 1 (now.n - 1) now.cur_s-initial now.cur_e-initial 0);
+  loop-i-measure = λ now. now.n - now.i;
+}

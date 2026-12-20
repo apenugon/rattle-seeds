@@ -1,0 +1,126 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `interval_tree` (half-open `[start, end)`
+-- interval algebra, canonical sorted interval merging, point-stabbing, and
+-- exact overlap-free union length).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_n : List ℕ → ℕ → ℕ
+idx_n xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub min_n : ℕ → ℕ → ℕ
+min_n a b = cond (leb a b) a b
+
+abbrev pub max_n : ℕ → ℕ → ℕ
+max_n a b = cond (leb a b) b a
+
+abbrev pub iv_len_spec : ℕ → ℕ → ℕ
+iv_len_spec s e = cond (leb s e) (e - s) 0
+
+abbrev pub iv_is_empty_spec : ℕ → ℕ → Bool
+iv_is_empty_spec s e = leb e s
+
+abbrev pub iv_contains_point_spec : ℕ → ℕ → ℕ → Bool
+iv_contains_point_spec s e x = leb s x && ltb x e
+
+abbrev pub iv_overlaps_spec : ℕ → ℕ → ℕ → ℕ → Bool
+iv_overlaps_spec s1 e1 s2 e2 =
+  ltb s1 e1 && ltb s2 e2 && ltb s1 e2 && ltb s2 e1
+
+abbrev pub iv_contains_iv_spec : ℕ → ℕ → ℕ → ℕ → Bool
+iv_contains_iv_spec s1 e1 s2 e2 =
+  leb e2 s2 || (leb s1 s2 && leb e2 e1)
+
+abbrev pub iv_touches_spec : ℕ → ℕ → ℕ → ℕ → Bool
+iv_touches_spec s1 e1 s2 e2 =
+  ltb s1 e1 && ltb s2 e2 && leb s1 e2 && leb s2 e1
+
+abbrev pub iv_intersection_spec : ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+iv_intersection_spec s1 e1 s2 e2 =
+  cond (iv_overlaps_spec s1 e1 s2 e2)
+    (some (max_n s1 s2, min_n e1 e2))
+    none
+
+abbrev pub iv_hull_spec : ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+iv_hull_spec s1 e1 s2 e2 = (min_n s1 s2, max_n e1 e2)
+
+-- Point-stabbing scan: first index `i` with `starts[i] <= x < ends[i]`
+unfoldable pub stab_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → Option ℕ
+stab_go _ _ _ _ zero = none
+stab_go ss es x i (suc rem) =
+  cond (iv_contains_point_spec (idx_n ss i) (idx_n es i) x)
+    (some i)
+    (stab_go ss es x (i + 1) rem)
+
+abbrev pub stab_point_spec : List ℕ → List ℕ → ℕ → Option ℕ
+stab_point_spec ss es x =
+  cond (eqb (length ss) (length es))
+    (stab_go ss es x 0 (length ss))
+    none
+
+-- Sorted non-empty half-open interval coalescer:
+-- Validates `starts[i] < ends[i]` and `prev_start <= starts[i]` on the fly, merging
+-- overlapping or adjacent (`starts[i] <= cur_end`) intervals into canonical disjoint output.
+unfoldable pub merge_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → Option (List ℕ × List ℕ)
+merge_go _ _ _ zero cur_s cur_e os oe = some (os ++ (cur_s ∷ []), oe ++ (cur_e ∷ []))
+merge_go ss es i (suc rem) cur_s cur_e os oe =
+  let s = idx_n ss i in
+  let e = idx_n es i in
+  cond (ltb s e && leb cur_s s)
+    (cond (leb s cur_e)
+      (merge_go ss es (i + 1) rem cur_s (max_n cur_e e) os oe)
+      (merge_go ss es (i + 1) rem s e (os ++ (cur_s ∷ [])) (oe ++ (cur_e ∷ []))))
+    none
+
+abbrev pub merge_sorted_spec : List ℕ → List ℕ → Option (List ℕ × List ℕ)
+merge_sorted_spec ss es =
+  let n = length ss in
+  cond (eqb n (length es))
+    (cond (eqb n 0)
+      (some ([], []))
+      (let s0 = idx_n ss 0 in
+       let e0 = idx_n es 0 in
+       cond (ltb s0 e0)
+         (merge_go ss es 1 (n - 1) s0 e0 [] [])
+         none))
+    none
+
+abbrev pub U64_MAX_SPEC : ℕ
+U64_MAX_SPEC = 18446744073709551615
+
+abbrev pub sat_add64 : ℕ → ℕ → ℕ
+sat_add64 a b = cond (leb a (U64_MAX_SPEC - b)) (a + b) U64_MAX_SPEC
+
+-- Exact union covered length of sorted non-empty half-open intervals (without double counting!)
+unfoldable pub union_len_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+union_len_go _ _ _ zero cur_s cur_e acc = some (sat_add64 acc (cur_e - cur_s))
+union_len_go ss es i (suc rem) cur_s cur_e acc =
+  let s = idx_n ss i in
+  let e = idx_n es i in
+  cond (ltb s e && leb cur_s s)
+    (cond (leb s cur_e)
+      (union_len_go ss es (i + 1) rem cur_s (max_n cur_e e) acc)
+      (union_len_go ss es (i + 1) rem s e (sat_add64 acc (cur_e - cur_s))))
+    none
+
+abbrev pub total_covered_spec : List ℕ → List ℕ → Option ℕ
+total_covered_spec ss es =
+  let n = length ss in
+  cond (eqb n (length es))
+    (cond (eqb n 0)
+      (some 0)
+      (let s0 = idx_n ss 0 in
+       let e0 = idx_n es 0 in
+       cond (ltb s0 e0)
+         (union_len_go ss es 1 (n - 1) s0 e0 0)
+         none))
+    none

@@ -1,73 +1,65 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, length
+from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from native.Bool use eqb
-from native.List use drop, take
-from std.Bool use true, false
-from std.List use ◌++◌
-from std.Option use none, some
-from Rattle.jwt.specs use
-    list_eqb, starts_with_bytes, contains_bytes, b64url_encode_spec,
-    b64url_decode_spec, opt_prepend, no_dot, before_dot, after_dot
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.jwt.crate.given use
-    append_slice-given, bytes_starts_with-given, bytes_contains-given,
-    slice_no_dot-given, split_first_dot-given, base64url_encode_nopad-given,
-    base64url_decode_nopad-given, ct_eq_bytes-given
+    push_slice-given,
+    copy_range-given,
+    b64url_encode-given,
+    b64url_decode-given,
+    find_dot-given
+from Rattle.jwt.specs use
+    take_range, b64url_enc_triplets, b64url_dec_quads, find_dot_go
+from native.List use length
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
 
-abbrev pub append_slice : append_slice-given {𝓁, _}
-append_slice = record {
-  loop-rest = λ now. now.out.old ++ now.rest.now ≡ now.args.out.old ++ now.args.src.now;
-  loop-rest-measure = λ now. length now.rest;
-}
-
-abbrev pub bytes_starts_with : bytes_starts_with-given {𝓁, _}
-bytes_starts_with = record {
-  loop-rp = λ now. starts_with_bytes now.args.a.now now.args.prefix.now ≡ starts_with_bytes now.ra.now now.rp.now;
-  loop-rp-measure = λ now. length now.rp;
-}
-
-abbrev pub bytes_contains : bytes_contains-given {𝓁, _}
-bytes_contains = record {
-  loop-rest = λ now. contains_bytes now.args.haystack.now now.args.needle.now ≡ contains_bytes now.rest.now now.args.needle.now;
-  loop-rest-measure = λ now. length now.rest;
-}
-
-abbrev pub slice_no_dot : slice_no_dot-given {𝓁, _}
-slice_no_dot = record {
-  loop-rest = λ now. no_dot now.args.s.now ≡ no_dot now.rest.now;
-  loop-rest-measure = λ now. length now.rest;
-}
-
-abbrev pub split_first_dot : split_first_dot-given {𝓁, _}
-split_first_dot = record {
+abbrev pub push_slice : push_slice-given {𝓁, _}
+push_slice = record {
   loop-i = λ now.
-    (now.i ≤ length now.args.s.now)
-    × (after_dot now.args.s.now ≡ after_dot (drop now.i now.args.s.now))
-    × (before_dot now.args.s.now ≡ take now.i now.args.s.now ++ before_dot (drop now.i now.args.s.now));
-  loop-i-measure = λ now. length now.args.s - now.i;
+    (now.i ≤ length now.args.src.now)
+    × (now.dst.old ≡ now.args.dst.old ++ take_range now.args.src.now 0 now.i);
+  loop-i-measure = λ now. length now.args.src - now.i;
 }
 
-abbrev pub base64url_encode_nopad : base64url_encode_nopad-given {𝓁, _}
-base64url_encode_nopad = record {
-  loop-rest = λ now.
-    now.out ++ b64url_encode_spec now.rest.now ≡ b64url_encode_spec now.args.input.now;
-  loop-rest-measure = λ now. length now.rest;
+abbrev pub copy_range : copy_range-given {𝓁, _}
+copy_range = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.len)
+    × (now.out ≡ take_range now.args.src.now now.args.start now.i);
+  loop-i-measure = λ now. now.args.len - now.i;
 }
 
-abbrev pub base64url_decode_nopad : base64url_decode_nopad-given {𝓁, _}
-base64url_decode_nopad = record {
-  loop-rest = λ now.
-    opt_prepend now.out (b64url_decode_spec now.rest.now) ≡ b64url_decode_spec now.args.input.now;
-  loop-rest-measure = λ now. length now.rest;
+abbrev pub b64url_encode : b64url_encode-given {𝓁, _}
+b64url_encode = record {
+  loop-left = λ now.
+    (now.left ≤ now.trips)
+    × (now.i ≡ 3 * (now.trips - now.left))
+    × (b64url_enc_triplets now.args.bs.now now.i now.left now.out
+        ≡ b64url_enc_triplets now.args.bs.now 0 now.trips []);
+  loop-left-measure = λ now. now.left;
 }
 
-abbrev pub ct_eq_bytes : ct_eq_bytes-given {𝓁, _}
-ct_eq_bytes = record {
-  loop-ra = λ now.
-    (length now.ra.now ≡ length now.rb.now)
-    × ((eqb now.diff 0 ≡ true → list_eqb now.args.a.now now.args.b.now ≡ list_eqb now.ra.now now.rb.now)
-       × (eqb now.diff 0 ≡ false → list_eqb now.args.a.now now.args.b.now ≡ false));
-  loop-ra-measure = λ now. length now.ra;
+abbrev pub b64url_decode : b64url_decode-given {𝓁, _}
+b64url_decode = record {
+  loop-left = λ now.
+    (now.left ≤ now.quads)
+    × (now.i ≡ 4 * (now.quads - now.left))
+    × (b64url_dec_quads now.args.bs.now now.i now.left now.out
+        ≡ b64url_dec_quads now.args.bs.now 0 now.quads []);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub find_dot : find_dot-given {𝓁, _}
+find_dot = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n - now.args.start)
+    × (now.args.start ≤ now.i)
+    × (now.i + now.rem ≡ now.n)
+    × (find_dot_go now.args.bs.now now.i now.rem
+        ≡ find_dot_go now.args.bs.now now.args.start (now.n - now.args.start));
+  loop-rem-measure = λ now. now.rem;
 }

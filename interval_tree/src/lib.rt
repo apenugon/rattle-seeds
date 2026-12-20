@@ -1,0 +1,309 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** half-open interval algebra `[start, end)`,
+//! O(N) canonical sorted interval coalescing, point-stabbing queries, and exact
+//! overlap-free union length calculation.
+//!
+//! Ideal for OS virtual memory areas (VMAs), firewall port ranges, and schedulers.
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.interval_tree.specs use
+        idx_n, min_n, max_n,
+        iv_len_spec, iv_is_empty_spec, iv_contains_point_spec,
+        iv_overlaps_spec, iv_contains_iv_spec, iv_touches_spec,
+        iv_intersection_spec, iv_hull_spec,
+        stab_go, stab_point_spec,
+        merge_go, merge_sorted_spec,
+        union_len_go, total_covered_spec
+};
+
+/// Half-open integer interval `[start, end)`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Interval {
+    pub start: u64,
+    pub end: u64,
+}
+
+impl Interval {
+    /// Construct a valid half-open interval `[start, end)`, returning `None` iff `start > end`.
+    #[total]
+    #[inline(always)]
+    pub fn new(start: u64, end: u64) -> Option<Interval>
+        ensures {
+            elim result [
+              | None ↦ end < start
+              | Some iv ↦ (start ≤ end) × (iv.start ≡ start) × (iv.end ≡ end)
+            ]
+        }
+    {
+        if start > end {
+            None
+        } else {
+            Some(Interval { start, end })
+        }
+    }
+
+    /// Length of the interval (`end - start` if `start <= end`, else `0`).
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> u64
+        ensures { result ≡ iv_len_spec self.now.start self.now.end }
+    {
+        if self.start <= self.end {
+            self.end - self.start
+        } else {
+            0
+        }
+    }
+
+    /// Return `true` iff the interval contains no points (`end <= start`).
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ iv_is_empty_spec self.now.start self.now.end }
+    {
+        self.end <= self.start
+    }
+
+    /// Return `true` iff `start <= x < end`.
+    #[total]
+    #[inline(always)]
+    pub fn contains_point(&self, x: u64) -> bool
+        ensures { result ≡ iv_contains_point_spec self.now.start self.now.end x }
+    {
+        self.start <= x && x < self.end
+    }
+
+    /// Return `true` iff both intervals are non-empty and share at least one point.
+    #[total]
+    #[inline(always)]
+    pub fn overlaps(&self, other: Interval) -> bool
+        ensures { result ≡ iv_overlaps_spec self.now.start self.now.end other.start other.end }
+    {
+        self.start < self.end
+            && other.start < other.end
+            && self.start < other.end
+            && other.start < self.end
+    }
+
+    /// Return `true` iff every point in `other` is contained in `self`.
+    #[total]
+    #[inline(always)]
+    pub fn contains_interval(&self, other: Interval) -> bool
+        ensures { result ≡ iv_contains_iv_spec self.now.start self.now.end other.start other.end }
+    {
+        other.end <= other.start || (self.start <= other.start && other.end <= self.end)
+    }
+
+    /// Return `true` iff both intervals are non-empty and either overlap or touch (`a.end == b.start`).
+    #[total]
+    #[inline(always)]
+    pub fn touches_or_overlaps(&self, other: Interval) -> bool
+        ensures { result ≡ iv_touches_spec self.now.start self.now.end other.start other.end }
+    {
+        self.start < self.end
+            && other.start < other.end
+            && self.start <= other.end
+            && other.start <= self.end
+    }
+
+    /// Return the exact intersection `[max(s1, s2), min(e1, e2))` iff overlapping, else `None`.
+    #[total]
+    #[inline(always)]
+    pub fn intersection(&self, other: Interval) -> Option<Interval>
+        ensures {
+            elim (iv_intersection_spec self.now.start self.now.end other.start other.end) [
+              | None ↦ result ≡ None
+              | Some p ↦
+                  elim result [
+                    | None ↦ ⊥
+                    | Some iv ↦ (iv.start ≡ p.0) × (iv.end ≡ p.1)
+                  ]
+            ]
+        }
+    {
+        if !self.overlaps(other) {
+            return None;
+        }
+        let s = if self.start < other.start { other.start } else { self.start };
+        let e = if self.end < other.end { self.end } else { other.end };
+        Some(Interval { start: s, end: e })
+    }
+
+    /// Return the smallest bounding interval `[min(s1, s2), max(e1, e2))`.
+    #[total]
+    #[inline(always)]
+    pub fn hull(&self, other: Interval) -> Interval
+        ensures {
+            let h = iv_hull_spec self.now.start self.now.end other.start other.end in
+            (result.start ≡ h.0) × (result.end ≡ h.1)
+        }
+    {
+        let s = if self.start < other.start { self.start } else { other.start };
+        let e = if self.end < other.end { other.end } else { self.end };
+        Interval { start: s, end: e }
+    }
+}
+
+/// Point-stabbing query over parallel `(starts, ends)` half-open interval arrays.
+/// Returns `Some(i)` for the first interval satisfying `starts[i] <= x < ends[i]`.
+#[total]
+#[inline]
+pub fn stab_point(starts: &[u64], ends: &[u64], x: u64) -> Option<usize>
+    ensures { result ≡ stab_point_spec starts.now ends.now x }
+{
+    let n = starts.len();
+    if n != ends.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        if starts[i] <= x && x < ends[i] {
+            return Some(i);
+        }
+        i = i + 1;
+    }
+    None
+}
+
+/// Linear-time O(N) coalescing of sorted non-empty half-open intervals `[starts[i], ends[i])`
+/// into canonical strictly disjoint, non-adjacent intervals `(merged_starts, merged_ends)`.
+/// Returns `None` iff `starts.len() != ends.len()`, any `starts[i] >= ends[i]`, or input is unsorted.
+#[total]
+#[inline]
+pub fn merge_sorted_intervals(starts: &[u64], ends: &[u64]) -> Option<(Vec<u64>, Vec<u64>)>
+    ensures { result ≡ merge_sorted_spec starts.now ends.now }
+{
+    let n = starts.len();
+    if n != ends.len() {
+        return None;
+    }
+    if n == 0 {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let mut cur_s = starts[0];
+    let mut cur_e = ends[0];
+    if cur_s >= cur_e {
+        return None;
+    }
+    let mut out_s: Vec<u64> = Vec::with_capacity(n);
+    let mut out_e: Vec<u64> = Vec::with_capacity(n);
+    let mut i: usize = 1;
+    while i < n {
+        let s = starts[i];
+        let e = ends[i];
+        if s >= e || s < cur_s {
+            return None;
+        }
+        if s <= cur_e {
+            if cur_e < e {
+                cur_e = e;
+            }
+        } else {
+            out_s.push(cur_s);
+            out_e.push(cur_e);
+            cur_s = s;
+            cur_e = e;
+        }
+        i = i + 1;
+    }
+    out_s.push(cur_s);
+    out_e.push(cur_e);
+    Some((out_s, out_e))
+}
+
+/// Compute the exact union covered length of sorted non-empty half-open intervals
+/// without double-counting overlaps (zero heap allocation).
+#[total]
+#[inline]
+pub fn total_covered_length(starts: &[u64], ends: &[u64]) -> Option<u64>
+    ensures { result ≡ total_covered_spec starts.now ends.now }
+{
+    let n = starts.len();
+    if n != ends.len() {
+        return None;
+    }
+    if n == 0 {
+        return Some(0);
+    }
+    let mut cur_s = starts[0];
+    let mut cur_e = ends[0];
+    if cur_s >= cur_e {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut i: usize = 1;
+    while i < n {
+        let s = starts[i];
+        let e = ends[i];
+        if s >= e || s < cur_s {
+            return None;
+        }
+        if s <= cur_e {
+            if cur_e < e {
+                cur_e = e;
+            }
+        } else {
+            let d = cur_e - cur_s;
+            acc = if acc <= 18446744073709551615u64 - d {
+                acc + d
+            } else {
+                18446744073709551615u64
+            };
+            cur_s = s;
+            cur_e = e;
+        }
+        i = i + 1;
+    }
+    let d = cur_e - cur_s;
+    let total = if acc <= 18446744073709551615u64 - d {
+        acc + d
+    } else {
+        18446744073709551615u64
+    };
+    Some(total)
+}
+
+#[test]
+#[unconfined]
+pub fn test_intervals_merge_stab_and_covered_length() {
+    let a = Interval::new(10, 20).unwrap();
+    let b = Interval::new(15, 30).unwrap();
+    let c = Interval::new(30, 40).unwrap();
+    assert_eq!(Interval::new(20, 10), None);
+    assert_eq!(a.len(), 10);
+    assert!(!a.is_empty());
+    assert!(a.contains_point(10));
+    assert!(!a.contains_point(20));
+    assert!(a.overlaps(b));
+    assert!(!b.overlaps(c));
+    assert!(b.touches_or_overlaps(c));
+    assert_eq!(a.intersection(b), Some(Interval { start: 15, end: 20 }));
+    assert_eq!(b.intersection(c), None);
+    assert_eq!(a.hull(c), Interval { start: 10, end: 40 });
+    assert!(Interval { start: 10, end: 40 }.contains_interval(b));
+
+    // Coalesce sorted intervals: [1,5), [3,8), [8,10), [15,20), [16,18) -> [1,10), [15,20)
+    let ss: [u64; 5] = [1, 3, 8, 15, 16];
+    let es: [u64; 5] = [5, 8, 10, 20, 18];
+    let (ms, me) = merge_sorted_intervals(&ss, &es).unwrap();
+    assert_eq!(ms, vec![1, 15]);
+    assert_eq!(me, vec![10, 20]);
+    assert_eq!(total_covered_length(&ss, &es), Some(14)); // (10-1) + (20-15) = 9 + 5 = 14
+
+    // Point stabbing
+    assert_eq!(stab_point(ms.as_slice(), me.as_slice(), 9), Some(0));
+    assert_eq!(stab_point(ms.as_slice(), me.as_slice(), 10), None);
+    assert_eq!(stab_point(ms.as_slice(), me.as_slice(), 17), Some(1));
+
+    // Unsorted or invalid rejected
+    assert_eq!(merge_sorted_intervals(&[10, 5], &[20, 15]), None);
+    assert_eq!(merge_sorted_intervals(&[10], &[10]), None);
+}

@@ -1,0 +1,165 @@
+#![targets("x86_64-linux")]
+
+use cidr::{ipv4_mask, ipv4_contains, ipv4_overlaps, ipv4_is_private, parse_ipv4, parse_ipv4_cidr};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_ipv4_mask() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let prefix = ((i as u32) % 33) as u8;
+        match ipv4_mask(prefix) {
+            Some(m) => acc = acc.wrapping_add(m as u64).wrapping_add(i as u64),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ipv4_mask", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_ipv4_contains() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let net_ip = ((i as u32) * 2654435761) ^ (acc as u32);
+        let prefix = ((i as u32) % 33) as u8;
+        let addr = net_ip ^ ((i as u32) >> 8);
+        match ipv4_contains(net_ip, prefix, addr) {
+            Some(b) => acc = acc.wrapping_add(if b { 1 } else { 0 }).wrapping_add(i as u64),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ipv4_contains", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_ipv4_overlaps() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let ip1 = ((i as u32) * 2654435761) ^ (acc as u32);
+        let p1 = ((i as u32) % 33) as u8;
+        let ip2 = ip1.wrapping_add((i as u32) >> 4);
+        let p2 = ((i as u32) % 32) as u8;
+        match ipv4_overlaps(ip1, p1, ip2, p2) {
+            Some(b) => acc = acc.wrapping_add(if b { 1 } else { 0 }).wrapping_add(i as u64),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ipv4_overlaps", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_ipv4_is_private() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let ip = ((i as u32) * 2654435761) ^ (acc as u32);
+        let priv_result = ipv4_is_private(ip);
+        acc = acc.wrapping_add(if priv_result { 1 } else { 0 }).wrapping_add(i as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ipv4_is_private", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_ipv4() {
+    let input1 = b"192.168.1.42";
+    let input2 = b"10.20.30.40";
+    let input3 = b"172.16.255.1";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let idx = (i % 3) as usize;
+        match idx {
+            0 => match parse_ipv4(input1) {
+                Some(ip) => acc = acc.wrapping_add(ip as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+            1 => match parse_ipv4(input2) {
+                Some(ip) => acc = acc.wrapping_add(ip as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+            _ => match parse_ipv4(input3) {
+                Some(ip) => acc = acc.wrapping_add(ip as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_ipv4", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_ipv4_cidr() {
+    let input1 = b"192.168.1.42/24";
+    let input2 = b"10.20.0.0/16";
+    let input3 = b"172.16.255.1/28";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let idx = (i % 3) as usize;
+        match idx {
+            0 => match parse_ipv4_cidr(input1) {
+                Some((ip, p)) => acc = acc.wrapping_add(ip as u64).wrapping_add(p as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+            1 => match parse_ipv4_cidr(input2) {
+                Some((ip, p)) => acc = acc.wrapping_add(ip as u64).wrapping_add(p as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+            _ => match parse_ipv4_cidr(input3) {
+                Some((ip, p)) => acc = acc.wrapping_add(ip as u64).wrapping_add(p as u64).wrapping_add(i as u64),
+                None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
+            },
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_ipv4_cidr", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_ipv4_mask();
+    bench_ipv4_contains();
+    bench_ipv4_overlaps();
+    bench_ipv4_is_private();
+    bench_parse_ipv4();
+    bench_parse_ipv4_cidr();
+}

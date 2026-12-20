@@ -1,0 +1,115 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `disjoint_set` (Union-Find / Disjoint-Set Forest
+-- with union-by-rank, path compression, exact component count, and exact set sizes).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_n : List ℕ → ℕ → ℕ
+idx_n xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- `[start, start+1, ..., start+rem-1]`
+unfoldable pub iota_go : ℕ → ℕ → List ℕ
+iota_go _ zero = []
+iota_go i (suc rem) = i ∷ iota_go (i + 1) rem
+
+abbrev pub iota_spec : ℕ → List ℕ
+iota_spec n = iota_go 0 n
+
+unfoldable pub rep_n : ℕ → ℕ → List ℕ
+rep_n _ zero = []
+rep_n v (suc rem) = v ∷ rep_n v rem
+
+-- Bounded iterative root chase (cycle-safe: bounded by `rem` steps)
+unfoldable pub find_go : List ℕ → ℕ → ℕ → ℕ
+find_go _ cur zero = cur
+find_go parent cur (suc rem) =
+  let p = idx_n parent cur in
+  cond (eqb p cur)
+    cur
+    (cond (ltb p (length parent))
+      (find_go parent p rem)
+      cur)
+
+abbrev pub find_spec : List ℕ → ℕ → Option ℕ
+find_spec parent x =
+  cond (ltb x (length parent))
+    (some (find_go parent x (length parent)))
+    none
+
+-- Path compression pass: rewrites every node along `x -> ... -> root` to point directly to `root`
+unfoldable pub compress_go : List ℕ → ℕ → ℕ → ℕ → List ℕ
+compress_go parent _ _ zero = parent
+compress_go parent cur root (suc rem) =
+  let p = idx_n parent cur in
+  cond (eqb p cur)
+    parent
+    (cond (ltb p (length parent))
+      (compress_go (set parent cur root) p root rem)
+      parent)
+
+abbrev pub find_compress_spec : List ℕ → ℕ → Option (ℕ × List ℕ)
+find_compress_spec parent x =
+  cond (ltb x (length parent))
+    (let r = find_go parent x (length parent) in
+     some (r, compress_go parent x r (length parent)))
+    none
+
+abbrev pub is_root_spec : List ℕ → ℕ → Bool
+is_root_spec parent x = ltb x (length parent) && eqb (idx_n parent x) x
+
+abbrev pub connected_spec : List ℕ → ℕ → ℕ → Bool
+connected_spec parent a b =
+  elim (find_spec parent a) [
+    | none ↦ false
+    | some ra ↦
+        elim (find_spec parent b) [
+          | none ↦ false
+          | some rb ↦ eqb ra rb
+        ]
+  ]
+
+abbrev pub set_size_spec : List ℕ → List ℕ → ℕ → Option ℕ
+set_size_spec parent sizes x =
+  elim (find_spec parent x) [
+    | none ↦ none
+    | some r ↦ cond (ltb r (length sizes)) (some (idx_n sizes r)) none
+  ]
+
+abbrev pub cap_add_sz : ℕ → ℕ → ℕ
+cap_add_sz a b = cond (ltb a 1000000000 && ltb b 1000000000) (a + b) 1000000000
+
+-- Union-by-rank with path compression: returns `none` if out of bounds, else
+-- `some (merged, parent', rank', size', components')`
+abbrev pub union_spec : List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ →
+    Option (Bool × List ℕ × List ℕ × List ℕ × ℕ)
+union_spec parent ranks sizes comps a b =
+  let n = length parent in
+  cond (ltb a n && ltb b n && eqb (length ranks) n && eqb (length sizes) n)
+    (let ra = find_go parent a n in
+     let p1 = compress_go parent a ra n in
+     let rb = find_go p1 b n in
+     let p2 = compress_go p1 b rb n in
+     cond (eqb ra rb)
+       (some (false, p2, ranks, sizes, comps))
+       (let rka = idx_n ranks ra in
+        let rkb = idx_n ranks rb in
+        let sza = idx_n sizes ra in
+        let szb = idx_n sizes rb in
+        let nsz = cap_add_sz sza szb in
+        let ncomps = cond (ltb 0 comps) (comps - 1) 0 in
+        cond (ltb rka rkb)
+          (some (true, set p2 ra rb, ranks, set sizes rb nsz, ncomps))
+          (cond (ltb rkb rka)
+            (some (true, set p2 rb ra, ranks, set sizes ra nsz, ncomps))
+            (let nranks = cond (ltb rka 255) (set ranks ra (rka + 1)) ranks in
+             some (true, set p2 rb ra, nranks, set sizes ra nsz, ncomps)))))
+    none

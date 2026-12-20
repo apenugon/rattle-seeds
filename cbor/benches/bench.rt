@@ -1,19 +1,20 @@
 #![targets("x86_64-linux")]
 
-use cbor::{decode_bytes, decode_head, encode_bytes, encode_uint};
+use cbor::{encode_uint, decode_head, encode_bytes, decode_bytes, validate_cbor};
 use std::time::Instant;
 
 const ITERS: u64 = 200000;
 
 #[unconfined]
-fn build_payload(len: u64) -> Vec<u8> {
-    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
-    let mut i: u64 = 0;
-    while i < len {
-        v.push(((i * 41 + 13) % 256) as u8);
-        i = i + 1;
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
     }
-    v
 }
 
 #[unconfined]
@@ -21,15 +22,17 @@ fn bench_encode_uint() {
     let mut acc: u64 = 0;
     let start = Instant::now();
     for i in 0..ITERS {
-        let out = encode_uint(i.wrapping_mul(2654435761));
-        acc = acc.wrapping_add(out.len() as u64).wrapping_add(out[0] as u64).wrapping_add(i);
+        let v = ((i as u64) ^ (acc as u64)).wrapping_mul(2654435761);
+        let out = encode_uint(v);
+        acc = acc.wrapping_add(out.len() as u64)
+            .wrapping_add(out[0] as u64)
+            .wrapping_add(i as u64);
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    let ns100 = (ns * 100) / ITERS;
-    println!("BENCH encode_uint {}.{}", ns100 / 100, ns100 % 100);
+    print_bench("encode_uint", ns, ITERS);
 }
 
 #[unconfined]
@@ -39,65 +42,80 @@ fn bench_decode_head() {
     let mut acc: u64 = 0;
     let start = Instant::now();
     for i in 0..ITERS {
-        match decode_head(slice) {
-            Ok((major, arg, consumed)) => {
+        match decode_head(slice, 0) {
+            Some((major, arg, next_pos)) => {
                 acc = acc.wrapping_add(major as u64)
                     .wrapping_add(arg)
-                    .wrapping_add(consumed as u64)
-                    .wrapping_add(i);
+                    .wrapping_add(next_pos as u64)
+                    .wrapping_add(i as u64);
             }
-            Err(_) => acc = acc.wrapping_add(1).wrapping_add(i),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
         }
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    let ns100 = (ns * 100) / ITERS;
-    println!("BENCH decode_head {}.{}", ns100 / 100, ns100 % 100);
+    print_bench("decode_head", ns, ITERS);
 }
 
 #[unconfined]
 fn bench_encode_bytes() {
-    let payload = build_payload(64);
-    let slice = payload.as_slice();
+    let payload = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x20";
     let mut acc: u64 = 0;
     let start = Instant::now();
     for i in 0..ITERS {
-        let out = encode_bytes(slice);
-        acc = acc.wrapping_add(out.len() as u64).wrapping_add(out[0] as u64).wrapping_add(i);
+        let out = encode_bytes(payload);
+        acc = acc.wrapping_add(out.len() as u64)
+            .wrapping_add(out[0] as u64)
+            .wrapping_add(i as u64);
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    let ns100 = (ns * 100) / ITERS;
-    println!("BENCH encode_bytes {}.{}", ns100 / 100, ns100 % 100);
+    print_bench("encode_bytes", ns, ITERS);
 }
 
 #[unconfined]
 fn bench_decode_bytes() {
-    let payload = build_payload(64);
-    let encoded = encode_bytes(payload.as_slice());
+    let payload = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x20";
+    let encoded = encode_bytes(payload);
     let slice = encoded.as_slice();
     let mut acc: u64 = 0;
     let start = Instant::now();
     for i in 0..ITERS {
-        match decode_bytes(slice) {
-            Ok((out, consumed)) => {
+        match decode_bytes(slice, 0) {
+            Some((out, next_pos)) => {
                 acc = acc.wrapping_add(out.len() as u64)
-                    .wrapping_add(consumed as u64)
-                    .wrapping_add(i);
+                    .wrapping_add(next_pos as u64)
+                    .wrapping_add(i as u64);
             }
-            Err(_) => acc = acc.wrapping_add(1).wrapping_add(i),
+            None => acc = acc.wrapping_add(1).wrapping_add(i as u64),
         }
     }
     let ns = start.elapsed().as_nanos() as u64;
-    if acc == 0xffff_ffff {
+    if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    let ns100 = (ns * 100) / ITERS;
-    println!("BENCH decode_bytes {}.{}", ns100 / 100, ns100 % 100);
+    print_bench("decode_bytes", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_validate_cbor() {
+    // A simple canonical CBOR map with a few entries
+    let map_cbor = b"\xa2\x61\x61\x01\x61\x62\x82\x02\x03";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let valid = validate_cbor(map_cbor);
+        acc = acc.wrapping_add(if valid { 1 } else { 0 }).wrapping_add(i as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("validate_cbor", ns, ITERS);
 }
 
 #[unconfined]
@@ -106,4 +124,5 @@ pub fn main() {
     bench_decode_head();
     bench_encode_bytes();
     bench_decode_bytes();
+    bench_validate_cbor();
 }

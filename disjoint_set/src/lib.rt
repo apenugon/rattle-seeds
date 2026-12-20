@@ -1,0 +1,306 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** Disjoint-Set Forest (Union-Find) with
+//! union-by-rank, path compression, connected component counting, and exact set sizes.
+//!
+//! All root chases and compressions are strictly bounded (cycle-safe even under adversarial
+//! states). Zero recursion, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from native.List use set };
+ghost {
+    from Rattle.disjoint_set.specs use
+        idx_n, iota_go, iota_spec, rep_n,
+        find_go, find_spec, compress_go, find_compress_spec,
+        is_root_spec, connected_spec, set_size_spec, union_spec
+};
+
+/// Union-Find / Disjoint-Set Forest over `0..n` elements.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct DisjointSet {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+    size: Vec<usize>,
+    components: usize,
+}
+
+impl DisjointSet {
+    /// Construct a forest of `n` singleton sets (`0..n`).
+    #[total]
+    #[inline]
+    pub fn new(n: usize) -> DisjointSet
+        requires { n < 1000000000 }
+        ensures {
+            (result.parent ≡ iota_spec n)
+            × (result.rank ≡ rep_n 0 n)
+            × (result.size ≡ rep_n 1 n)
+            × (result.components ≡ n)
+            × (length result.parent ≡ n)
+            × (length result.rank ≡ n)
+            × (length result.size ≡ n)
+        }
+    {
+        let mut parent: Vec<usize> = Vec::with_capacity(n);
+        let mut rank: Vec<u8> = Vec::with_capacity(n);
+        let mut size: Vec<usize> = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            parent.push(i);
+            rank.push(0u8);
+            size.push(1usize);
+            i = i + 1;
+        }
+        DisjointSet {
+            parent,
+            rank,
+            size,
+            components: n,
+        }
+    }
+
+    /// Total number of elements managed by this forest.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.parent }
+    {
+        self.parent.len()
+    }
+
+    /// Return `true` iff the forest has 0 elements.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now.parent) 0 }
+    {
+        self.parent.len() == 0
+    }
+
+    /// Current number of disjoint connected components.
+    #[total]
+    #[inline(always)]
+    pub fn components(&self) -> usize
+        ensures { result ≡ self.now.components }
+    {
+        self.components
+    }
+
+    /// Return `true` iff `x` is a valid representative root (`x < len() && parent[x] == x`).
+    #[total]
+    #[inline(always)]
+    pub fn is_root(&self, x: usize) -> bool
+        ensures { result ≡ is_root_spec self.now.parent x }
+    {
+        x < self.parent.len() && self.parent[x] == x
+    }
+
+    /// Find the representative root of `x` without mutating the forest.
+    /// Returns `None` iff `x >= self.len()`.
+    #[total]
+    #[inline]
+    pub fn find(&self, x: usize) -> Option<usize>
+        ensures {
+            (result ≡ find_spec self.now.parent x)
+            × elim result [ | None ↦ ⊤ | Some r ↦ r < length self.now.parent ]
+        }
+    {
+        let n = self.parent.len();
+        if x >= n {
+            return None;
+        }
+        let mut cur = x;
+        let mut rem = n;
+        while rem > 0 {
+            let p = self.parent[cur];
+            if p == cur {
+                return Some(cur);
+            }
+            if p < n {
+                cur = p;
+            } else {
+                return Some(cur);
+            }
+            rem = rem - 1;
+        }
+        Some(cur)
+    }
+
+    /// Find the representative root of `x` and compress every node along the path directly to it.
+    /// Returns `None` iff `x >= self.len()`.
+    #[total]
+    #[inline]
+    pub fn find_compress(&mut self, x: usize) -> Option<usize>
+        ensures {
+            (self.new.rank ≡ self.old.rank)
+            × (self.new.size ≡ self.old.size)
+            × (self.new.components ≡ self.old.components)
+            × (length self.new.parent ≡ length self.old.parent)
+            × elim (find_compress_spec self.old.parent x) [
+                | None ↦ (result ≡ None) × (self.new.parent ≡ self.old.parent)
+                | Some pr ↦ (result ≡ Some pr.0) × (pr.0 < length self.old.parent) × (self.new.parent ≡ pr.1)
+              ]
+        }
+    {
+        let n = self.parent.len();
+        let root = match self.find(x) {
+            Some(r) => r,
+            None => return None,
+        };
+        let mut cur = x;
+        let mut rem = n;
+        while rem > 0 {
+            let p = self.parent[cur];
+            if p == cur {
+                return Some(root);
+            }
+            if p < n {
+                self.parent[cur] = root;
+                cur = p;
+            } else {
+                return Some(root);
+            }
+            rem = rem - 1;
+        }
+        Some(root)
+    }
+
+    /// Return `true` iff `a` and `b` are in bounds and belong to the same connected component.
+    #[total]
+    #[inline]
+    pub fn connected(&self, a: usize, b: usize) -> bool
+        ensures { result ≡ connected_spec self.now.parent a b }
+    {
+        let ra = match self.find(a) {
+            Some(r) => r,
+            None => return false,
+        };
+        let rb = match self.find(b) {
+            Some(r) => r,
+            None => return false,
+        };
+        ra == rb
+    }
+
+    /// Return the exact size of the connected component containing `x`, or `None` if out of bounds.
+    #[total]
+    #[inline]
+    pub fn set_size(&self, x: usize) -> Option<usize>
+        ensures { result ≡ set_size_spec self.now.parent self.now.size x }
+    {
+        let r = match self.find(x) {
+            Some(v) => v,
+            None => return None,
+        };
+        if r < self.size.len() {
+            Some(self.size[r])
+        } else {
+            None
+        }
+    }
+
+    /// Merge the sets containing `a` and `b` using union-by-rank with path compression.
+    /// Returns `None` if `a` or `b` is out of bounds, `Some(false)` if already connected,
+    /// or `Some(true)` if two distinct components were merged.
+    #[total]
+    #[inline]
+    pub fn union(&mut self, a: usize, b: usize) -> Option<bool>
+        ensures {
+            (length self.new.parent ≡ length self.old.parent)
+            × (length self.new.rank ≡ length self.old.rank)
+            × (length self.new.size ≡ length self.old.size)
+            × elim (union_spec self.old.parent self.old.rank self.old.size self.old.components a b) [
+                | None ↦ (result ≡ None) × (self.new ≡ self.old)
+                | Some u ↦
+                    (result ≡ Some u.0)
+                    × (self.new.parent ≡ u.1)
+                    × (self.new.rank ≡ u.2)
+                    × (self.new.size ≡ u.3)
+                    × (self.new.components ≡ u.4)
+              ]
+        }
+    {
+        let n = self.parent.len();
+        if a >= n || b >= n || self.rank.len() != n || self.size.len() != n {
+            return None;
+        }
+        let ra = match self.find_compress(a) {
+            Some(r) => r,
+            None => return None,
+        };
+        let rb = match self.find_compress(b) {
+            Some(r) => r,
+            None => return None,
+        };
+        if ra == rb {
+            return Some(false);
+        }
+        let rka = self.rank[ra];
+        let rkb = self.rank[rb];
+        let sza = self.size[ra];
+        let szb = self.size[rb];
+        let nsz = if sza < 1_000_000_000 && szb < 1_000_000_000 {
+            sza + szb
+        } else {
+            1_000_000_000
+        };
+        if self.components > 0 {
+            self.components = self.components - 1;
+        }
+        if rka < rkb {
+            self.parent[ra] = rb;
+            self.size[rb] = nsz;
+        } else if rkb < rka {
+            self.parent[rb] = ra;
+            self.size[ra] = nsz;
+        } else {
+            self.parent[rb] = ra;
+            if rka < 255 {
+                self.rank[ra] = rka + 1;
+            }
+            self.size[ra] = nsz;
+        }
+        Some(true)
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_disjoint_set_union_by_rank_and_compression() {
+    let mut ds = DisjointSet::new(6);
+    assert_eq!(ds.len(), 6);
+    assert!(!ds.is_empty());
+    assert_eq!(ds.components(), 6);
+    assert!(ds.is_root(0));
+    assert!(!ds.connected(0, 1));
+    assert_eq!(ds.set_size(0), Some(1));
+
+    // Merge {0, 1, 2} and {3, 4}
+    assert_eq!(ds.union(0, 1), Some(true));
+    assert_eq!(ds.union(1, 2), Some(true));
+    assert_eq!(ds.union(0, 2), Some(false)); // already connected!
+    assert_eq!(ds.components(), 4);
+    assert!(ds.connected(0, 2));
+    assert_eq!(ds.set_size(2), Some(3));
+
+    assert_eq!(ds.union(3, 4), Some(true));
+    assert_eq!(ds.components(), 3);
+    assert!(!ds.connected(2, 4));
+
+    // Merge {0,1,2} with {3,4} -> size 5, 2 components ({0..4}, {5})
+    assert_eq!(ds.union(2, 4), Some(true));
+    assert_eq!(ds.components(), 2);
+    assert!(ds.connected(0, 3));
+    assert_eq!(ds.set_size(3), Some(5));
+    assert_eq!(ds.set_size(5), Some(1));
+
+    // Path compression returns same root & out-of-bounds returns None
+    let r = ds.find_compress(4).unwrap();
+    assert_eq!(ds.find(0), Some(r));
+    assert_eq!(ds.find(6), None);
+    assert_eq!(ds.union(0, 6), None);
+}

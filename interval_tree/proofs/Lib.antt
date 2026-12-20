@@ -1,0 +1,103 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.interval_tree.crate.needs use
+    stab_point-returns-then-x-ends-goal,
+    stab_point-loop-i-preserved-goal,
+    stab_point-returns-goal,
+    merge_sorted_intervals-returns-then-s-cur_s-goal,
+    merge_sorted_intervals-loop-i-preserved-goal,
+    merge_sorted_intervals-returns-goal,
+    total_covered_length-returns-then-s-cur_s-goal,
+    total_covered_length-loop-i-preserved-goal,
+    total_covered_length-returns-goal
+from Rattle.interval_tree.specs use
+    idx_n, max_n, sat_add64, iv_contains_point_spec,
+    stab_go, merge_go, union_len_go
+from native.Bool use leb, ltb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+stab_step : (ss es : List ℕ) (x i rem : ℕ) → 0 < rem
+  → stab_go ss es x i rem ≡
+      cond (iv_contains_point_spec (idx_n ss i) (idx_n es i) x)
+        (some i)
+        (stab_go ss es x (i + 1) (rem - 1))
+unfolding stab_go
+stab_step _ _ _ _ zero h = absurd (grind only h)
+stab_step _ _ _ _ (suc _) _ = grind
+
+merge_step : (ss es : List ℕ) (i rem cur_s cur_e : ℕ) (os oe : List ℕ) → 0 < rem
+  → merge_go ss es i rem cur_s cur_e os oe ≡
+      let s = idx_n ss i in
+      let e = idx_n es i in
+      cond (ltb s e && leb cur_s s)
+        (cond (leb s cur_e)
+          (merge_go ss es (i + 1) (rem - 1) cur_s (max_n cur_e e) os oe)
+          (merge_go ss es (i + 1) (rem - 1) s e (os ++ (cur_s ∷ [])) (oe ++ (cur_e ∷ []))))
+        none
+unfolding merge_go
+merge_step _ _ _ zero _ _ _ _ h = absurd (grind only h)
+merge_step _ _ _ (suc _) _ _ _ _ _ = grind
+
+union_len_step : (ss es : List ℕ) (i rem cur_s cur_e acc : ℕ) → 0 < rem
+  → union_len_go ss es i rem cur_s cur_e acc ≡
+      let s = idx_n ss i in
+      let e = idx_n es i in
+      cond (ltb s e && leb cur_s s)
+        (cond (leb s cur_e)
+          (union_len_go ss es (i + 1) (rem - 1) cur_s (max_n cur_e e) acc)
+          (union_len_go ss es (i + 1) (rem - 1) s e (sat_add64 acc (cur_e - cur_s))))
+        none
+unfolding union_len_go
+union_len_step _ _ _ zero _ _ _ h = absurd (grind only h)
+union_len_step _ _ _ (suc _) _ _ _ _ = grind
+
+pub stab_point-returns-then-x-ends : stab_point-returns-then-x-ends-goal {𝓁}
+stab_point-returns-then-x-ends known =
+  let hs = stab_step known.args.starts.now known.args.ends.now known.args.x known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub stab_point-loop-i-preserved : stab_point-loop-i-preserved-goal {𝓁}
+stab_point-loop-i-preserved known =
+  let hs = stab_step known.args.starts.now known.args.ends.now known.args.x known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub stab_point-returns : stab_point-returns-goal {𝓁}
+unfolding stab_go
+stab_point-returns known = grind
+
+pub merge_sorted_intervals-returns-then-s-cur_s : merge_sorted_intervals-returns-then-s-cur_s-goal {𝓁}
+merge_sorted_intervals-returns-then-s-cur_s known =
+  let hs = merge_step known.args.starts.now known.args.ends.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.cur_s known.loop-i.cur_e known.loop-i.out_s known.loop-i.out_e (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub merge_sorted_intervals-loop-i-preserved : merge_sorted_intervals-loop-i-preserved-goal {𝓁}
+merge_sorted_intervals-loop-i-preserved known =
+  let hs = merge_step known.args.starts.now known.args.ends.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.cur_s known.loop-i.cur_e known.loop-i.out_s known.loop-i.out_e (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub merge_sorted_intervals-returns : merge_sorted_intervals-returns-goal {𝓁}
+unfolding merge_go
+merge_sorted_intervals-returns known = grind
+
+pub total_covered_length-returns-then-s-cur_s : total_covered_length-returns-then-s-cur_s-goal {𝓁}
+total_covered_length-returns-then-s-cur_s known =
+  let hs = union_len_step known.args.starts.now known.args.ends.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.cur_s known.loop-i.cur_e known.loop-i.acc (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub total_covered_length-loop-i-preserved : total_covered_length-loop-i-preserved-goal {𝓁}
+total_covered_length-loop-i-preserved known =
+  let hs = union_len_step known.args.starts.now known.args.ends.now known.loop-i.i (known.len-n.result - known.loop-i.i) known.loop-i.cur_s known.loop-i.cur_e known.loop-i.acc (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub total_covered_length-returns : total_covered_length-returns-goal {𝓁}
+unfolding union_len_go
+total_covered_length-returns known = grind
