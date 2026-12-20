@@ -1,21 +1,22 @@
 -- Copyright 2026 binary_heap contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for binary_heap: the formally verified binary
--- min-heap & keyed priority-queue seed.
+-- Mathematical specifications for `binary_heap`:
+-- non-decreasing sortedness (`is_sorted_asc`), exact root-element extraction,
+-- and exact empty/length/pair-consistency invariants.
 
-from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌+◌, ⊤, cond
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 mod specs where
 
--- Non-negative heap occupancy: a heap always holds at least zero elements.
-abbrev pub HeapOccupancy : ℕ → Type 0
-HeapOccupancy n = 0 ≤ n
-
--- Push length law: pushing exactly one element grows occupancy by one.
-abbrev pub PushLenLaw : ℕ → ℕ → Type 0
-PushLenLaw before after = after ≡ before + 1
-
--- Pop length law: popping from a non-empty heap shrinks occupancy by one.
-abbrev pub PopLenLaw : ℕ → ℕ → Type 0
-PopLenLaw before after = after + 1 ≡ before
+-- Non-decreasing ascending order over a list of `u64` values.
+unfoldable pub is_sorted_asc : List ℕ → Bool
+is_sorted_asc [] = true
+is_sorted_asc (_ ∷ []) = true
+is_sorted_asc (x ∷ y ∷ rest) = cond (leb x y) (is_sorted_asc (y ∷ rest)) false

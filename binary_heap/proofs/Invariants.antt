@@ -7,9 +7,11 @@ from Rattle.binary_heap.crate.given use
     impl-MinHeap-push-given,
     impl-MinHeap-pop-given,
     from_slice-given,
+    is_sorted-given,
     heap_sort-given,
     impl-KeyedMinHeap-push-given,
     impl-KeyedMinHeap-pop-given
+from Rattle.binary_heap.specs use is_sorted_asc
 from native.List use length
 
 abbrev pub impl-MinHeap-push : impl-MinHeap-push-given {𝓁, _}
@@ -27,6 +29,12 @@ from_slice = record {
   loop-i = λ now. length now.data ≡ now.i;
   loop-rev = λ now. length now.data ≡ length now.args.items.now;
   loop-_step = λ now. length now.data ≡ length now.args.items.now;
+}
+
+abbrev pub is_sorted : is_sorted-given {𝓁, _}
+is_sorted = record {
+  loop-rest = λ now. is_sorted_asc now.args.items.now ≡ is_sorted_asc now.rest.now;
+  loop-rest-measure = λ now. length now.rest;
 }
 
 abbrev pub heap_sort : heap_sort-given {𝓁, _}

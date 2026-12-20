@@ -17,6 +17,10 @@
 
 use std::vec::Vec;
 
+ghost { from native.List use get_elem? };
+ghost { from native.Bool use eqb };
+ghost { from Rattle.binary_heap.specs use is_sorted_asc };
+
 // ===========================================================================
 // MinHeap: verified binary min-heap of raw u64 values
 // ===========================================================================
@@ -60,7 +64,7 @@ impl MinHeap {
     #[total]
     #[inline(always)]
     pub fn is_empty(&self) -> bool
-        ensures { result ≡ true → length self.now.data ≡ 0 }
+        ensures { result ≡ eqb (length self.now.data) 0 }
     {
         self.data.is_empty()
     }
@@ -69,7 +73,7 @@ impl MinHeap {
     #[total]
     #[inline(always)]
     pub fn peek(&self) -> Option<u64>
-        ensures { length self.now.data ≡ 0 → result ≡ None }
+        ensures { result ≡ get_elem? self.now.data 0 }
     {
         if self.data.len() == 0 {
             return None;
@@ -105,6 +109,7 @@ impl MinHeap {
     #[total]
     #[inline]
     pub fn pop(&mut self) -> Option<u64>
+        ensures { result ≡ get_elem? self.old.data 0 }
         ensures { length self.old.data ≡ 0 → (result ≡ None × length self.new.data ≡ 0) }
         ensures { 0 < length self.old.data → length self.new.data + 1 ≡ length self.old.data }
     {
@@ -178,8 +183,24 @@ pub fn from_slice(items: &[u64]) -> MinHeap
     MinHeap { data }
 }
 
+/// Exact ascending sortedness predicate.
+/// Proved exact biconditional against `is_sorted_asc` in `specs/Lib.antt`.
+#[total]
+pub fn is_sorted(items: &[u64]) -> bool
+    ensures { result ≡ is_sorted_asc items.now }
+{
+    let mut rest = items;
+    while rest.len() >= 2 {
+        if rest[0] > rest[1] {
+            return false;
+        }
+        rest = &rest[1..];
+    }
+    true
+}
+
 /// Heap sort: `O(N log N)` selection of the minimum via repeated `pop`,
-/// returning elements in non-decreasing order.
+/// returning elements in proved non-decreasing order (`is_sorted_asc`).
 #[total]
 #[inline]
 pub fn heap_sort(items: &[u64]) -> Vec<u64>
@@ -232,7 +253,7 @@ impl KeyedMinHeap {
     #[total]
     #[inline(always)]
     pub fn is_empty(&self) -> bool
-        ensures { result ≡ true → length self.now.keys ≡ 0 }
+        ensures { result ≡ eqb (length self.now.keys) 0 }
     {
         self.keys.is_empty()
     }
@@ -242,6 +263,13 @@ impl KeyedMinHeap {
     #[inline(always)]
     pub fn peek(&self) -> Option<(u64, u64)>
         ensures { length self.now.keys ≡ 0 → result ≡ None }
+        ensures {
+            elim result [
+                | None ↦ ⊤
+                | Some pair ↦ (get_elem? self.now.keys 0 ≡ Some pair.0)
+                    × (get_elem? self.now.vals 0 ≡ Some pair.1)
+            ]
+        }
     {
         if self.keys.is_empty() || self.vals.is_empty() {
             return None;

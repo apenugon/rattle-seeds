@@ -1,7 +1,24 @@
 -- Copyright 2026 binary_heap contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.binary_heap.crate.needs {𝓁} use
+    is_sorted-returns-then-rest-rest-goal,
+    is_sorted-loop-rest-preserved-goal,
+    is_sorted-returns-goal
+from Rattle.binary_heap.specs use is_sorted_asc
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+pub is_sorted-returns-then-rest-rest : is_sorted-returns-then-rest-rest-goal
+unfolding is_sorted_asc
+is_sorted-returns-then-rest-rest known = grind default_tactic
+
+pub is_sorted-loop-rest-preserved : is_sorted-loop-rest-preserved-goal
+unfolding is_sorted_asc
+is_sorted-loop-rest-preserved known = grind default_tactic
+
+pub is_sorted-returns : is_sorted-returns-goal
+unfolding is_sorted_asc
+is_sorted-returns known = grind default_tactic
