@@ -1,9 +1,9 @@
 [seed]
 name = "proptest_rt"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified Property-Based Testing and Fault Injection library with seeded PRNG, monotone shrinkers, and deterministic decision logic."
+description = "Formally verified (21/21 full_spec) Property-Based Testing and Fault Injection library with SplitMix64 PRNG, monotone shrinkers, fault injector, and symmetric network partition matrix."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
 keywords = ["property-testing", "fault-injection", "shrinker", "deterministic", "verification", "rattle", "quickcheck"]
@@ -11,5 +11,8 @@ keywords = ["property-testing", "fault-injection", "shrinker", "deterministic", 
 [toolchain]
 rattle = "0.1.0"
 require_proved = true
+
+[policy]
+level = "full_spec"
 
 [dependencies]

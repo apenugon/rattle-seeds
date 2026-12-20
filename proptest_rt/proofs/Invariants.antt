@@ -1,58 +1,121 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.proptest_rt.specs use
+    corrupt_byte_at_spec, corrupt_byte_go, gen_ascii_spec, gen_bytes_spec,
+    heal_all_spec, partition_init_spec, shrink_i64_go, shrink_i64_spec,
+    shrink_u64_go, shrink_u64_spec, shrink_vec_go, shrink_vec_spec,
+    splitmix64_advance_n
+from RattleGenerated.Prelude use ThisTarget, false, length, true, ◌≡◌
+from native.List use drop, replicate
+from std.List use ◌++◌
+
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Rattle.proptest_rt.crate.given use
-  impl-RngState-gen_bytes-given,
-  impl-RngState-gen_ascii_string-given,
-  shrink_u64-given,
-  impl-FaultInjector-corrupt_byte_at-given,
-  impl-PartitionTable-heal_all-given,
-  impl-PartitionTable-new-given,
-  run_u64_prop-given,
-  run_pair_u64_prop-given
-from native.List use length
+    impl-FaultInjector-corrupt_byte_at-given,
+    impl-PartitionTable-heal_all-given,
+    impl-PartitionTable-new-given,
+    impl-RngState-gen_ascii_string-given,
+    impl-RngState-gen_bytes-given,
+    run_pair_u64_prop-given,
+    run_u64_prop-given,
+    shrink_i64-given,
+    shrink_u64-given,
+    shrink_vec_u64-given
 
 abbrev pub impl-RngState-gen_bytes : impl-RngState-gen_bytes-given {𝓁, _}
 impl-RngState-gen_bytes = record {
-  loop-_i = λ now. length now.out ≡ now._i;
+  loop-_i = λ now.
+    (length now.out ≡ now._i)
+    × (splitmix64_advance_n (now.args.len - now._i) now.self.old.state
+       ≡ splitmix64_advance_n now.args.len now.args.self.old.state)
+    × (now.out ++ gen_bytes_spec (now.args.len - now._i) now.self.old.state
+       ≡ gen_bytes_spec now.args.len now.args.self.old.state);
 }
 
 abbrev pub impl-RngState-gen_ascii_string : impl-RngState-gen_ascii_string-given {𝓁, _}
 impl-RngState-gen_ascii_string = record {
-  loop-_i = λ now. length now.out ≡ now._i;
+  loop-_i = λ now.
+    (length now.out ≡ now._i)
+    × (splitmix64_advance_n (now.args.len - now._i) now.self.old.state
+       ≡ splitmix64_advance_n now.args.len now.args.self.old.state)
+    × (now.out ++ gen_ascii_spec (now.args.len - now._i) now.self.old.state
+       ≡ gen_ascii_spec now.args.len now.args.self.old.state);
 }
 
 abbrev pub shrink_u64 : shrink_u64-given {𝓁, _}
 shrink_u64 = record {
-  loop-_i = λ now. length now.candidates ≤ now._i;
+  loop-_i = λ now.
+    (length now.candidates ≤ now._i)
+    × (now.candidates ++ shrink_u64_go (64 - now._i) now.current now.args.target
+       ≡ shrink_u64_spec now.args.val now.args.target);
+}
+
+abbrev pub shrink_i64 : shrink_i64-given {𝓁, _}
+shrink_i64 = record {
+  loop-_i = λ now.
+    now.candidates ++ shrink_i64_go (64 - now._i) now.current
+    ≡ shrink_i64_spec now.args.val;
+}
+
+abbrev pub shrink_vec_u64 : shrink_vec_u64-given {𝓁, _}
+shrink_vec_u64 = record {
+  loop-i = λ now.
+    now.candidates ++ shrink_vec_go (now.n - now.i) now.i now.args.xs.now
+    ≡ shrink_vec_spec now.args.xs.now;
+  loop-j = λ now.
+    now.new_vec ++ drop now.j now.args.xs.now
+    ≡ drop now.i now.args.xs.now;
 }
 
 abbrev pub impl-FaultInjector-corrupt_byte_at : impl-FaultInjector-corrupt_byte_at-given {𝓁, _}
 impl-FaultInjector-corrupt_byte_at = record {
-  loop-i = λ now. length now.out ≡ now.i;
-}
-
-abbrev pub impl-PartitionTable-heal_all : impl-PartitionTable-heal_all-given {𝓁, _}
-impl-PartitionTable-heal_all = record {
-  loop-i = λ now. (length now.self.old.partitioned ≡ now.n) × (now.self.old.num_nodes ≡ now.args.self.old.num_nodes);
+  loop-i = λ now.
+    (length now.out ≡ now.i)
+    × (now.out ++ corrupt_byte_go now.i now.args.offset now.args.xor_mask (drop now.i now.args.bytes.now)
+       ≡ corrupt_byte_at_spec now.args.bytes.now now.args.offset now.args.xor_mask);
 }
 
 abbrev pub impl-PartitionTable-new : impl-PartitionTable-new-given {𝓁, _}
 impl-PartitionTable-new = record {
-  loop-_i = λ now. length now.partitioned ≡ now._i;
+  loop-_i = λ now.
+    (length now.partitioned ≡ now._i)
+    × (now.partitioned ++ replicate (now.total - now._i) false
+       ≡ partition_init_spec now.args.n);
+}
+
+abbrev pub impl-PartitionTable-heal_all : impl-PartitionTable-heal_all-given {𝓁, _}
+impl-PartitionTable-heal_all = record {
+  loop-i = λ now.
+    (length now.self.old.partitioned ≡ now.n)
+    × (now.self.old.num_nodes ≡ now.args.self.old.num_nodes)
+    × (now.self.old.partitioned ≡ replicate now.i false ++ drop now.i now.self.old.partitioned);
 }
 
 abbrev pub run_u64_prop : (generics : _) → run_u64_prop-given {𝓁, _} generics
 run_u64_prop generics = record {
-  loop-_trial = λ now. (now.trials_run ≡ now._trial) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
-  loop-k = λ now. (now.trials_run ≤ now.args.config.num_trials) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+  loop-_trial = λ now.
+    (now.trials_run ≡ now._trial)
+    × (now.shrink_used ≡ 0)
+    × (now.did_fail ≡ false);
+  loop-k = λ now.
+    (1 ≤ now.trials_run)
+    × (now.trials_run ≤ now.args.config.num_trials)
+    × (now.shrink_used ≤ now.args.config.max_shrink_steps)
+    × (now.did_fail ≡ true);
 }
 
 abbrev pub run_pair_u64_prop : (generics : _) → run_pair_u64_prop-given {𝓁, _} generics
 run_pair_u64_prop generics = record {
-  loop-_trial = λ now. (now.trials_run ≡ now._trial) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
-  loop-k = λ now. (now.trials_run ≤ now.args.config.num_trials) × (now.shrink_used ≤ now.args.config.max_shrink_steps);
+  loop-_trial = λ now.
+    (now.trials_run ≡ now._trial)
+    × (now.shrink_used ≡ 0)
+    × (now.did_fail ≡ false);
+  loop-k = λ now.
+    (1 ≤ now.trials_run)
+    × (now.trials_run ≤ now.args.config.num_trials)
+    × (now.shrink_used ≤ now.args.config.max_shrink_steps)
+    × (now.did_fail ≡ true);
 }

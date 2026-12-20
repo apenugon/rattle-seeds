@@ -4,32 +4,44 @@
 use std::string::String;
 use std::vec::Vec;
 
+ghost { from Rattle.proptest_rt.types use FaultDecision };
+ghost {
+    from Rattle.proptest_rt.specs use
+        corrupt_byte_at_spec, decide_fault_injected, gen_ascii_spec,
+        gen_bool_spec, gen_bytes_spec, gen_range_i64_spec, gen_range_u64_spec,
+        heal_all_spec, is_partitioned_spec, partition_init_spec,
+        prop_result_valid, set_sym_cell, shrink_i64_spec,
+        shrink_step_u64_spec, shrink_u64_spec, shrink_vec_spec,
+        splitmix64_advance, splitmix64_advance_n, splitmix64_mix,
+        splitmix64_seed
+};
+
 // ============================================================================
 // PRNG State and Generation
 // ============================================================================
 
-/// Deterministic PRNG state using SplitMix64
+/// Deterministic PRNG state using SplitMix64.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub struct RngState {
     pub state: u64,
 }
 
 impl RngState {
-    /// Create a new RNG state from a seed
+    /// Create a new RNG state from a seed.
     #[total]
     #[inline]
     pub fn new(seed: u64) -> RngState
-        ensures { result.state < 2 ^ 64 }
+        ensures { result.state ≡ splitmix64_seed seed }
     {
         RngState { state: seed ^ 0x9E3779B97F4A7C15 }
     }
 
-    /// Generate next u64 using SplitMix64 algorithm
+    /// Generate next u64 using the SplitMix64 algorithm.
     #[total]
     #[inline]
     pub fn next_u64(&mut self) -> u64
-        ensures { result < 2 ^ 64 }
-        ensures { self.new.state < 2 ^ 64 }
+        ensures { self.new.state ≡ splitmix64_advance self.old.state }
+        ensures { result ≡ splitmix64_mix (splitmix64_advance self.old.state) }
     {
         self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
         let z = self.state;
@@ -38,51 +50,54 @@ impl RngState {
         z2 ^ (z2 >> 31)
     }
 
-    /// Generate a random boolean
+    /// Generate a random boolean (LSB of SplitMix64 output).
     #[total]
     #[inline]
     pub fn gen_bool(&mut self) -> bool
-        ensures { self.new.state < 2 ^ 64 }
+        ensures { self.new.state ≡ splitmix64_advance self.old.state }
+        ensures { result ≡ gen_bool_spec self.old.state }
     {
         (self.next_u64() & 1) == 1
     }
 
-    /// Generate a u64 in range [lo, hi)
+    /// Generate a u64 in range `[lo, hi)`.
     #[total]
     #[inline]
     pub fn gen_range_u64(&mut self, lo: u64, hi: u64) -> u64
         requires { lo < hi }
         requires { hi - lo < 2 ^ 64 }
+        ensures { self.new.state ≡ splitmix64_advance self.old.state }
+        ensures { result ≡ gen_range_u64_spec self.old.state lo hi }
         ensures { (lo ≤ result) × (result < hi) }
     {
-        if lo >= hi { lo } else {
+        if lo >= hi {
+            lo
+        } else {
             lo + (self.next_u64() % (hi - lo))
         }
     }
 
-    /// Generate an i64 in range [lo, hi)
-    ///
-    /// Uses two's complement: `(hi.wrapping_sub(lo)) as u64` gives the width
-    /// in ℤ as a positive u64 when `lo < hi`, then `(lo as u64) + rand` wraps
-    /// back into a valid i64 in `[lo, hi)`.
+    /// Generate an i64 in range `[lo, hi)` (for `0 <= lo < hi`).
     #[total]
     #[inline]
     pub fn gen_range_i64(&mut self, lo: i64, hi: i64) -> i64
         requires { lo <ℤ hi }
         requires { pos 0 ≤ℤ lo }
-        ensures { lo ≤ℤ result }
-        ensures { result <ℤ hi }
+        ensures { self.new.state ≡ splitmix64_advance self.old.state }
+        ensures { result ≡ gen_range_i64_spec self.old.state lo hi }
+        ensures { (lo ≤ℤ result) × (result <ℤ hi) }
     {
-        // When 0 ≤ℤ lo <ℤ hi, both fit in u64 and span = (hi as u64) - (lo as u64).
         let span = (hi as u64).wrapping_sub(lo as u64);
         let rand = self.next_u64() % span;
         ((lo as u64).wrapping_add(rand)) as i64
     }
 
-    /// Generate a vector of random bytes
+    /// Generate a vector of `len` deterministic pseudo-random bytes.
     #[total]
     pub fn gen_bytes(&mut self, len: usize) -> Vec<u8>
         requires { len < 2 ^ 64 }
+        ensures { self.new.state ≡ splitmix64_advance_n len self.old.state }
+        ensures { result ≡ gen_bytes_spec len self.old.state }
         ensures { length result ≡ len }
     {
         let mut out: Vec<u8> = Vec::with_capacity(len);
@@ -93,10 +108,12 @@ impl RngState {
         out
     }
 
-    /// Generate an ASCII string (printable: 0x20..=0x7E)
+    /// Generate a printable ASCII string (`0x20..=0x7E`) of exact length `len`.
     #[total]
     pub fn gen_ascii_string(&mut self, len: usize) -> String
         requires { len < 2 ^ 64 }
+        ensures { self.new.state ≡ splitmix64_advance_n len self.old.state }
+        ensures { result ≡ gen_ascii_spec len self.old.state }
         ensures { length result ≡ len }
     {
         let mut out: String = String::new();
@@ -113,15 +130,13 @@ impl RngState {
 // Monotone Shrinkers
 // ============================================================================
 
-/// Shrink a u64 toward a target value (target ≤ val).
-///
-/// Iterates a fixed 64 times, halving the gap toward `target`. Breaks early
-/// once `current` reaches `target`.
+/// Shrink a u64 toward `target` (`target <= val`) by repeated halving.
 #[total]
 pub fn shrink_u64(val: u64, target: u64) -> Vec<u64>
     requires { target ≤ val }
     requires { val < 2 ^ 64 }
     requires { target < 2 ^ 64 }
+    ensures { result ≡ shrink_u64_spec val target }
     ensures { length result ≤ 64 }
     ensures { val ≡ target → length result ≡ 0 }
 {
@@ -151,9 +166,10 @@ pub fn shrink_u64(val: u64, target: u64) -> Vec<u64>
     candidates
 }
 
-/// Shrink an i64 toward 0 by halving absolute value.
+/// Shrink an i64 toward 0 by halving toward zero.
 #[total]
 pub fn shrink_i64(val: i64) -> Vec<i64>
+    ensures { result ≡ shrink_i64_spec val }
     ensures { val ≡ pos 0 → length result ≡ 0 }
 {
     let mut candidates: Vec<i64> = Vec::new();
@@ -175,10 +191,11 @@ pub fn shrink_i64(val: i64) -> Vec<i64>
     candidates
 }
 
-/// Shrink a vector by removing elements from the front.
+/// Shrink a slice by producing all proper non-empty suffixes `[xs[1..], xs[2..], ...]`.
 #[total]
 pub fn shrink_vec_u64(xs: &[u64]) -> Vec<Vec<u64>>
     requires { length xs.now < 2 ^ 64 }
+    ensures { result ≡ shrink_vec_spec xs.now }
     ensures { length xs.now ≤ 1 → length result ≡ 0 }
 {
     let mut candidates: Vec<Vec<u64>> = Vec::new();
@@ -196,12 +213,13 @@ pub fn shrink_vec_u64(xs: &[u64]) -> Vec<Vec<u64>>
     candidates
 }
 
-/// Binary-search shrink step with strict decrease.
+/// Single binary-search shrink step with strict decrease toward `target`.
 #[total]
 pub fn shrink_step_u64(val: u64, target: u64) -> Option<u64>
     requires { target ≤ val }
+    ensures { result ≡ shrink_step_u64_spec val target }
     ensures { val ≡ target → result ≡ None }
-    ensures { elim result [ | Some next ↦ (target ≤ next) × (next < val) | None ↦ ⊤ ] }
+    ensures { elim result [ | Some next ↦ (target ≤ next) × (next < val) | None ↦ val ≡ target ] }
 {
     if val == target {
         None
@@ -226,7 +244,7 @@ pub struct PropConfig {
     pub max_shrink_steps: usize,
 }
 
-/// Result of a property test run
+/// Result of a property test run.
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
 pub struct PropResult {
     pub seed: u64,
@@ -245,8 +263,15 @@ pub fn run_u64_prop<F: Fn(u64) -> bool + Drop>(
     requires { config.num_trials < 2 ^ 32 }
     requires { config.max_shrink_steps < 2 ^ 32 }
     requires { (x : ℕ) → x < 2 ^ 64 → F-Fn.pre prop x }
-    ensures { result.trial_count ≤ config.num_trials }
-    ensures { result.shrink_steps_used ≤ config.max_shrink_steps }
+    ensures {
+        (result.seed ≡ seed)
+        × (result.trial_count ≤ config.num_trials)
+        × (result.shrink_steps_used ≤ config.max_shrink_steps)
+        × elim result.failed [
+            | false ↦ (result.trial_count ≡ config.num_trials) × (result.shrink_steps_used ≡ 0)
+            | true ↦ (1 ≤ result.trial_count) × (result.trial_count ≤ config.num_trials)
+        ]
+    }
 {
     let mut rng = RngState::new(seed);
     let mut trials_run: usize = 0;
@@ -278,7 +303,7 @@ pub fn run_u64_prop<F: Fn(u64) -> bool + Drop>(
     }
 }
 
-/// Run a property test with (u64, u64) pair inputs.
+/// Run a property test with `(u64, u64)` pair inputs.
 #[partial]
 pub fn run_pair_u64_prop<F: Fn(u64, u64) -> bool + Drop>(
     config: PropConfig,
@@ -288,8 +313,15 @@ pub fn run_pair_u64_prop<F: Fn(u64, u64) -> bool + Drop>(
     requires { config.num_trials < 2 ^ 32 }
     requires { config.max_shrink_steps < 2 ^ 32 }
     requires { (a : ℕ) → (b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → F-Fn.pre prop (a, b) }
-    ensures { result.trial_count ≤ config.num_trials }
-    ensures { result.shrink_steps_used ≤ config.max_shrink_steps }
+    ensures {
+        (result.seed ≡ seed)
+        × (result.trial_count ≤ config.num_trials)
+        × (result.shrink_steps_used ≤ config.max_shrink_steps)
+        × elim result.failed [
+            | false ↦ (result.trial_count ≡ config.num_trials) × (result.shrink_steps_used ≡ 0)
+            | true ↦ (1 ≤ result.trial_count) × (result.trial_count ≤ config.num_trials)
+        ]
+    }
 {
     let mut rng = RngState::new(seed);
     let mut trials_run: usize = 0;
@@ -326,7 +358,7 @@ pub fn run_pair_u64_prop<F: Fn(u64, u64) -> bool + Drop>(
 // Fault Injection Engine
 // ============================================================================
 
-/// Fault kinds that can be injected
+/// Fault kinds that can be injected.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub enum FaultKind {
     Pass,
@@ -338,7 +370,7 @@ pub enum FaultKind {
     DiskFail,
 }
 
-/// Policy for fault injection
+/// Policy for fault injection.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub struct FaultPolicy {
     pub rate_ppm: u64,
@@ -346,14 +378,14 @@ pub struct FaultPolicy {
     pub fault_kind: FaultKind,
 }
 
-/// Decision from fault injector
+/// Decision from fault injector.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub enum FaultDecision {
     Pass,
     Inject(FaultKind),
 }
 
-/// Fault injector state
+/// Fault injector state.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub struct FaultInjector {
     pub policy: FaultPolicy,
@@ -361,21 +393,36 @@ pub struct FaultInjector {
 }
 
 impl FaultInjector {
-    /// Create a new fault injector with a policy
+    /// Create a new fault injector with a policy.
     #[total]
     #[inline]
     pub fn new(policy: FaultPolicy) -> FaultInjector
-        ensures { result.injected_count ≡ 0 }
+        ensures { (result.policy ≡ policy) × (result.injected_count ≡ 0) }
     {
         FaultInjector { policy, injected_count: 0 }
     }
 
-    /// Decide whether to inject a fault at this step
+    /// Decide whether to inject a fault at this step.
     #[total]
     pub fn decide_fault(&mut self, rng: &mut RngState, step: u64) -> FaultDecision
         requires { self.old.policy.max_faults < 2 ^ 64 }
-        ensures { self.new.policy.max_faults ≡ self.old.policy.max_faults }
-        ensures { self.new.injected_count ≤ self.old.injected_count + 1 }
+        ensures { self.new.policy ≡ self.old.policy }
+        ensures {
+            cond (eqb self.old.policy.rate_ppm 0 || leb self.old.policy.max_faults self.old.injected_count)
+                (rng.new.state ≡ rng.old.state)
+                (rng.new.state ≡ splitmix64_advance rng.old.state)
+        }
+        ensures {
+            elim result [
+                | FaultDecision.Inject k ↦
+                    (decide_fault_injected self.old.policy.rate_ppm self.old.policy.max_faults self.old.injected_count rng.old.state ≡ true)
+                    × (k ≡ self.old.policy.fault_kind)
+                    × (self.new.injected_count ≡ self.old.injected_count + 1)
+                | FaultDecision.Pass ↦
+                    (decide_fault_injected self.old.policy.rate_ppm self.old.policy.max_faults self.old.injected_count rng.old.state ≡ false)
+                    × (self.new.injected_count ≡ self.old.injected_count)
+            ]
+        }
     {
         let _ = step;
         if self.policy.rate_ppm == 0 {
@@ -386,7 +433,6 @@ impl FaultInjector {
             return FaultDecision::Pass;
         }
 
-        // Use RNG to decide: roll a number in [0, 1_000_000)
         let roll = rng.gen_range_u64(0, 1_000_000);
         if roll < self.policy.rate_ppm {
             self.injected_count += 1;
@@ -396,10 +442,11 @@ impl FaultInjector {
         }
     }
 
-    /// Corrupt a specific byte in a slice at the given offset with XOR mask.
+    /// Corrupt a specific byte in a slice at `offset` with `xor_mask`.
     #[total]
     pub fn corrupt_byte_at(bytes: &[u8], offset: usize, xor_mask: u8) -> Vec<u8>
         requires { length bytes.now < 2 ^ 64 }
+        ensures { result ≡ corrupt_byte_at_spec bytes.now offset xor_mask }
         ensures { length result ≡ length bytes.now }
     {
         let n = bytes.len();
@@ -419,23 +466,20 @@ impl FaultInjector {
 // Network Partition Matrix
 // ============================================================================
 
-/// Partition table for network simulation.
-///
-/// Backing storage is an `n × n` adjacency matrix (flattened row-major), so
-/// the constructor requires `n < 2^32` (hence `n * n < 2^64`). Accessors
-/// require `a, b < n` so `a * n + b < n * n < 2 ^ 64` cannot overflow.
+/// Partition table for network simulation (flattened `n x n` adjacency matrix).
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
 pub struct PartitionTable {
-    pub partitioned: Vec<bool>,  // adjacency matrix flattened
+    pub partitioned: Vec<bool>,
     pub num_nodes: usize,
 }
 
 impl PartitionTable {
-    /// Create a new partition table for n nodes (initially no partitions).
+    /// Create a new partition table for `n` nodes (initially no partitions).
     #[total]
     pub fn new(n: usize) -> PartitionTable
         requires { n < 2 ^ 32 }
         ensures { result.num_nodes ≡ n }
+        ensures { result.partitioned ≡ partition_init_spec n }
         ensures { length result.partitioned ≡ n * n }
     {
         let total = n * n;
@@ -446,14 +490,14 @@ impl PartitionTable {
         PartitionTable { partitioned, num_nodes: n }
     }
 
-    /// Check if nodes a and b are partitioned.
+    /// Check if nodes `a` and `b` are partitioned.
     #[total]
     #[inline]
     pub fn is_partitioned(&self, a: usize, b: usize) -> bool
         requires { self.now.num_nodes < 2 ^ 32 }
         requires { a < self.now.num_nodes }
         requires { b < self.now.num_nodes }
-        ensures { length self.now.partitioned ≡ 0 → result ≡ false }
+        ensures { result ≡ is_partitioned_spec self.now.partitioned self.now.num_nodes a b }
     {
         if self.num_nodes == 0 {
             return false;
@@ -466,13 +510,14 @@ impl PartitionTable {
         }
     }
 
-    /// Isolate nodes a and b (create partition between them).
+    /// Isolate nodes `a` and `b` symmetrically.
     #[total]
     pub fn isolate_node(&mut self, a: usize, b: usize)
         requires { self.old.num_nodes < 2 ^ 32 }
         requires { a < self.old.num_nodes }
         requires { b < self.old.num_nodes }
         ensures { self.new.num_nodes ≡ self.old.num_nodes }
+        ensures { self.new.partitioned ≡ set_sym_cell self.old.partitioned self.old.num_nodes a b true }
         ensures { length self.new.partitioned ≡ length self.old.partitioned }
     {
         if self.num_nodes == 0 {
@@ -488,13 +533,14 @@ impl PartitionTable {
         }
     }
 
-    /// Heal a partition between nodes a and b.
+    /// Heal a partition between nodes `a` and `b` symmetrically.
     #[total]
     pub fn heal_node(&mut self, a: usize, b: usize)
         requires { self.old.num_nodes < 2 ^ 32 }
         requires { a < self.old.num_nodes }
         requires { b < self.old.num_nodes }
         ensures { self.new.num_nodes ≡ self.old.num_nodes }
+        ensures { self.new.partitioned ≡ set_sym_cell self.old.partitioned self.old.num_nodes a b false }
         ensures { length self.new.partitioned ≡ length self.old.partitioned }
     {
         if self.num_nodes == 0 {
@@ -510,12 +556,13 @@ impl PartitionTable {
         }
     }
 
-    /// Heal all partitions (reset entire table).
+    /// Heal all partitions (reset entire matrix to `false`).
     #[total]
     pub fn heal_all(&mut self)
         requires { self.old.num_nodes < 2 ^ 32 }
         requires { length self.old.partitioned ≡ self.old.num_nodes * self.old.num_nodes }
         ensures { self.new.num_nodes ≡ self.old.num_nodes }
+        ensures { self.new.partitioned ≡ heal_all_spec self.old.partitioned }
         ensures { length self.new.partitioned ≡ length self.old.partitioned }
     {
         let n = self.partitioned.len();
@@ -674,22 +721,17 @@ fn test_corrupt_byte_at() {
 #[test]
 fn test_partition_table() {
     let mut table = PartitionTable::new(3);
-
-    // Initially not partitioned
     assert!(!table.is_partitioned(0, 1));
     assert!(!table.is_partitioned(1, 2));
 
-    // Isolate node 0 and 1
     table.isolate_node(0, 1);
     assert!(table.is_partitioned(0, 1));
-    assert!(table.is_partitioned(1, 0));  // symmetric
+    assert!(table.is_partitioned(1, 0));
 
-    // Heal the partition
     table.heal_node(0, 1);
     assert!(!table.is_partitioned(0, 1));
     assert!(!table.is_partitioned(1, 0));
 
-    // Heal all
     table.isolate_node(0, 2);
     table.isolate_node(1, 2);
     table.heal_all();

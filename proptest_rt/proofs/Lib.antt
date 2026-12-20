@@ -1,7 +1,328 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_xor, suc, zero
+from Rattle.core.specs.Numbers.Int use quotient
+from Rattle.core.specs.Text.Utf8 use encode as utf8_encode
+from Rattle.proptest_rt.specs use
+    corrupt_byte_at_spec, corrupt_byte_go, gen_ascii_spec, gen_bytes_spec,
+    heal_all_spec, ieqb, is_partitioned_spec, partition_init_spec,
+    shrink_i64_go, shrink_i64_spec, shrink_u64_go, shrink_u64_spec,
+    shrink_vec_go, shrink_vec_spec, splitmix64_advance, splitmix64_advance_n,
+    splitmix64_mix
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, ThisTarget, [], cond, eqb, false, inl,
+    inr, length, leb, ltb, pos, true, ℤ, ◌&&◌, ◌≡◌
+from RattleIntegers.Integer use negsuc
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, length-append, length-set,
+    replicate, set
+from std.List use ◌++◌, ◌∷◌
+from std.Path use ap, refl
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-from RattleGenerated.Prelude use ThisTarget
-mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.proptest_rt.crate.needs use
+    impl-FaultInjector-corrupt_byte_at-loop-i-preserved-goal,
+    impl-FaultInjector-corrupt_byte_at-returns-goal,
+    impl-PartitionTable-heal_all-loop-i-preserved-goal,
+    impl-PartitionTable-heal_all-returns-clause-unnamed-2-goal,
+    impl-PartitionTable-is_partitioned-returns-goal,
+    impl-PartitionTable-new-loop-_i-preserved-goal,
+    impl-PartitionTable-new-returns-clause-unnamed-2-goal,
+    impl-RngState-gen_ascii_string-loop-_i-preserved-goal,
+    impl-RngState-gen_ascii_string-returns-clause-unnamed-2-goal,
+    impl-RngState-gen_bytes-loop-_i-preserved-goal,
+    impl-RngState-gen_bytes-returns-clause-unnamed-2-goal,
+    shrink_i64-loop-_i-preserved-goal,
+    shrink_i64-returns-goal,
+    shrink_u64-loop-_i-preserved-goal,
+    shrink_u64-returns-goal,
+    shrink_vec_u64-loop-i-preserved-goal,
+    shrink_vec_u64-loop-j-preserved-goal,
+    shrink_vec_u64-returns-goal
+
+-- ---------------------------------------------------------------------------
+-- Reusable structural lemmas
+-- ---------------------------------------------------------------------------
+
+drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A) →
+  get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_cons [] _ _ h = grind_qf
+drop_cons (_ ∷ _) zero _ h = grind_qf
+drop_cons (_ ∷ rest) (suc k) x h =
+  let ih = drop_cons rest k x h in grind_qf
+
+drop_len_nil : {A : Type 0} (xs : List A) → drop (length xs) xs ≡ []
+drop_len_nil [] = refl
+drop_len_nil (_ ∷ rest) = drop_len_nil rest
+
+append_nil_r : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+append_nil_r [] = refl
+append_nil_r (x ∷ xs) = ap (λ ys. x ∷ ys) (append_nil_r xs)
+
+append_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ w. x ∷ w) (append_assoc xs ys zs)
+
+get_elem_to_or : {A : Type 0} (l : List A) (i : ℕ) (d v : A) →
+  i < length l → get_elem? l i ≡ Some v → get_or l i d ≡ v
+get_elem_to_or l i d v hi heq =
+  let h = get_elem?-eq-get_or l d hi in
+  grind_qf
+
+utf8_ascii : (c : ℕ) → c < 128 → utf8_encode c ≡ [ c ]
+utf8_ascii c hc = grind_qf
+
+ieqb_true_of_eq : (a b : ℤ) → a ≡ b → ieqb a b ≡ true
+ieqb_true_of_eq (pos x) (pos y) h = grind_qf
+ieqb_true_of_eq (negsuc x) (negsuc y) h = grind_qf
+ieqb_true_of_eq (pos _) (negsuc _) h = grind_qf
+ieqb_true_of_eq (negsuc _) (pos _) h = grind_qf
+
+ieqb_false_of_ne : (a b : ℤ) → ¬ (a ≡ b) → ieqb a b ≡ false
+ieqb_false_of_ne (pos x) (pos y) h = grind_qf
+ieqb_false_of_ne (negsuc x) (negsuc y) h = grind_qf
+ieqb_false_of_ne (pos _) (negsuc _) _ = refl
+ieqb_false_of_ne (negsuc _) (pos _) _ = refl
+
+drop_set_lt : (i : ℕ) (l : List Bool) (v : Bool) →
+  drop (i + 1) (set l i v) ≡ drop (i + 1) l
+drop_set_lt zero [] _ = refl
+drop_set_lt zero (_ ∷ _) _ = refl
+drop_set_lt (suc _) [] _ = refl
+drop_set_lt (suc k) (x ∷ rest) v =
+  let ih = drop_set_lt k rest v in
+  grind_qf
+
+shrink_u64_step_else : (k cur target : ℕ) →
+  ¬ (cur ≡ target) → target < cur →
+  (leb target (cur - (cur - target) / 2) && ltb (cur - (cur - target) / 2) cur) ≡ false →
+  shrink_u64_go (suc k) cur target ≡ shrink_u64_go k target target
+shrink_u64_step_else k cur target hne hlt hfalse = grind_qf
+
+shrink_u64_step : (k cur target : ℕ) →
+  ¬ (cur ≡ target) → target < cur →
+  target ≤ cur - (cur - target) / 2 →
+  cur - (cur - target) / 2 < cur →
+  shrink_u64_go (suc k) cur target
+  ≡ (cur - (cur - target) / 2) ∷ shrink_u64_go k (cur - (cur - target) / 2) target
+shrink_u64_step k cur target hne hlt hge hlt2 = grind_qf
+
+set_rep_drop : (i : ℕ) (l : List Bool) → i < length l →
+  set (replicate i false ++ drop i l) i false ≡ replicate (i + 1) false ++ drop (i + 1) l
+unfolding replicate
+set_rep_drop zero [] h = grind_qf
+set_rep_drop zero (_ ∷ _) _ = grind_qf
+set_rep_drop (suc k) [] h = grind_qf
+set_rep_drop (suc k) (_ ∷ rest) h =
+  let ih = set_rep_drop k rest grind_qf in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- RngState::gen_bytes & gen_ascii_string
+-- ---------------------------------------------------------------------------
+
+pub impl-RngState-gen_bytes-loop-_i-preserved : impl-RngState-gen_bytes-loop-_i-preserved-goal {𝓁}
+impl-RngState-gen_bytes-loop-_i-preserved known =
+  let hsuc : known.args.len - known.loop-_i._i ≡ suc (known.args.len - (known.loop-_i._i + 1)) = grind_qf in
+  let hlen = length-append known.loop-_i.out [ known.byte.result ] in
+  let ha = append_assoc known.loop-_i.out [ known.byte.result ]
+             (gen_bytes_spec (known.args.len - (known.loop-_i._i + 1)) known.borrow-next_u64.new.state) in
+  grind_qf
+
+pub impl-RngState-gen_bytes-returns-clause-unnamed-2 : impl-RngState-gen_bytes-returns-clause-unnamed-2-goal {𝓁}
+impl-RngState-gen_bytes-returns-clause-unnamed-2 known =
+  let hn = append_nil_r known.loop-_i.out in
+  grind_qf
+
+pub impl-RngState-gen_ascii_string-loop-_i-preserved : impl-RngState-gen_ascii_string-loop-_i-preserved-goal {𝓁}
+impl-RngState-gen_ascii_string-loop-_i-preserved known =
+  let hsuc : known.args.len - known.loop-_i._i ≡ suc (known.args.len - (known.loop-_i._i + 1)) = grind_qf in
+  let hasc = utf8_ascii known.byte.result grind_qf in
+  let hlen = length-append known.loop-_i.out [ known.byte.result ] in
+  let ha = append_assoc known.loop-_i.out [ known.byte.result ]
+             (gen_ascii_spec (known.args.len - (known.loop-_i._i + 1)) known.borrow-next_u64.new.state) in
+  grind_qf
+
+pub impl-RngState-gen_ascii_string-returns-clause-unnamed-2 : impl-RngState-gen_ascii_string-returns-clause-unnamed-2-goal {𝓁}
+impl-RngState-gen_ascii_string-returns-clause-unnamed-2 known =
+  let hn = append_nil_r known.loop-_i.out in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- shrink_u64 & shrink_i64 & shrink_vec_u64
+-- ---------------------------------------------------------------------------
+
+pub shrink_u64-loop-_i-preserved : shrink_u64-loop-_i-preserved-goal {𝓁}
+shrink_u64-loop-_i-preserved known =
+  let hsuc : 64 - known.loop-_i._i ≡ suc (64 - (known.loop-_i._i + 1)) = grind_qf only (known.loop-_i.is-between, known.loop-_i-test.is) in
+  let hmod : (known.loop-_i._i + 1) % 2 ^ 64 ≡ known.loop-_i._i + 1 = grind_qf only (known.loop-_i.is-between, known.loop-_i-test.is) in
+  let hinv = known.loop-_i.invariant in
+  elim known.if-current-target-2.branch [
+    | inl w ↦
+        elim w.after-if-next-target.branch [
+          | inl w2 ↦
+              let hlen = length-append known.loop-_i.candidates [ w.next.result ] in
+              let hstep = shrink_u64_step (64 - (known.loop-_i._i + 1)) known.loop-_i.current known.args.target
+                            known.if-current-target.is w.if-current-target-2.is
+                            (grind_qf only (w.step.is, w.next.is, w2.if-next-target.is))
+                            (grind_qf only (w.step.is, w.next.is, w2.if-next-current.is)) in
+              let ha = append_assoc known.loop-_i.candidates [ w.next.result ]
+                         (shrink_u64_go (64 - (known.loop-_i._i + 1)) w.next.result known.args.target) in
+              (grind_qf only (hmod, hinv, hlen, w2.push.ensures.value, w2.candidates-is, w.candidates-is, known.wide_words.address_space),
+               grind_qf only (hsuc, hmod, hinv, hstep, ha, w.step.is, w.next.is, w2.push.ensures.value, w2.candidates-is, w2.current-is, w.candidates-is, w.current-is, known.wide_words.address_space))
+          | inr w2 ↦
+              let hfalse : (leb known.args.target (known.loop-_i.current - (known.loop-_i.current - known.args.target) / 2)
+                            && ltb (known.loop-_i.current - (known.loop-_i.current - known.args.target) / 2) known.loop-_i.current) ≡ false =
+                elim w2.not-then-next-target.branch [
+                  | inl wa ↦ grind_qf only (w.step.is, w.next.is, wa.if-next-target.is)
+                  | inr wb ↦ grind_qf only (w.step.is, w.next.is, wb.if-next-current.is)
+                ] in
+              let hstep = shrink_u64_step_else (64 - (known.loop-_i._i + 1)) known.loop-_i.current known.args.target
+                            known.if-current-target.is w.if-current-target-2.is hfalse in
+              (grind_qf only (hmod, hinv, w2.candidates-is, w.candidates-is, known.wide_words.address_space),
+               grind_qf only (hsuc, hmod, hinv, hstep, w2.candidates-is, w2.current-is, w.candidates-is, w.current-is, known.wide_words.address_space))
+        ]
+    | inr w ↦
+        let hlen = length-append known.loop-_i.candidates [ known.loop-_i.current ] in
+        let ha = append_assoc known.loop-_i.candidates [ known.loop-_i.current ]
+                   (shrink_u64_go (64 - (known.loop-_i._i + 1)) known.args.target known.args.target) in
+        grind_qf only (hsuc, hmod, hinv, hlen, ha, known.if-current-target.is, w.if-current-target-2.is, w.push-else-current-target.ensures.value, w.candidates-is, w.current-is, known.wide_words.address_space)
+  ]
+
+pub shrink_u64-returns : shrink_u64-returns-goal {𝓁}
+shrink_u64-returns known =
+  let hn = append_nil_r known.loop-_i.candidates in
+  let h_inv = known.loop-_i.invariant.1 in
+  elim known.after-loop-_i.branch [
+    | inl w ↦
+        let hsuc : 64 - known.loop-_i._i ≡ suc (63 - known.loop-_i._i) = grind_qf only (known.loop-_i.is-between, w.loop-_i-test.is) in
+        grind_qf only (hn, h_inv, hsuc, w.if-current-target.is)
+    | inr w ↦
+        let hz : 64 - known.loop-_i._i ≡ 0 = grind_qf only (known.loop-_i.is-between, w.loop-_i-test.is) in
+        grind_qf only (hn, h_inv, hz)
+  ]
+
+pub shrink_i64-loop-_i-preserved : shrink_i64-loop-_i-preserved-goal {𝓁}
+shrink_i64-loop-_i-preserved known =
+  let hsuc : 64 - known.loop-_i._i ≡ suc (64 - (known.loop-_i._i + 1)) = grind_qf in
+  let hne0 = ieqb_false_of_ne known.loop-_i.current (pos 0) known.if-current-eq0.is in
+  let hneh = ieqb_false_of_ne known.half.result known.loop-_i.current known.if-half-current.is in
+  let ha = append_assoc known.loop-_i.candidates [ known.half.result ]
+             (shrink_i64_go (64 - (known.loop-_i._i + 1)) known.half.result) in
+  grind_qf
+
+pub shrink_i64-returns : shrink_i64-returns-goal {𝓁}
+shrink_i64-returns known =
+  let hn = append_nil_r known.loop-_i.candidates in
+  let h_inv = known.loop-_i.invariant in
+  elim known.after-loop-_i.branch [
+    | inl w0 ↦
+        let hsuc : 64 - known.loop-_i._i ≡ suc (63 - known.loop-_i._i) = grind_qf only (known.loop-_i.is-between, w0.loop-_i-test.is) in
+        let heq0 = ieqb_true_of_eq known.loop-_i.current (pos 0) w0.if-current-eq0.is in
+        grind_qf only (hn, h_inv, hsuc, heq0)
+    | inr wr ↦
+        elim wr [
+          | inl wh ↦
+              let hsuc : 64 - known.loop-_i._i ≡ suc (63 - known.loop-_i._i) = grind_qf only (known.loop-_i.is-between, wh.loop-_i-test.is) in
+              let hne0 = ieqb_false_of_ne known.loop-_i.current (pos 0) wh.if-current-eq0.is in
+              let heqh = ieqb_true_of_eq wh.half.result known.loop-_i.current wh.if-half-current.is in
+              grind_qf only (hn, h_inv, hsuc, hne0, heqh, wh.half.is)
+          | inr w2 ↦
+              let hz : 64 - known.loop-_i._i ≡ 0 = grind_qf only (known.loop-_i.is-between, w2.loop-_i-test.is) in
+              grind_qf only (hn, h_inv, hz)
+        ]
+  ]
+
+pub shrink_vec_u64-loop-j-preserved : shrink_vec_u64-loop-j-preserved-goal {𝓁}
+shrink_vec_u64-loop-j-preserved known =
+  let hd = drop_cons known.args.xs.now known.loop-j.j known.element-xs.value known.element-xs.is in
+  let ha = append_assoc known.loop-j.new_vec [ known.element-xs.value ] (drop (known.loop-j.j + 1) known.args.xs.now) in
+  grind_qf
+
+pub shrink_vec_u64-loop-i-preserved : shrink_vec_u64-loop-i-preserved-goal {𝓁}
+shrink_vec_u64-loop-i-preserved known =
+  let hdl = drop_len_nil known.args.xs.now in
+  let hnj = append_nil_r known.loop-j.new_vec in
+  let hsuc : known.len-n.result - known.loop-i.i ≡ suc (known.len-n.result - (known.loop-i.i + 1)) = grind_qf in
+  let ha = append_assoc known.loop-i.candidates [ known.loop-j.new_vec ]
+             (shrink_vec_go (known.len-n.result - (known.loop-i.i + 1)) (known.loop-i.i + 1) known.args.xs.now) in
+  grind_qf
+
+pub shrink_vec_u64-returns : shrink_vec_u64-returns-goal {𝓁}
+shrink_vec_u64-returns known =
+  let hn = append_nil_r known.loop-i.candidates in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- FaultInjector::corrupt_byte_at
+-- ---------------------------------------------------------------------------
+
+pub impl-FaultInjector-corrupt_byte_at-loop-i-preserved : impl-FaultInjector-corrupt_byte_at-loop-i-preserved-goal {𝓁}
+impl-FaultInjector-corrupt_byte_at-loop-i-preserved known =
+  elim known.if-i-offset.branch [
+    | inl w ↦
+        let hd = drop_cons known.args.bytes.now known.loop-i.i w.element-bytes.value w.element-bytes.is in
+        let b_out = bit_xor w.element-bytes.value known.args.xor_mask in
+        let hlen = length-append known.loop-i.out [ b_out ] in
+        let ha = append_assoc known.loop-i.out [ b_out ]
+                   (corrupt_byte_go (known.loop-i.i + 1) known.args.offset known.args.xor_mask (drop (known.loop-i.i + 1) known.args.bytes.now)) in
+        grind_qf
+    | inr w ↦
+        let hd = drop_cons known.args.bytes.now known.loop-i.i w.element-bytes.value w.element-bytes.is in
+        let b_out = w.element-bytes.value in
+        let hlen = length-append known.loop-i.out [ b_out ] in
+        let ha = append_assoc known.loop-i.out [ b_out ]
+                   (corrupt_byte_go (known.loop-i.i + 1) known.args.offset known.args.xor_mask (drop (known.loop-i.i + 1) known.args.bytes.now)) in
+        grind_qf
+  ]
+
+pub impl-FaultInjector-corrupt_byte_at-returns : impl-FaultInjector-corrupt_byte_at-returns-goal {𝓁}
+impl-FaultInjector-corrupt_byte_at-returns known =
+  let hd = drop_len_nil known.args.bytes.now in
+  let hn = append_nil_r known.loop-i.out in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- PartitionTable::{new, is_partitioned, heal_all}
+-- ---------------------------------------------------------------------------
+
+pub impl-PartitionTable-new-loop-_i-preserved : impl-PartitionTable-new-loop-_i-preserved-goal {𝓁}
+unfolding replicate
+impl-PartitionTable-new-loop-_i-preserved known =
+  let hsuc : known.total.result - known.loop-_i._i ≡ suc (known.total.result - (known.loop-_i._i + 1)) = grind_qf in
+  let hlen = length-append known.loop-_i.partitioned [ false ] in
+  let ha = append_assoc known.loop-_i.partitioned [ false ] (replicate (known.total.result - (known.loop-_i._i + 1)) false) in
+  grind_qf
+
+pub impl-PartitionTable-new-returns-clause-unnamed-2 : impl-PartitionTable-new-returns-clause-unnamed-2-goal {𝓁}
+unfolding replicate
+impl-PartitionTable-new-returns-clause-unnamed-2 known =
+  let hn = append_nil_r known.loop-_i.partitioned in
+  grind_qf
+
+pub impl-PartitionTable-is_partitioned-returns : impl-PartitionTable-is_partitioned-returns-goal {𝓁}
+impl-PartitionTable-is_partitioned-returns known =
+  elim known.if-idx-len.branch [
+    | inl w ↦
+        let hg = get_elem_to_or w.deref.result.now known.idx.result false w.element-value.value grind_qf w.element-value.is in
+        grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub impl-PartitionTable-heal_all-loop-i-preserved : impl-PartitionTable-heal_all-loop-i-preserved-goal {𝓁}
+impl-PartitionTable-heal_all-loop-i-preserved known =
+  let hlen = length-set known.loop-i.self-partitioned known.loop-i.i false in
+  let hstep = set_rep_drop known.loop-i.i known.loop-i.self-partitioned grind_qf in
+  let hdrop = drop_set_lt known.loop-i.i known.loop-i.self-partitioned false in
+  grind_qf
+
+pub impl-PartitionTable-heal_all-returns-clause-unnamed-2 : impl-PartitionTable-heal_all-returns-clause-unnamed-2-goal {𝓁}
+impl-PartitionTable-heal_all-returns-clause-unnamed-2 known =
+  let hdl = drop_len_nil known.loop-i.self-partitioned in
+  let hn = append_nil_r (replicate known.len-n.result false) in
+  grind_qf
