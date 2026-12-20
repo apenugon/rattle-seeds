@@ -1,0 +1,277 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical RFC 4648 Section 6 (Base32) and Section 7 (Base32Hex)
+-- specification, including exact padded/unpadded encoding and strict canonical
+-- decoding (rejecting invalid characters, malformed padding, and non-zero
+-- trailing pad bits).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- RFC 4648 alphabet encoder: hex=false -> A-Z, 2-7; hex=true -> 0-9, A-V
+abbrev pub b32_char_raw : Bool → ℕ → ℕ
+b32_char_raw hex v =
+  cond hex
+    (cond (ltb v 10) (48 + v) (65 + (v - 10)))
+    (cond (ltb v 26) (65 + v) (50 + (v - 26)))
+
+abbrev pub b32_encode_char_spec : Bool → ℕ → Option ℕ
+b32_encode_char_spec hex v =
+  cond (ltb v 32) (some (b32_char_raw hex v)) none
+
+-- Case-insensitive RFC 4648 alphabet decoder
+abbrev pub b32_decode_char_spec : Bool → ℕ → Option ℕ
+b32_decode_char_spec hex b =
+  cond hex
+    (cond (leb 48 b && leb b 57) (some (b - 48))
+      (cond (leb 65 b && leb b 86) (some (b - 65 + 10))
+        (cond (leb 97 b && leb b 118) (some (b - 97 + 10)) none)))
+    (cond (leb 65 b && leb b 90) (some (b - 65))
+      (cond (leb 97 b && leb b 122) (some (b - 97))
+        (cond (leb 50 b && leb b 55) (some (b - 50 + 26)) none)))
+
+-- Exact encoded length for padded or unpadded Base32
+abbrev pub b32_encoded_len_spec : ℕ → Bool → ℕ
+b32_encoded_len_spec n padded =
+  let full = n / 5 in
+  let rem = n % 5 in
+  cond (eqb rem 0) (full * 8)
+    (cond padded ((full + 1) * 8)
+      (full * 8 +
+        cond (eqb rem 1) 2
+          (cond (eqb rem 2) 4
+            (cond (eqb rem 3) 5 7))))
+
+-- Encode 5 bytes -> 8 RFC 4648 ASCII bytes
+abbrev pub b32_encode_block5_spec : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+b32_encode_block5_spec hex b0 b1 b2 b3 b4 =
+  b32_char_raw hex (b0 / 8) ∷
+  b32_char_raw hex ((b0 % 8) * 4 + b1 / 64) ∷
+  b32_char_raw hex ((b1 / 2) % 32) ∷
+  b32_char_raw hex ((b1 % 2) * 16 + b2 / 16) ∷
+  b32_char_raw hex ((b2 % 16) * 2 + b3 / 128) ∷
+  b32_char_raw hex ((b3 / 4) % 32) ∷
+  b32_char_raw hex ((b3 % 4) * 8 + b4 / 32) ∷
+  b32_char_raw hex (b4 % 32) ∷ []
+
+-- Encode trailing 0..4 bytes starting at `off` in `xs`
+abbrev pub b32_encode_tail_spec : Bool → Bool → List ℕ → ℕ → ℕ → List ℕ
+b32_encode_tail_spec hex padded xs off rem =
+  cond (eqb rem 0) []
+    (cond (eqb rem 1)
+      (let b0 = idx xs off in
+       let core = b32_char_raw hex (b0 / 8) ∷ b32_char_raw hex ((b0 % 8) * 4) ∷ [] in
+       cond padded (core ++ (61 ∷ 61 ∷ 61 ∷ 61 ∷ 61 ∷ 61 ∷ [])) core)
+      (cond (eqb rem 2)
+        (let b0 = idx xs off in
+         let b1 = idx xs (off + 1) in
+         let core =
+           b32_char_raw hex (b0 / 8) ∷
+           b32_char_raw hex ((b0 % 8) * 4 + b1 / 64) ∷
+           b32_char_raw hex ((b1 / 2) % 32) ∷
+           b32_char_raw hex ((b1 % 2) * 16) ∷ [] in
+         cond padded (core ++ (61 ∷ 61 ∷ 61 ∷ 61 ∷ [])) core)
+        (cond (eqb rem 3)
+          (let b0 = idx xs off in
+           let b1 = idx xs (off + 1) in
+           let b2 = idx xs (off + 2) in
+           let core =
+             b32_char_raw hex (b0 / 8) ∷
+             b32_char_raw hex ((b0 % 8) * 4 + b1 / 64) ∷
+             b32_char_raw hex ((b1 / 2) % 32) ∷
+             b32_char_raw hex ((b1 % 2) * 16 + b2 / 16) ∷
+             b32_char_raw hex ((b2 % 16) * 2) ∷ [] in
+           cond padded (core ++ (61 ∷ 61 ∷ 61 ∷ [])) core)
+          (let b0 = idx xs off in
+           let b1 = idx xs (off + 1) in
+           let b2 = idx xs (off + 2) in
+           let b3 = idx xs (off + 3) in
+           let core =
+             b32_char_raw hex (b0 / 8) ∷
+             b32_char_raw hex ((b0 % 8) * 4 + b1 / 64) ∷
+             b32_char_raw hex ((b1 / 2) % 32) ∷
+             b32_char_raw hex ((b1 % 2) * 16 + b2 / 16) ∷
+             b32_char_raw hex ((b2 % 16) * 2 + b3 / 128) ∷
+             b32_char_raw hex ((b3 / 4) % 32) ∷
+             b32_char_raw hex ((b3 % 4) * 8) ∷ [] in
+           cond padded (core ++ (61 ∷ [])) core))))
+
+-- Encode `chunks` full 5-byte blocks starting at `off`
+unfoldable pub b32_encode_chunks_spec : Bool → List ℕ → ℕ → ℕ → List ℕ
+b32_encode_chunks_spec _ _ _ zero = []
+b32_encode_chunks_spec hex xs off (suc rem) =
+  b32_encode_block5_spec hex
+    (idx xs off) (idx xs (off + 1)) (idx xs (off + 2)) (idx xs (off + 3)) (idx xs (off + 4))
+    ++ b32_encode_chunks_spec hex xs (off + 5) rem
+
+-- Full RFC 4648 Base32 / Base32Hex encoder spec
+abbrev pub b32_encode_spec : Bool → Bool → List ℕ → List ℕ
+b32_encode_spec hex padded xs =
+  let chunks = length xs / 5 in
+  let rem = length xs % 5 in
+  b32_encode_chunks_spec hex xs 0 chunks
+    ++ b32_encode_tail_spec hex padded xs (chunks * 5) rem
+
+-- Strip trailing '=' (ASCII 61) bytes down from `n`
+unfoldable pub strip_trailing_eq_spec : List ℕ → ℕ → ℕ
+strip_trailing_eq_spec _ zero = 0
+strip_trailing_eq_spec xs (suc k) =
+  cond (eqb (idx xs k) 61) (strip_trailing_eq_spec xs k) (suc k)
+
+-- Validate padding count and unpadded remainder (only 0, 2, 4, 5, 7 are valid!)
+abbrev pub b32_unpadded_len_spec : List ℕ → Option ℕ
+b32_unpadded_len_spec xs =
+  let total = length xs in
+  let u = strip_trailing_eq_spec xs total in
+  let pad = total - u in
+  let rem = u % 8 in
+  let valid_rem = eqb rem 0 || eqb rem 2 || eqb rem 4 || eqb rem 5 || eqb rem 7 in
+  let valid_pad =
+    cond (eqb pad 0) true
+      (eqb (total % 8) 0 && ltb pad 7 && eqb (u + pad) total) in
+  cond (valid_rem && valid_pad) (some u) none
+
+-- Decode 8 Base32 chars starting at `off` into 5 bytes
+abbrev pub b32_decode_block8_spec : Bool → List ℕ → ℕ → Option (List ℕ)
+b32_decode_block8_spec hex xs off =
+  elim (b32_decode_char_spec hex (idx xs off)) [
+    | none ↦ none
+    | some c0 ↦ elim (b32_decode_char_spec hex (idx xs (off + 1))) [
+      | none ↦ none
+      | some c1 ↦ elim (b32_decode_char_spec hex (idx xs (off + 2))) [
+        | none ↦ none
+        | some c2 ↦ elim (b32_decode_char_spec hex (idx xs (off + 3))) [
+          | none ↦ none
+          | some c3 ↦ elim (b32_decode_char_spec hex (idx xs (off + 4))) [
+            | none ↦ none
+            | some c4 ↦ elim (b32_decode_char_spec hex (idx xs (off + 5))) [
+              | none ↦ none
+              | some c5 ↦ elim (b32_decode_char_spec hex (idx xs (off + 6))) [
+                | none ↦ none
+                | some c6 ↦ elim (b32_decode_char_spec hex (idx xs (off + 7))) [
+                  | none ↦ none
+                  | some c7 ↦ some (
+                      (c0 * 8 + c1 / 4) ∷
+                      ((c1 % 4) * 64 + c2 * 2 + c3 / 16) ∷
+                      ((c3 % 16) * 16 + c4 / 2) ∷
+                      ((c4 % 2) * 128 + c5 * 4 + c6 / 8) ∷
+                      ((c6 % 8) * 32 + c7) ∷ [])
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+  ]
+
+-- Decode trailing 0/2/4/5/7 chars with strict RFC 4648 §3.5 zero pad-bit checks
+abbrev pub b32_decode_tail_spec : Bool → List ℕ → ℕ → ℕ → Option (List ℕ)
+b32_decode_tail_spec hex xs off rem =
+  cond (eqb rem 0) (some [])
+    (cond (eqb rem 2)
+      (elim (b32_decode_char_spec hex (idx xs off)) [
+        | none ↦ none
+        | some c0 ↦ elim (b32_decode_char_spec hex (idx xs (off + 1))) [
+          | none ↦ none
+          | some c1 ↦ cond (eqb (c1 % 4) 0) (some ((c0 * 8 + c1 / 4) ∷ [])) none
+        ]
+      ])
+      (cond (eqb rem 4)
+        (elim (b32_decode_char_spec hex (idx xs off)) [
+          | none ↦ none
+          | some c0 ↦ elim (b32_decode_char_spec hex (idx xs (off + 1))) [
+            | none ↦ none
+            | some c1 ↦ elim (b32_decode_char_spec hex (idx xs (off + 2))) [
+              | none ↦ none
+              | some c2 ↦ elim (b32_decode_char_spec hex (idx xs (off + 3))) [
+                | none ↦ none
+                | some c3 ↦ cond (eqb (c3 % 16) 0)
+                    (some ((c0 * 8 + c1 / 4) ∷ ((c1 % 4) * 64 + c2 * 2 + c3 / 16) ∷ []))
+                    none
+              ]
+            ]
+          ]
+        ])
+        (cond (eqb rem 5)
+          (elim (b32_decode_char_spec hex (idx xs off)) [
+            | none ↦ none
+            | some c0 ↦ elim (b32_decode_char_spec hex (idx xs (off + 1))) [
+              | none ↦ none
+              | some c1 ↦ elim (b32_decode_char_spec hex (idx xs (off + 2))) [
+                | none ↦ none
+                | some c2 ↦ elim (b32_decode_char_spec hex (idx xs (off + 3))) [
+                  | none ↦ none
+                  | some c3 ↦ elim (b32_decode_char_spec hex (idx xs (off + 4))) [
+                    | none ↦ none
+                    | some c4 ↦ cond (eqb (c4 % 2) 0)
+                        (some ((c0 * 8 + c1 / 4) ∷ ((c1 % 4) * 64 + c2 * 2 + c3 / 16) ∷ ((c3 % 16) * 16 + c4 / 2) ∷ []))
+                        none
+                  ]
+                ]
+              ]
+            ]
+          ])
+          (cond (eqb rem 7)
+            (elim (b32_decode_char_spec hex (idx xs off)) [
+              | none ↦ none
+              | some c0 ↦ elim (b32_decode_char_spec hex (idx xs (off + 1))) [
+                | none ↦ none
+                | some c1 ↦ elim (b32_decode_char_spec hex (idx xs (off + 2))) [
+                  | none ↦ none
+                  | some c2 ↦ elim (b32_decode_char_spec hex (idx xs (off + 3))) [
+                    | none ↦ none
+                    | some c3 ↦ elim (b32_decode_char_spec hex (idx xs (off + 4))) [
+                      | none ↦ none
+                      | some c4 ↦ elim (b32_decode_char_spec hex (idx xs (off + 5))) [
+                        | none ↦ none
+                        | some c5 ↦ elim (b32_decode_char_spec hex (idx xs (off + 6))) [
+                          | none ↦ none
+                          | some c6 ↦ cond (eqb (c6 % 8) 0)
+                              (some ((c0 * 8 + c1 / 4) ∷ ((c1 % 4) * 64 + c2 * 2 + c3 / 16) ∷ ((c3 % 16) * 16 + c4 / 2) ∷ ((c4 % 2) * 128 + c5 * 4 + c6 / 8) ∷ []))
+                              none
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ])
+            none))))
+
+-- Decode `chunks` full 8-char blocks starting at `off`, then concatenate `tail`
+unfoldable pub b32_decode_chunks_spec : Bool → List ℕ → ℕ → ℕ → Option (List ℕ)
+b32_decode_chunks_spec _ _ _ zero = some []
+b32_decode_chunks_spec hex xs off (suc rem) =
+  elim (b32_decode_block8_spec hex xs off) [
+    | none ↦ none
+    | some blk ↦ elim (b32_decode_chunks_spec hex xs (off + 8) rem) [
+      | none ↦ none
+      | some rest ↦ some (blk ++ rest)
+    ]
+  ]
+
+-- Complete strict RFC 4648 Base32 / Base32Hex decoder spec
+abbrev pub b32_decode_spec : Bool → List ℕ → Option (List ℕ)
+b32_decode_spec hex xs =
+  elim (b32_unpadded_len_spec xs) [
+    | none ↦ none
+    | some u ↦
+        let chunks = u / 8 in
+        let rem = u % 8 in
+        elim (b32_decode_chunks_spec hex xs 0 chunks) [
+          | none ↦ none
+          | some head ↦ elim (b32_decode_tail_spec hex xs (chunks * 8) rem) [
+            | none ↦ none
+            | some tail ↦ some (head ++ tail)
+          ]
+        ]
+  ]

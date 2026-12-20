@@ -1,0 +1,51 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.base32.crate.given {𝓁} use
+    push_slice-given, encode_impl-given, strip_trailing_eq-given, decode_chunks-given
+from Rattle.base32.specs use
+    b32_encode_chunks_spec, strip_trailing_eq_spec, b32_decode_chunks_spec
+from native.List use drop, length
+from std.List use ◌++◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub push_slice : push_slice-given
+push_slice = record {
+  loop-i = λ now.
+      now.dst.old ++ drop now.i now.args.src.now
+      ≡ now.args.dst.old ++ now.args.src.now;
+  loop-i-measure = λ now. length now.args.src - now.i;
+}
+
+abbrev pub encode_impl : encode_impl-given
+encode_impl = record {
+  loop-left = λ now.
+      (now.off + now.left * 5 ≡ now.chunks * 5)
+      × (now.out ++ b32_encode_chunks_spec now.args.hex now.args.input.now now.off now.left
+         ≡ b32_encode_chunks_spec now.args.hex now.args.input.now 0 now.chunks);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub strip_trailing_eq : strip_trailing_eq-given
+strip_trailing_eq = record {
+  loop-n = λ now.
+      (now.n ≤ length now.args.xs.now)
+      × (strip_trailing_eq_spec now.args.xs.now now.n
+         ≡ strip_trailing_eq_spec now.args.xs.now (length now.args.xs.now));
+  loop-n-measure = λ now. now.n;
+}
+
+abbrev pub decode_chunks : decode_chunks-given
+decode_chunks = record {
+  loop-left = λ now.
+      (now.off + now.left * 8 ≡ now.args.chunks * 8)
+      × (elim (b32_decode_chunks_spec now.args.hex now.args.xs.now now.off now.left) [
+           | none ↦ b32_decode_chunks_spec now.args.hex now.args.xs.now 0 now.args.chunks ≡ none
+           | some rest ↦ b32_decode_chunks_spec now.args.hex now.args.xs.now 0 now.args.chunks ≡ some (now.out ++ rest)
+         ]);
+  loop-left-measure = λ now. now.left;
+}

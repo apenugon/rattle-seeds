@@ -1,0 +1,158 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.base32.crate.needs {𝓁} use
+    push_slice-loop-i-preserved-goal, push_slice-returns-goal,
+    encode_impl-loop-left-preserved-goal, encode_impl-returns-goal,
+    strip_trailing_eq-loop-n-preserved-goal, strip_trailing_eq-returns-goal,
+    decode_chunks-loop-left-preserved-goal, decode_chunks-returns-goal,
+    decode_chunks-returns-in_err-blk-goal
+from Rattle.base32.specs use
+    b32_encode_block5_spec, b32_encode_chunks_spec,
+    b32_decode_block8_spec, b32_decode_chunks_spec,
+    strip_trailing_eq_spec, idx
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A)
+  → get_elem? xs i ≡ some v
+  → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons [] zero _ h = absurd (grind (default_tactic, h))
+drop_cons [] (suc _) _ h = absurd (grind (default_tactic, h))
+drop_cons (_ ∷ _) zero _ h = grind (default_tactic, h)
+drop_cons (_ ∷ xs) (suc i) v h = grind (default_tactic, drop_cons xs i v h)
+
+drop_all_nil : {A : Type 0} → (xs : List A) → (n : ℕ)
+  → length xs ≤ n
+  → drop n xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega h)
+drop_all_nil (_ ∷ xs) (suc n) h = drop_all_nil xs n (omega h)
+
+list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+
+encode_step : (hex : Bool) → (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → b32_encode_chunks_spec hex xs off rem
+    ≡ b32_encode_block5_spec hex
+        (idx xs off) (idx xs (off + 1)) (idx xs (off + 2)) (idx xs (off + 3)) (idx xs (off + 4))
+      ++ b32_encode_chunks_spec hex xs (off + 5) (rem - 1)
+unfolding b32_encode_chunks_spec
+encode_step _ _ _ zero h = absurd (omega h)
+encode_step _ _ _ (suc _) _ = grind default_tactic
+
+strip_step : (xs : List ℕ) → (n : ℕ) → 0 < n
+  → strip_trailing_eq_spec xs n ≡ cond (eqb (idx xs (n - 1)) 61) (strip_trailing_eq_spec xs (n - 1)) n
+unfolding strip_trailing_eq_spec
+strip_step _ zero h = absurd (omega h)
+strip_step _ (suc _) _ = grind default_tactic
+
+decode_step : (hex : Bool) → (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → b32_decode_chunks_spec hex xs off rem
+    ≡ elim (b32_decode_block8_spec hex xs off) [
+        | none ↦ none
+        | some blk ↦ elim (b32_decode_chunks_spec hex xs (off + 8) (rem - 1)) [
+          | none ↦ none
+          | some rest ↦ some (blk ++ rest)
+        ]
+      ]
+unfolding b32_decode_chunks_spec
+decode_step _ _ _ zero h = absurd (omega h)
+decode_step _ _ _ (suc _) _ = grind default_tactic
+
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal
+push_slice-loop-i-preserved known =
+  let hd = drop_cons known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+  let ha = list_append_assoc known.loop-i.dst (known.element-src.value ∷ []) (drop (known.loop-i.i + 1) known.args.src.now) in
+  grind (default_tactic, hd, ha)
+
+pub push_slice-returns : push_slice-returns-goal
+push_slice-returns known =
+  let hd = drop_all_nil known.args.src.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.dst in
+  grind (default_tactic, hd, hn)
+
+pub encode_impl-loop-left-preserved : encode_impl-loop-left-preserved-goal
+unfolding b32_encode_chunks_spec
+encode_impl-loop-left-preserved known =
+  let hs = encode_step known.args.hex known.args.input.now known.loop-left.off known.loop-left.left (omega) in
+  let ha = list_append_assoc known.loop-left.out
+      (b32_encode_block5_spec known.args.hex
+        (idx known.args.input.now known.loop-left.off)
+        (idx known.args.input.now (known.loop-left.off + 1))
+        (idx known.args.input.now (known.loop-left.off + 2))
+        (idx known.args.input.now (known.loop-left.off + 3))
+        (idx known.args.input.now (known.loop-left.off + 4)))
+      (b32_encode_chunks_spec known.args.hex known.args.input.now (known.loop-left.off + 5) (known.loop-left.left - 1)) in
+  grind (default_tactic, hs, ha)
+
+pub encode_impl-returns : encode_impl-returns-goal
+unfolding b32_encode_chunks_spec
+encode_impl-returns known =
+  let hn = list_append_nil known.loop-left.out in
+  grind (default_tactic, hn)
+
+pub strip_trailing_eq-loop-n-preserved : strip_trailing_eq-loop-n-preserved-goal
+unfolding strip_trailing_eq_spec
+strip_trailing_eq-loop-n-preserved known =
+  let hs = strip_step known.args.xs.now known.loop-n.n (omega) in
+  grind (default_tactic, hs)
+
+pub strip_trailing_eq-returns : strip_trailing_eq-returns-goal
+unfolding strip_trailing_eq_spec
+strip_trailing_eq-returns known =
+  let hs = strip_step known.args.xs.now known.loop-n.n in
+  grind (default_tactic, hs)
+
+abbrev opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend b r = elim r [ | none ↦ none | some rest ↦ some (b ++ rest) ]
+
+decode_preserve : (a b : List ℕ) → (whole r : Option (List ℕ))
+  → (elim (opt_prepend b r) [
+       | none ↦ whole ≡ none
+       | some t ↦ whole ≡ some (a ++ t)
+     ])
+  → elim r [
+      | none ↦ whole ≡ none
+      | some rest ↦ whole ≡ some ((a ++ b) ++ rest)
+    ]
+decode_preserve _ _ _ none h = h
+decode_preserve a b _ (some rest) h =
+  let ha = list_append_assoc a b rest in
+  grind only (h, ha)
+
+pub decode_chunks-loop-left-preserved : decode_chunks-loop-left-preserved-goal
+unfolding b32_decode_chunks_spec
+decode_chunks-loop-left-preserved known =
+  let hs = decode_step known.args.hex known.args.xs.now known.loop-left.off known.loop-left.left (omega) in
+  let hp = decode_preserve known.loop-left.out known.in_ok-blk.field-0
+      (b32_decode_chunks_spec known.args.hex known.args.xs.now 0 known.args.chunks)
+      (b32_decode_chunks_spec known.args.hex known.args.xs.now (known.loop-left.off + 8) (known.loop-left.left - 1)) in
+  grind only (hs, hp, known.loop-left.invariant, known.decode_block8-blk.ensures.value, known.in_ok-blk.is, known.as_slice.ensures.value, known.push_slice.ensures.value, known.off.is, known.left.is)
+
+pub decode_chunks-returns-in_err-blk : decode_chunks-returns-in_err-blk-goal
+unfolding b32_decode_chunks_spec
+decode_chunks-returns-in_err-blk known =
+  let hs = decode_step known.args.hex known.args.xs.now known.loop-left.off known.loop-left.left (omega) in
+  grind only (hs, known.loop-left.invariant, known.decode_block8-blk.ensures.value, known.in_err-blk.is)
+
+pub decode_chunks-returns : decode_chunks-returns-goal
+unfolding b32_decode_chunks_spec
+decode_chunks-returns known =
+  let hn = list_append_nil known.loop-left.out in
+  grind (default_tactic, hn)

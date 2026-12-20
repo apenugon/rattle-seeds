@@ -1,0 +1,487 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** RFC 4648 Section 6 (**Standard Base32**)
+//! and Section 7 (**Base32Hex**) encoder and strict canonical decoder for Rattle.
+//!
+//! Every public function carries an exact AnTT `ensures` postcondition tying its
+//! compiled output bit-for-bit to `specs/Lib.antt`. Zero `unsafe`, zero axioms,
+//! zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.base32.specs use
+        b32_char_raw, b32_encode_char_spec, b32_decode_char_spec,
+        b32_encoded_len_spec, b32_encode_block5_spec, b32_encode_tail_spec,
+        b32_encode_chunks_spec, b32_encode_spec, strip_trailing_eq_spec,
+        b32_unpadded_len_spec, b32_decode_block8_spec, b32_decode_tail_spec,
+        b32_decode_chunks_spec, b32_decode_spec
+};
+
+#[total]
+#[inline(always)]
+fn char_raw(hex: bool, v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ b32_char_raw hex v }
+{
+    if hex {
+        if v < 10 { b'0' + v } else { b'A' + (v - 10) }
+    } else {
+        if v < 26 { b'A' + v } else { b'2' + (v - 26) }
+    }
+}
+
+/// Encode a 5-bit value (`0..32`) into its RFC 4648 §6 Standard Base32 ASCII byte (`A-Z`, `2-7`).
+#[total]
+pub fn encode_char_std(v: u8) -> Option<u8>
+    ensures { result ≡ b32_encode_char_spec false v }
+{
+    if v < 32 { Some(char_raw(false, v)) } else { None }
+}
+
+/// Decode an RFC 4648 §6 Standard Base32 ASCII byte (case-insensitive `A-Z`/`a-z`, `2-7`).
+#[total]
+pub fn decode_char_std(b: u8) -> Option<u8>
+    ensures { result ≡ b32_decode_char_spec false b }
+    ensures { (v : ℕ) → result ≡ Some v → v < 32 }
+{
+    if b >= b'A' && b <= b'Z' {
+        Some(b - b'A')
+    } else if b >= b'a' && b <= b'z' {
+        Some(b - b'a')
+    } else if b >= b'2' && b <= b'7' {
+        Some(b - b'2' + 26)
+    } else {
+        None
+    }
+}
+
+/// Encode a 5-bit value (`0..32`) into its RFC 4648 §7 Base32Hex ASCII byte (`0-9`, `A-V`).
+#[total]
+pub fn encode_char_hex(v: u8) -> Option<u8>
+    ensures { result ≡ b32_encode_char_spec true v }
+{
+    if v < 32 { Some(char_raw(true, v)) } else { None }
+}
+
+/// Decode an RFC 4648 §7 Base32Hex ASCII byte (case-insensitive `0-9`, `A-V`/`a-v`).
+#[total]
+pub fn decode_char_hex(b: u8) -> Option<u8>
+    ensures { result ≡ b32_decode_char_spec true b }
+    ensures { (v : ℕ) → result ≡ Some v → v < 32 }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'A' && b <= b'V' {
+        Some(b - b'A' + 10)
+    } else if b >= b'a' && b <= b'v' {
+        Some(b - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+#[total]
+#[inline(always)]
+fn decode_char(hex: bool, b: u8) -> Option<u8>
+    ensures { result ≡ b32_decode_char_spec hex b }
+    ensures { (v : ℕ) → result ≡ Some v → v < 32 }
+{
+    if hex { decode_char_hex(b) } else { decode_char_std(b) }
+}
+
+/// Exact RFC 4648 Base32 encoded byte length for `n` input bytes (`padded` or unpadded).
+#[total]
+pub fn encoded_len(n: usize, padded: bool) -> usize
+    requires { n < 1000000000 }
+    ensures { result ≡ b32_encoded_len_spec n padded }
+{
+    let full = n / 5;
+    let rem = n % 5;
+    if rem == 0 {
+        full * 8
+    } else if padded {
+        (full + 1) * 8
+    } else {
+        let extra: usize = if rem == 1 {
+            2
+        } else if rem == 2 {
+            4
+        } else if rem == 3 {
+            5
+        } else {
+            7
+        };
+        full * 8 + extra
+    }
+}
+
+#[total]
+#[inline]
+fn push_slice(dst: &mut Vec<u8>, src: &[u8])
+    ensures { dst.new ≡ dst.old ++ src.now }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+#[total]
+#[inline]
+fn encode_block5(hex: bool, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8) -> [u8; 8]
+    ensures { result ≡ b32_encode_block5_spec hex b0 b1 b2 b3 b4 }
+{
+    [
+        char_raw(hex, b0 / 8),
+        char_raw(hex, (b0 % 8) * 4 + b1 / 64),
+        char_raw(hex, (b1 / 2) % 32),
+        char_raw(hex, (b1 % 2) * 16 + b2 / 16),
+        char_raw(hex, (b2 % 16) * 2 + b3 / 128),
+        char_raw(hex, (b3 / 4) % 32),
+        char_raw(hex, (b3 % 4) * 8 + b4 / 32),
+        char_raw(hex, b4 % 32),
+    ]
+}
+
+#[total]
+fn encode_tail(hex: bool, padded: bool, xs: &[u8], off: usize, rem: usize) -> Vec<u8>
+    requires { off + rem ≤ length xs.now }
+    requires { rem < 5 }
+    ensures { result ≡ b32_encode_tail_spec hex padded xs.now off rem }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(8);
+    if rem == 0 {
+        return out;
+    } else if rem == 1 {
+        let b0 = xs[off];
+        out.push(char_raw(hex, b0 / 8));
+        out.push(char_raw(hex, (b0 % 8) * 4));
+        if padded {
+            let p: [u8; 6] = [b'=', b'=', b'=', b'=', b'=', b'='];
+            push_slice(&mut out, p.as_slice());
+        }
+    } else if rem == 2 {
+        let b0 = xs[off];
+        let b1 = xs[off + 1];
+        out.push(char_raw(hex, b0 / 8));
+        out.push(char_raw(hex, (b0 % 8) * 4 + b1 / 64));
+        out.push(char_raw(hex, (b1 / 2) % 32));
+        out.push(char_raw(hex, (b1 % 2) * 16));
+        if padded {
+            let p: [u8; 4] = [b'=', b'=', b'=', b'='];
+            push_slice(&mut out, p.as_slice());
+        }
+    } else if rem == 3 {
+        let b0 = xs[off];
+        let b1 = xs[off + 1];
+        let b2 = xs[off + 2];
+        out.push(char_raw(hex, b0 / 8));
+        out.push(char_raw(hex, (b0 % 8) * 4 + b1 / 64));
+        out.push(char_raw(hex, (b1 / 2) % 32));
+        out.push(char_raw(hex, (b1 % 2) * 16 + b2 / 16));
+        out.push(char_raw(hex, (b2 % 16) * 2));
+        if padded {
+            let p: [u8; 3] = [b'=', b'=', b'='];
+            push_slice(&mut out, p.as_slice());
+        }
+    } else {
+        let b0 = xs[off];
+        let b1 = xs[off + 1];
+        let b2 = xs[off + 2];
+        let b3 = xs[off + 3];
+        out.push(char_raw(hex, b0 / 8));
+        out.push(char_raw(hex, (b0 % 8) * 4 + b1 / 64));
+        out.push(char_raw(hex, (b1 / 2) % 32));
+        out.push(char_raw(hex, (b1 % 2) * 16 + b2 / 16));
+        out.push(char_raw(hex, (b2 % 16) * 2 + b3 / 128));
+        out.push(char_raw(hex, (b3 / 4) % 32));
+        out.push(char_raw(hex, (b3 % 4) * 8));
+        if padded {
+            out.push(b'=');
+        }
+    }
+    out
+}
+
+#[total]
+fn encode_impl(hex: bool, padded: bool, input: &[u8]) -> Vec<u8>
+    ensures { result ≡ b32_encode_spec hex padded input.now }
+{
+    let n = input.len();
+    let chunks = n / 5;
+    let rem = n % 5;
+    let mut out: Vec<u8> = Vec::with_capacity((chunks + 1) * 8);
+    let mut off: usize = 0;
+    let mut left: usize = chunks;
+    while left > 0 {
+        let blk = encode_block5(
+            hex,
+            input[off],
+            input[off + 1],
+            input[off + 2],
+            input[off + 3],
+            input[off + 4],
+        );
+        push_slice(&mut out, blk.as_slice());
+        off += 5;
+        left -= 1;
+    }
+    let tail = encode_tail(hex, padded, input, chunks * 5, rem);
+    push_slice(&mut out, tail.as_slice());
+    out
+}
+
+/// Encode bytes with RFC 4648 §6 Standard Base32 (`A-Z`, `2-7`), with optional `=` padding.
+#[total]
+pub fn encode(input: &[u8], padded: bool) -> Vec<u8>
+    ensures { result ≡ b32_encode_spec false padded input.now }
+{
+    encode_impl(false, padded, input)
+}
+
+/// Encode bytes with RFC 4648 §7 Base32Hex (`0-9`, `A-V`), with optional `=` padding.
+#[total]
+pub fn encode_hex(input: &[u8], padded: bool) -> Vec<u8>
+    ensures { result ≡ b32_encode_spec true padded input.now }
+{
+    encode_impl(true, padded, input)
+}
+
+#[total]
+fn strip_trailing_eq(xs: &[u8]) -> usize
+    ensures { result ≡ strip_trailing_eq_spec xs.now (length xs.now) }
+    ensures { result ≤ length xs.now }
+{
+    let mut n = xs.len();
+    while n > 0 && xs[n - 1] == b'=' {
+        n -= 1;
+    }
+    n
+}
+
+#[total]
+fn decode_block8(hex: bool, xs: &[u8], off: usize) -> Option<[u8; 5]>
+    requires { off + 8 ≤ length xs.now }
+    ensures { result ≡ b32_decode_block8_spec hex xs.now off }
+{
+    let c0 = decode_char(hex, xs[off])?;
+    let c1 = decode_char(hex, xs[off + 1])?;
+    let c2 = decode_char(hex, xs[off + 2])?;
+    let c3 = decode_char(hex, xs[off + 3])?;
+    let c4 = decode_char(hex, xs[off + 4])?;
+    let c5 = decode_char(hex, xs[off + 5])?;
+    let c6 = decode_char(hex, xs[off + 6])?;
+    let c7 = decode_char(hex, xs[off + 7])?;
+    Some([
+        c0 * 8 + c1 / 4,
+        (c1 % 4) * 64 + c2 * 2 + c3 / 16,
+        (c3 % 16) * 16 + c4 / 2,
+        (c4 % 2) * 128 + c5 * 4 + c6 / 8,
+        (c6 % 8) * 32 + c7,
+    ])
+}
+
+#[total]
+fn decode_tail(hex: bool, xs: &[u8], off: usize, rem: usize) -> Option<Vec<u8>>
+    requires { off + rem ≤ length xs.now }
+    ensures { result ≡ b32_decode_tail_spec hex xs.now off rem }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(4);
+    if rem == 0 {
+        Some(out)
+    } else if rem == 2 {
+        let c0 = decode_char(hex, xs[off])?;
+        let c1 = decode_char(hex, xs[off + 1])?;
+        if c1 % 4 != 0 {
+            return None;
+        }
+        out.push(c0 * 8 + c1 / 4);
+        Some(out)
+    } else if rem == 4 {
+        let c0 = decode_char(hex, xs[off])?;
+        let c1 = decode_char(hex, xs[off + 1])?;
+        let c2 = decode_char(hex, xs[off + 2])?;
+        let c3 = decode_char(hex, xs[off + 3])?;
+        if c3 % 16 != 0 {
+            return None;
+        }
+        out.push(c0 * 8 + c1 / 4);
+        out.push((c1 % 4) * 64 + c2 * 2 + c3 / 16);
+        Some(out)
+    } else if rem == 5 {
+        let c0 = decode_char(hex, xs[off])?;
+        let c1 = decode_char(hex, xs[off + 1])?;
+        let c2 = decode_char(hex, xs[off + 2])?;
+        let c3 = decode_char(hex, xs[off + 3])?;
+        let c4 = decode_char(hex, xs[off + 4])?;
+        if c4 % 2 != 0 {
+            return None;
+        }
+        out.push(c0 * 8 + c1 / 4);
+        out.push((c1 % 4) * 64 + c2 * 2 + c3 / 16);
+        out.push((c3 % 16) * 16 + c4 / 2);
+        Some(out)
+    } else if rem == 7 {
+        let c0 = decode_char(hex, xs[off])?;
+        let c1 = decode_char(hex, xs[off + 1])?;
+        let c2 = decode_char(hex, xs[off + 2])?;
+        let c3 = decode_char(hex, xs[off + 3])?;
+        let c4 = decode_char(hex, xs[off + 4])?;
+        let c5 = decode_char(hex, xs[off + 5])?;
+        let c6 = decode_char(hex, xs[off + 6])?;
+        if c6 % 8 != 0 {
+            return None;
+        }
+        out.push(c0 * 8 + c1 / 4);
+        out.push((c1 % 4) * 64 + c2 * 2 + c3 / 16);
+        out.push((c3 % 16) * 16 + c4 / 2);
+        out.push((c4 % 2) * 128 + c5 * 4 + c6 / 8);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn decode_chunks(hex: bool, xs: &[u8], chunks: usize) -> Option<Vec<u8>>
+    requires { chunks * 8 ≤ length xs.now }
+    ensures { result ≡ b32_decode_chunks_spec hex xs.now 0 chunks }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(chunks * 5);
+    let mut off: usize = 0;
+    let mut left: usize = chunks;
+    while left > 0 {
+        let blk = decode_block8(hex, xs, off)?;
+        push_slice(&mut out, blk.as_slice());
+        off += 8;
+        left -= 1;
+    }
+    Some(out)
+}
+
+#[total]
+fn decode_impl(hex: bool, input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ b32_decode_spec hex input.now }
+{
+    let total = input.len();
+    let u = strip_trailing_eq(input);
+    let pad = total - u;
+    let rem = u % 8;
+    let valid_rem = rem == 0 || rem == 2 || rem == 4 || rem == 5 || rem == 7;
+    let valid_pad = if pad == 0 {
+        true
+    } else {
+        total % 8 == 0 && pad < 7 && u + pad == total
+    };
+    if !valid_rem || !valid_pad {
+        return None;
+    }
+    let chunks = u / 8;
+    let mut out = decode_chunks(hex, input, chunks)?;
+    let tail = decode_tail(hex, input, chunks * 8, rem)?;
+    push_slice(&mut out, tail.as_slice());
+    Some(out)
+}
+
+/// Strictly decode RFC 4648 §6 Standard Base32 (padded or unpadded, case-insensitive).
+/// Rejects invalid characters, malformed padding, and non-zero trailing pad bits.
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ b32_decode_spec false input.now }
+{
+    decode_impl(false, input)
+}
+
+/// Strictly decode RFC 4648 §7 Base32Hex (padded or unpadded, case-insensitive).
+/// Rejects invalid characters, malformed padding, and non-zero trailing pad bits.
+#[total]
+pub fn decode_hex(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ b32_decode_spec true input.now }
+{
+    decode_impl(true, input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    #[test]
+    fn test_rfc4648_std_vectors() {
+        assert!(eq_bytes(encode(b"", true).as_slice(), b""));
+        assert!(eq_bytes(encode(b"f", true).as_slice(), b"MY======"));
+        assert!(eq_bytes(encode(b"fo", true).as_slice(), b"MZXQ===="));
+        assert!(eq_bytes(encode(b"foo", true).as_slice(), b"MZXW6==="));
+        assert!(eq_bytes(encode(b"foob", true).as_slice(), b"MZXW6YQ="));
+        assert!(eq_bytes(encode(b"fooba", true).as_slice(), b"MZXW6YTB"));
+        assert!(eq_bytes(encode(b"foobar", true).as_slice(), b"MZXW6YTBOI======"));
+
+        // Unpadded + case-insensitive roundtrips
+        assert!(eq_bytes(encode(b"foobar", false).as_slice(), b"MZXW6YTBOI"));
+        assert!(eq_bytes(decode(b"mzxw6ytboi").unwrap().as_slice(), b"foobar"));
+        assert!(eq_bytes(decode(b"MY======").unwrap().as_slice(), b"f"));
+        assert!(eq_bytes(decode(b"MZXQ====").unwrap().as_slice(), b"fo"));
+        assert!(eq_bytes(decode(b"MZXW6===").unwrap().as_slice(), b"foo"));
+        assert!(eq_bytes(decode(b"MZXW6YQ=").unwrap().as_slice(), b"foob"));
+        assert!(eq_bytes(decode(b"MZXW6YTB").unwrap().as_slice(), b"fooba"));
+        assert!(eq_bytes(decode(b"MZXW6YTBOI======").unwrap().as_slice(), b"foobar"));
+    }
+
+    #[test]
+    fn test_rfc4648_hex_vectors() {
+        assert!(eq_bytes(encode_hex(b"", true).as_slice(), b""));
+        assert!(eq_bytes(encode_hex(b"f", true).as_slice(), b"CO======"));
+        assert!(eq_bytes(encode_hex(b"fo", true).as_slice(), b"CPNG===="));
+        assert!(eq_bytes(encode_hex(b"foo", true).as_slice(), b"CPNMU==="));
+        assert!(eq_bytes(encode_hex(b"foob", true).as_slice(), b"CPNMUOG="));
+        assert!(eq_bytes(encode_hex(b"fooba", true).as_slice(), b"CPNMUOJ1"));
+        assert!(eq_bytes(encode_hex(b"foobar", true).as_slice(), b"CPNMUOJ1E8======"));
+
+        assert!(eq_bytes(decode_hex(b"cpnmuoj1e8").unwrap().as_slice(), b"foobar"));
+        assert!(eq_bytes(decode_hex(b"CPNMUOG=").unwrap().as_slice(), b"foob"));
+    }
+
+    #[test]
+    fn test_strict_rejections_and_lengths() {
+        // Invalid lengths (rem 1, 3, 6)
+        assert!(decode(b"A").is_none());
+        assert!(decode(b"AAA").is_none());
+        assert!(decode(b"AAAAAA").is_none());
+        // Non-zero trailing pad bits: "MZ======" has c1='Z'=25, 25 % 4 == 1 != 0
+        assert!(decode(b"MZ======").is_none());
+        // Malformed padding (not multiple of 8, or 8 '='s, or interior '=')
+        assert!(decode(b"MY=").is_none());
+        assert!(decode(b"========").is_none());
+        assert!(decode(b"MY==MY==").is_none());
+        // Invalid alphabet chars (0, 1, 8, 9 not in Std Base32)
+        assert!(decode(b"MZXW6YT0").is_none());
+        assert!(decode(b"MZXW6YT8").is_none());
+        // W, X, Y, Z not in Base32Hex
+        assert!(decode_hex(b"CPNMUOJW").is_none());
+
+        assert_eq!(encoded_len(0, true), 0);
+        assert_eq!(encoded_len(1, true), 8);
+        assert_eq!(encoded_len(1, false), 2);
+        assert_eq!(encoded_len(6, false), 10);
+        assert_eq!(encoded_len(6, true), 16);
+    }
+}
