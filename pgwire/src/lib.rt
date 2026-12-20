@@ -1,0 +1,953 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! pgwire — Formally verified PostgreSQL Wire Protocol v3 codec,
+//! typed SQL data modeling, SQL-injection-proof quoting, and SCRAM-SHA-256 auth.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from Rattle.pgwire.types use TxStatus, PgValue };
+
+// ---------------------------------------------------------------------------
+// Types & PostgreSQL OIDs
+// ---------------------------------------------------------------------------
+
+/// PostgreSQL Object ID for built-in SQL column types.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct PgOid {
+    pub code: u32,
+}
+
+pub const BOOL: PgOid = PgOid { code: 16 };
+pub const BYTEA: PgOid = PgOid { code: 17 };
+pub const INT8: PgOid = PgOid { code: 20 };
+pub const INT2: PgOid = PgOid { code: 21 };
+pub const INT4: PgOid = PgOid { code: 23 };
+pub const TEXT: PgOid = PgOid { code: 25 };
+pub const FLOAT4: PgOid = PgOid { code: 700 };
+pub const FLOAT8: PgOid = PgOid { code: 701 };
+pub const VARCHAR: PgOid = PgOid { code: 1043 };
+pub const UUID: PgOid = PgOid { code: 2950 };
+pub const JSONB: PgOid = PgOid { code: 3802 };
+
+/// Typed SQL value representation (owned payloads).
+#[derive(Clone, Debug, Drop)]
+pub enum PgValue {
+    Bool(bool),
+    ByteA(Vec<u8>),
+    Int2(i16),
+    Int4(i32),
+    Int8(i64),
+    Text(String),
+    Float4(f32),
+    Float8(f64),
+    Varchar(String),
+    Uuid(Vec<u8>),
+    Jsonb(Vec<u8>),
+    Null,
+}
+
+/// Transaction status from ReadyForQuery ('Z').
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum TxStatus {
+    Idle,
+    InProgress,
+    Failed,
+}
+
+impl TxStatus {
+    /// Wire status byte ('I'=73, 'T'=84, 'E'=69).
+    #[total]
+    pub fn code(self) -> u8
+        ensures {
+            elim self [
+                | TxStatus.Idle ↦ result ≡ 73
+                | TxStatus.InProgress ↦ result ≡ 84
+                | TxStatus.Failed ↦ result ≡ 69
+            ]
+        }
+    {
+        match self {
+            TxStatus::Idle => 73,
+            TxStatus::InProgress => 84,
+            TxStatus::Failed => 69,
+        }
+    }
+
+    /// Decode from a wire status byte ('I', 'T', 'E').
+    #[total]
+    pub fn from_code(b: u8) -> Option<TxStatus>
+        ensures { (b ≡ 73) → result ≡ Some TxStatus.Idle }
+        ensures { (b ≡ 84) → result ≡ Some TxStatus.InProgress }
+        ensures { (b ≡ 69) → result ≡ Some TxStatus.Failed }
+    {
+        if b == 73 {
+            Some(TxStatus::Idle)
+        } else if b == 84 {
+            Some(TxStatus::InProgress)
+        } else if b == 69 {
+            Some(TxStatus::Failed)
+        } else {
+            None
+        }
+    }
+}
+
+/// Column definition in a result set / table schema.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct ColumnDef {
+    pub name: String,
+    pub oid: PgOid,
+    pub not_null: bool,
+}
+
+/// Table schema with NOT NULL constraints.
+#[derive(Clone, Debug, Drop)]
+pub struct TableSchema {
+    pub columns: Vec<ColumnDef>,
+}
+
+/// Authentication request type from Authentication ('R').
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum AuthType {
+    Ok,
+    CleartextPassword,
+    Md5Password,
+    Sasl,
+}
+
+// ---------------------------------------------------------------------------
+// Internal Big-Endian Helpers (100% total, zero unchecked casts)
+// ---------------------------------------------------------------------------
+
+#[total]
+fn push_u16_be(buf: &mut Vec<u8>, val: u16)
+    ensures { length buf.new ≡ length buf.old + 2 }
+{
+    buf.push(((val >> 8) & 0xFF) as u8);
+    buf.push((val & 0xFF) as u8);
+}
+
+#[total]
+fn push_u32_be(buf: &mut Vec<u8>, val: u32)
+    ensures { length buf.new ≡ length buf.old + 4 }
+{
+    buf.push(((val >> 24) & 0xFF) as u8);
+    buf.push(((val >> 16) & 0xFF) as u8);
+    buf.push(((val >> 8) & 0xFF) as u8);
+    buf.push((val & 0xFF) as u8);
+}
+
+#[total]
+fn read_u32_be(buf: &[u8], offset: usize) -> u32 {
+    if offset.saturating_add(4) <= buf.len() {
+        let b0 = buf.get(offset).copied().unwrap_or(0) as u32;
+        let b1 = buf.get(offset + 1).copied().unwrap_or(0) as u32;
+        let b2 = buf.get(offset + 2).copied().unwrap_or(0) as u32;
+        let b3 = buf.get(offset + 3).copied().unwrap_or(0) as u32;
+        (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    } else {
+        0
+    }
+}
+
+#[total]
+fn read_i32_be(buf: &[u8], offset: usize) -> i32 {
+    read_u32_be(buf, offset).cast_signed()
+}
+
+#[total]
+fn read_u16_be(buf: &[u8], offset: usize) -> u16 {
+    if offset.saturating_add(2) <= buf.len() {
+        let hi = buf.get(offset).copied().unwrap_or(0) as u16;
+        let lo = buf.get(offset + 1).copied().unwrap_or(0) as u16;
+        (hi << 8) | lo
+    } else {
+        0
+    }
+}
+
+#[total]
+fn read_i16_be(buf: &[u8], offset: usize) -> i16 {
+    read_u16_be(buf, offset).cast_signed()
+}
+
+#[total]
+fn has_nul(bytes: &[u8]) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Encode a tagged PostgreSQL v3 frame: `tag (1B) || int32(4 + payload.len()) || payload`.
+#[total]
+fn encode_frame(tag: u8, payload: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 5 + length payload.now }
+{
+    let total_len_u32: u32 = if payload.len() <= 0xFFFF_FFFB {
+        (payload.len() as u32) + 4
+    } else {
+        0xFFFF_FFFF
+    };
+    let mut buf: Vec<u8> = Vec::with_capacity(payload.len().saturating_add(5));
+    buf.push(tag);
+    push_u32_be(&mut buf, total_len_u32);
+    buf.extend_from_slice(payload);
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Frontend Message Encoders (PostgreSQL Wire Protocol v3)
+// ---------------------------------------------------------------------------
+
+/// Encode a StartupMessage: `int32(len) || int32(196608) || user\0 || database\0`.
+#[total]
+pub fn encode_startup(user: &str, database: &str) -> Vec<u8>
+    ensures { length result ≡ 10 + length user.now + length database.now }
+{
+    let ub = user.as_bytes();
+    let db = database.as_bytes();
+    let total_len = ub.len().saturating_add(db.len()).saturating_add(10);
+    let len_u32: u32 = if total_len <= 0xFFFF_FFFF {
+        total_len as u32
+    } else {
+        0xFFFF_FFFF
+    };
+    let mut buf: Vec<u8> = Vec::with_capacity(total_len);
+    push_u32_be(&mut buf, len_u32);
+    push_u32_be(&mut buf, 196608); // Protocol 3.0 = 0x00030000
+    buf.extend_from_slice(ub);
+    buf.push(0);
+    buf.extend_from_slice(db);
+    buf.push(0);
+    buf
+}
+
+/// Encode a Simple Query message ('Q'): `'Q' || int32(4 + q.len() + 1) || query\0`.
+#[total]
+pub fn encode_query(query: &str) -> Vec<u8>
+    ensures { length result ≡ 6 + length query.now }
+{
+    let qb = query.as_bytes();
+    let mut payload: Vec<u8> = Vec::with_capacity(qb.len().saturating_add(1));
+    payload.extend_from_slice(qb);
+    payload.push(0);
+    encode_frame(b'Q', payload.as_slice())
+}
+
+/// Encode a Parse message ('P'): statement name, query, param OID count & OIDs.
+#[total]
+pub fn encode_parse(name: &str, query: &str, param_oids: &[PgOid]) -> Vec<u8>
+    ensures { 9 ≤ length result }
+{
+    let nb = name.as_bytes();
+    let qb = query.as_bytes();
+    let mut payload: Vec<u8> = Vec::with_capacity(
+        nb.len().saturating_add(qb.len()).saturating_add(param_oids.len().saturating_mul(4)).saturating_add(4),
+    );
+    payload.extend_from_slice(nb);
+    payload.push(0);
+    payload.extend_from_slice(qb);
+    payload.push(0);
+    let cnt: u16 = if param_oids.len() <= 65535 {
+        param_oids.len() as u16
+    } else {
+        65535
+    };
+    push_u16_be(&mut payload, cnt);
+    for i in 0..param_oids.len() {
+        push_u32_be(&mut payload, param_oids[i].code);
+    }
+    encode_frame(b'P', payload.as_slice())
+}
+
+/// Encode a Bind message ('B'): portal, statement, binary format codes, parameter values.
+#[total]
+pub fn encode_bind(portal: &str, stmt: &str, param_values: &[PgValue]) -> Vec<u8>
+    ensures { 11 ≤ length result }
+{
+    let pb = portal.as_bytes();
+    let sb = stmt.as_bytes();
+    let mut payload: Vec<u8> = Vec::with_capacity(pb.len().saturating_add(sb.len()).saturating_add(32));
+    payload.extend_from_slice(pb);
+    payload.push(0);
+    payload.extend_from_slice(sb);
+    payload.push(0);
+    // 0 parameter format codes (all text/default)
+    push_u16_be(&mut payload, 0);
+    let cnt: u16 = if param_values.len() <= 65535 {
+        param_values.len() as u16
+    } else {
+        65535
+    };
+    push_u16_be(&mut payload, cnt);
+    for i in 0..param_values.len() {
+        match &param_values[i] {
+            PgValue::Null => {
+                push_u32_be(&mut payload, 0xFFFF_FFFF);
+            }
+            other => {
+                let enc = match encode_pgvalue_binary(other) {
+                    Some(v) => v,
+                    None => Vec::new(),
+                };
+                let elen: u32 = if enc.len() <= 0xFFFF_FFFF {
+                    enc.len() as u32
+                } else {
+                    0xFFFF_FFFF
+                };
+                push_u32_be(&mut payload, elen);
+                payload.extend_from_slice(enc.as_slice());
+            }
+        }
+    }
+    // 0 result column format codes
+    push_u16_be(&mut payload, 0);
+    encode_frame(b'B', payload.as_slice())
+}
+
+/// Encode an Execute message ('E'): portal name + max_rows (0 = unlimited).
+#[total]
+pub fn encode_execute(portal: &str, max_rows: i32) -> Vec<u8>
+    ensures { length result ≡ 10 + length portal.now }
+{
+    let pb = portal.as_bytes();
+    let mut payload: Vec<u8> = Vec::with_capacity(pb.len().saturating_add(5));
+    payload.extend_from_slice(pb);
+    payload.push(0);
+    push_u32_be(&mut payload, max_rows.cast_unsigned());
+    encode_frame(b'E', payload.as_slice())
+}
+
+/// Encode a Sync message ('S'): exact 5-byte frame `'S' || int32(4)`.
+#[total]
+pub fn encode_sync() -> Vec<u8>
+    ensures { length result ≡ 5 }
+{
+    encode_frame(b'S', &[])
+}
+
+/// Encode a Terminate message ('X'): exact 5-byte frame `'X' || int32(4)`.
+#[total]
+pub fn encode_terminate() -> Vec<u8>
+    ensures { length result ≡ 5 }
+{
+    encode_frame(b'X', &[])
+}
+
+/// Encode a PasswordMessage ('p'): `'p' || int32(4 + password.len() + 1) || password\0`.
+#[total]
+pub fn encode_password(password: &str) -> Vec<u8>
+    ensures { length result ≡ 6 + length password.now }
+{
+    let pb = password.as_bytes();
+    let mut payload: Vec<u8> = Vec::with_capacity(pb.len().saturating_add(1));
+    payload.extend_from_slice(pb);
+    payload.push(0);
+    encode_frame(b'p', payload.as_slice())
+}
+
+// ---------------------------------------------------------------------------
+// Backend Frame Decoders
+// ---------------------------------------------------------------------------
+
+/// Decode a backend message frame header: `(tag, length)` with `length >= 4`.
+#[total]
+pub fn decode_backend_frame(buf: &[u8]) -> Option<(u8, i32)>
+    ensures { length buf.now < 5 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some pair ↦ pos 4 ≤ℤ pair.1 ] }
+{
+    if buf.len() < 5 {
+        return None;
+    }
+    let tag = buf[0];
+    let length = read_i32_be(buf, 1);
+    if length < 4 {
+        return None;
+    }
+    Some((tag, length))
+}
+
+/// Decode a ReadyForQuery ('Z') status byte into a `TxStatus`.
+#[total]
+pub fn decode_ready_for_query(buf: &[u8]) -> Option<TxStatus>
+    ensures { length buf.now < 6 → result ≡ None }
+{
+    if buf.len() < 6 || buf[0] != b'Z' {
+        return None;
+    }
+    TxStatus::from_code(buf[5])
+}
+
+/// Decode an Authentication ('R') request type code (0=OK, 3=cleartext, 5=MD5, 10=SASL).
+#[total]
+pub fn decode_authentication(buf: &[u8]) -> Option<AuthType>
+    ensures { length buf.now < 9 → result ≡ None }
+{
+    if buf.len() < 9 || buf[0] != b'R' {
+        return None;
+    }
+    let code = read_u32_be(buf, 5);
+    if code == 0 {
+        Some(AuthType::Ok)
+    } else if code == 3 {
+        Some(AuthType::CleartextPassword)
+    } else if code == 5 {
+        Some(AuthType::Md5Password)
+    } else if code == 10 {
+        Some(AuthType::Sasl)
+    } else {
+        None
+    }
+}
+
+/// Decode a DataRow ('D') payload starting at `start`: `(col_count, columns)`
+/// where `None` represents SQL NULL (`len == -1`).
+#[total]
+pub fn decode_data_row(buf: &[u8], start: usize) -> Option<(u16, Vec<Option<Vec<u8>>>)>
+    ensures { length buf.now < 7 → result ≡ None }
+    ensures { elim result [ | None ↦ ⊤ | Some r ↦ length r.1 ≡ r.0 ] }
+{
+    if buf.len() < 7 || start.saturating_add(7) > buf.len() {
+        return None;
+    }
+    if buf[start] != b'D' {
+        return None;
+    }
+    let col_count_i = read_i16_be(buf, start + 5);
+    if col_count_i < 0 {
+        return None;
+    }
+    let col_count = col_count_i as u16;
+    let col_n = col_count as usize;
+    let mut offset = start.saturating_add(7);
+    let mut cols: Vec<Option<Vec<u8>>> = Vec::with_capacity(col_n);
+    for k in 0..col_n {
+        let _ = k;
+        if offset.saturating_add(4) > buf.len() {
+            return None;
+        }
+        let len_i = read_i32_be(buf, offset);
+        offset = offset.saturating_add(4);
+        if len_i == -1 {
+            cols.push(None);
+        } else {
+            if len_i < 0 {
+                return None;
+            }
+            let flen = len_i as usize;
+            if offset.saturating_add(flen) > buf.len() {
+                return None;
+            }
+            let slice = match buf.get(offset..offset.saturating_add(flen)) {
+                Some(s) => s,
+                None => return None,
+            };
+            cols.push(Some(slice.to_vec()));
+            offset = offset.saturating_add(flen);
+        }
+    }
+    Some((col_count, cols))
+}
+
+/// Decode an ErrorResponse ('E'): scan NUL-terminated fields and return the 'M' (MESSAGE) payload.
+#[total]
+pub fn decode_error_response(buf: &[u8]) -> Option<Vec<u8>>
+    ensures { length buf.now < 6 → result ≡ None }
+{
+    let n = buf.len();
+    if n < 6 || buf[0] != b'E' {
+        return None;
+    }
+    let mut offset: usize = 5;
+    for _step in 0..n {
+        if offset >= n {
+            break;
+        }
+        let field_type = buf[offset];
+        offset = offset.saturating_add(1);
+        if field_type == 0 {
+            break;
+        }
+        let start = offset;
+        let mut nul_pos = n;
+        for j in start..n {
+            if buf[j] == 0 {
+                nul_pos = j;
+                break;
+            }
+        }
+        if field_type == b'M' && start < nul_pos && nul_pos < n {
+            let msg = match buf.get(start..nul_pos) {
+                Some(s) => s.to_vec(),
+                None => return None,
+            };
+            return Some(msg);
+        }
+        if nul_pos >= n {
+            break;
+        }
+        offset = nul_pos.saturating_add(1);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Typed SQL Value Binary Codec
+// ---------------------------------------------------------------------------
+
+/// Binary wire encoding of `PgValue` variants.
+#[total]
+pub fn encode_pgvalue_binary(value: &PgValue) -> Option<Vec<u8>>
+    ensures {
+        elim value.now [
+            | PgValue.Bool _ ↦ elim result [ | Some v ↦ length v ≡ 1 | None ↦ ⊥ ]
+            | PgValue.Int2 _ ↦ elim result [ | Some v ↦ length v ≡ 2 | None ↦ ⊥ ]
+            | PgValue.Int4 _ ↦ elim result [ | Some v ↦ length v ≡ 4 | None ↦ ⊥ ]
+            | PgValue.Int8 _ ↦ elim result [ | Some v ↦ length v ≡ 8 | None ↦ ⊥ ]
+            | PgValue.Null ↦ elim result [ | Some v ↦ length v ≡ 0 | None ↦ ⊥ ]
+            | _ ↦ ⊤
+        ]
+    }
+{
+    match value {
+        PgValue::Bool(b) => {
+            let mut v: Vec<u8> = Vec::with_capacity(1);
+            v.push(if *b { 1u8 } else { 0u8 });
+            Some(v)
+        }
+        PgValue::Int2(n) => {
+            let mut v: Vec<u8> = Vec::with_capacity(2);
+            push_u16_be(&mut v, n.cast_unsigned());
+            Some(v)
+        }
+        PgValue::Int4(n) => {
+            let mut v: Vec<u8> = Vec::with_capacity(4);
+            push_u32_be(&mut v, n.cast_unsigned());
+            Some(v)
+        }
+        PgValue::Int8(n) => {
+            let mut v: Vec<u8> = Vec::with_capacity(8);
+            let bits = n.cast_unsigned();
+            push_u32_be(&mut v, (bits >> 32) as u32);
+            push_u32_be(&mut v, (bits & 0xFFFF_FFFF) as u32);
+            Some(v)
+        }
+        PgValue::Text(s) => Some(s.as_bytes().to_vec()),
+        PgValue::Varchar(s) => Some(s.as_bytes().to_vec()),
+        PgValue::ByteA(b) => Some(b.clone()),
+        PgValue::Uuid(b) => Some(b.clone()),
+        PgValue::Jsonb(b) => Some(b.clone()),
+        PgValue::Float4(f) => {
+            let mut v: Vec<u8> = Vec::with_capacity(4);
+            push_u32_be(&mut v, f.to_bits());
+            Some(v)
+        }
+        PgValue::Float8(f) => {
+            let mut v: Vec<u8> = Vec::with_capacity(8);
+            let bits = f.to_bits();
+            push_u32_be(&mut v, (bits >> 32) as u32);
+            push_u32_be(&mut v, (bits & 0xFFFF_FFFF) as u32);
+            Some(v)
+        }
+        PgValue::Null => Some(Vec::new()),
+    }
+}
+
+/// Decode core `PgValue` variants from binary wire bytes given the OID.
+#[total]
+pub fn decode_pgvalue_binary(oid: PgOid, bytes: &[u8]) -> Option<PgValue>
+    ensures { (oid.code ≡ 16) → (length bytes.now < 1) → result ≡ None }
+    ensures { (oid.code ≡ 21) → (length bytes.now < 2) → result ≡ None }
+    ensures { (oid.code ≡ 23) → (length bytes.now < 4) → result ≡ None }
+    ensures { (oid.code ≡ 20) → (length bytes.now < 8) → result ≡ None }
+{
+    if oid.code == 16 {
+        if bytes.len() >= 1 {
+            Some(PgValue::Bool(bytes[0] != 0))
+        } else {
+            None
+        }
+    } else if oid.code == 21 {
+        if bytes.len() >= 2 {
+            Some(PgValue::Int2(read_i16_be(bytes, 0)))
+        } else {
+            None
+        }
+    } else if oid.code == 23 {
+        if bytes.len() >= 4 {
+            Some(PgValue::Int4(read_i32_be(bytes, 0)))
+        } else {
+            None
+        }
+    } else if oid.code == 20 {
+        if bytes.len() >= 8 {
+            let hi = read_u32_be(bytes, 0) as u64;
+            let lo = read_u32_be(bytes, 4) as u64;
+            Some(PgValue::Int8(((hi << 32) | lo).cast_signed()))
+        } else {
+            None
+        }
+    } else if oid.code == 25 {
+        match String::from_utf8(bytes.to_vec()) {
+            Ok(s) => Some(PgValue::Text(s)),
+            Err(_) => None,
+        }
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schema & Row Validation
+// ---------------------------------------------------------------------------
+
+/// Validate a table schema: rejects duplicate column names.
+#[total]
+pub fn validate_schema(schema: &TableSchema) -> bool
+    ensures { length schema.now.columns ≤ 1 → result ≡ true }
+{
+    let cols = schema.columns.as_slice();
+    let n = cols.len();
+    if n <= 1 {
+        return true;
+    }
+    for i in 0..n {
+        for j in 0..i {
+            if cols[j].name == cols[i].name {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Validate a row against a schema: exact column count and NOT NULL enforcement.
+#[total]
+pub fn validate_row(schema: &TableSchema, row: &[Option<Vec<u8>>]) -> bool
+    ensures { length row.now ≢ length schema.now.columns → result ≡ false }
+{
+    if row.len() != schema.columns.len() {
+        return false;
+    }
+    for i in 0..schema.columns.len() {
+        if schema.columns[i].not_null && row[i].is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// SQL-Injection-Proof Quoting
+// ---------------------------------------------------------------------------
+
+/// Quote a SQL identifier: wraps in double quotes, doubling internal `"` and rejecting NUL.
+#[total]
+pub fn quote_ident(ident: &str) -> Result<String, ()>
+    ensures { elim result [ | Ok s ↦ 2 ≤ length s | Err _ ↦ ⊤ ] }
+{
+    let bytes = ident.as_bytes();
+    if has_nul(bytes) {
+        return Err(());
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_add(2));
+    out.push('"');
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            out.push('"');
+        }
+        if b < 0x80 {
+            out.push(b as char);
+        }
+    }
+    out.push('"');
+    if out.len() < 2 {
+        return Err(());
+    }
+    Ok(out)
+}
+
+/// Quote a SQL string literal: wraps in single quotes, doubling internal `'` and rejecting NUL.
+#[total]
+pub fn quote_literal(literal: &str) -> Result<String, ()>
+    ensures { elim result [ | Ok s ↦ 2 ≤ length s | Err _ ↦ ⊤ ] }
+{
+    let bytes = literal.as_bytes();
+    if has_nul(bytes) {
+        return Err(());
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_add(2));
+    out.push('\'');
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' {
+            out.push('\'');
+        }
+        if b < 0x80 {
+            out.push(b as char);
+        }
+    }
+    out.push('\'');
+    if out.len() < 2 {
+        return Err(());
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// SCRAM-SHA-256 Authentication (RFC 5802 / RFC 7677)
+// ---------------------------------------------------------------------------
+
+/// Build an RFC 5802 SCRAM-SHA-256 client-first message: `n,,n=<username>,r=<nonce>`.
+#[total]
+pub fn scram_client_first(username: &str, nonce: &str) -> String
+    ensures { length result ≡ 8 + length username.now + length nonce.now }
+{
+    let mut msg = String::with_capacity(username.len().saturating_add(nonce.len()).saturating_add(8));
+    msg.push_str("n,,n=");
+    msg.push_str(username);
+    msg.push_str(",r=");
+    msg.push_str(nonce);
+    msg
+}
+
+/// SCRAM SaltedPassword = Hi(password, salt, iterations) using verified `hmac::hmac_sha256`.
+#[total]
+pub fn scram_salted_password(password: &str, salt: &[u8], iterations: u32) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    let mut seed: Vec<u8> = Vec::with_capacity(salt.len().saturating_add(4));
+    seed.extend_from_slice(salt);
+    push_u32_be(&mut seed, 1);
+
+    let key = password.as_bytes();
+    let mut u = hmac::hmac_sha256(key, seed.as_slice());
+    let mut acc = u;
+    if iterations > 1 {
+        let extra = (iterations - 1) as usize;
+        for _ in 0..extra {
+            u = hmac::hmac_sha256(key, &u);
+            for i in 0..32 {
+                acc[i] = acc[i] ^ u[i];
+            }
+        }
+    }
+    acc.to_vec()
+}
+
+/// SCRAM HMAC-SHA-256 proof/signature step: `HMAC-SHA-256(key, auth_message)`.
+#[total]
+pub fn scram_client_proof(password_key: &[u8], auth_message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    hmac::hmac_sha256(password_key, auth_message).to_vec()
+}
+
+/// Constant-time 32-byte SCRAM signature verification.
+#[total]
+pub fn scram_verify_signature(server_signature: &[u8], client_proof: &[u8]) -> bool
+    ensures { (length server_signature.now ≢ 32 ⊎ length client_proof.now ≢ 32) → result ≡ false }
+{
+    if server_signature.len() != 32 || client_proof.len() != 32 {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff = diff | (server_signature[i] ^ client_proof[i]);
+    }
+    diff == 0
+}
+
+/// Base64-encode raw bytes (delegates to verified `base64` seed).
+#[total]
+pub fn base64_encode(bytes: &[u8]) -> String
+    ensures { length bytes.now ≡ 0 → length result ≡ 0 }
+{
+    if bytes.is_empty() {
+        return String::new();
+    }
+    base64::encode(bytes)
+}
+
+/// Base64-decode a string (delegates to verified `base64` seed).
+#[total]
+pub fn base64_decode(encoded: &str) -> Option<Vec<u8>>
+    ensures { length encoded.now ≡ 0 → result ≡ Some [] }
+{
+    if encoded.is_empty() {
+        return Some(Vec::new());
+    }
+    base64::decode_str(encoded).ok()
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_encode_startup() {
+    let msg = encode_startup("alice", "mydb");
+    assert_eq!(msg.len(), 19);
+    assert_eq!(msg[0], 0);
+    assert_eq!(msg[3], 19);
+    assert_eq!(msg[5], 3);
+    assert_eq!(msg[8], b'a');
+    assert_eq!(msg[13], 0);
+    assert_eq!(msg[14], b'm');
+    assert_eq!(msg[18], 0);
+
+    let empty = encode_startup("", "");
+    assert_eq!(empty.len(), 10);
+    assert_eq!(empty[3], 10);
+}
+
+#[test]
+fn test_encode_query_and_password() {
+    let msg = encode_query("SELECT 1");
+    assert_eq!(msg.len(), 14);
+    assert_eq!(msg[0], b'Q');
+    let len_field = read_u32_be(msg.as_slice(), 1);
+    assert_eq!(len_field as usize, msg.len() - 1);
+    assert_eq!(msg[5], b'S');
+    assert_eq!(msg[13], 0);
+
+    let pw = encode_password("secret");
+    assert_eq!(pw[0], b'p');
+    assert_eq!(pw.len(), 12);
+    assert_eq!(pw[11], 0);
+}
+
+#[test]
+fn test_encode_parse_bind_execute_sync_terminate() {
+    let parse = encode_parse("", "SELECT 1", &[INT4, TEXT]);
+    assert_eq!(parse[0], b'P');
+    assert_eq!(parse.len(), 5 + 1 + 9 + 2 + 8);
+
+    let bind = encode_bind("", "", &[PgValue::Int4(42), PgValue::Null, PgValue::Text(String::from("hi"))]);
+    assert_eq!(bind[0], b'B');
+    assert!(bind.len() > 20);
+
+    let ex = encode_execute("", 0);
+    assert_eq!(ex[0], b'E');
+    assert_eq!(ex.len(), 10);
+
+    let sync = encode_sync();
+    assert_eq!(sync.len(), 5);
+    assert_eq!(sync[0], b'S');
+    assert_eq!(sync[4], 4);
+
+    let term = encode_terminate();
+    assert_eq!(term.len(), 5);
+    assert_eq!(term[0], b'X');
+    assert_eq!(term[4], 4);
+}
+
+#[test]
+fn test_decode_backend_frames() {
+    let buf: Vec<u8> = vec![b'Z', 0, 0, 0, 5, b'I'];
+    let (tag, len) = decode_backend_frame(buf.as_slice()).unwrap();
+    assert_eq!(tag, b'Z');
+    assert_eq!(len, 5);
+    assert_eq!(decode_ready_for_query(buf.as_slice()), Some(TxStatus::Idle));
+    assert!(decode_backend_frame(&[b'Z', 0, 0, 0]).is_none());
+    assert!(decode_backend_frame(&[b'Z', 0, 0, 0, 3]).is_none());
+
+    let auth_sasl: Vec<u8> = vec![b'R', 0, 0, 0, 8, 0, 0, 0, 10];
+    assert_eq!(decode_authentication(auth_sasl.as_slice()), Some(AuthType::Sasl));
+    assert!(decode_authentication(&[b'R', 0, 0, 0, 8, 0, 0, 0, 7]).is_none());
+}
+
+#[test]
+fn test_decode_data_row_and_error() {
+    let row_buf: Vec<u8> = vec![
+        b'D', 0, 0, 0, 17,
+        0, 2,
+        0, 0, 0, 3, b'a', b'b', b'c',
+        0xFF, 0xFF, 0xFF, 0xFF,
+    ];
+    let (count, cols) = decode_data_row(row_buf.as_slice(), 0).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(cols.len(), 2);
+    assert_eq!(cols[0].as_ref().unwrap().as_slice(), b"abc");
+    assert!(cols[1].is_none());
+
+    let err_buf: Vec<u8> = vec![
+        b'E', 0, 0, 0, 18,
+        b'S', b'E', b'R', b'R', 0,
+        b'M', b'b', b'o', b'o', b'm', 0,
+        0,
+    ];
+    let msg = decode_error_response(err_buf.as_slice()).unwrap();
+    assert_eq!(msg.as_slice(), b"boom");
+}
+
+#[test]
+fn test_pgvalue_binary_roundtrip() {
+    let enc4 = encode_pgvalue_binary(&PgValue::Int4(-1234)).unwrap();
+    assert_eq!(enc4.len(), 4);
+    match decode_pgvalue_binary(INT4, enc4.as_slice()).unwrap() {
+        PgValue::Int4(n) => assert_eq!(n, -1234),
+        _ => assert!(false),
+    }
+
+    let enc8 = encode_pgvalue_binary(&PgValue::Int8(1234567890123)).unwrap();
+    assert_eq!(enc8.len(), 8);
+    match decode_pgvalue_binary(INT8, enc8.as_slice()).unwrap() {
+        PgValue::Int8(n) => assert_eq!(n, 1234567890123),
+        _ => assert!(false),
+    }
+
+    let encb = encode_pgvalue_binary(&PgValue::Bool(true)).unwrap();
+    match decode_pgvalue_binary(BOOL, encb.as_slice()).unwrap() {
+        PgValue::Bool(v) => assert!(v),
+        _ => assert!(false),
+    }
+
+    let enct = encode_pgvalue_binary(&PgValue::Text(String::from("hello"))).unwrap();
+    match decode_pgvalue_binary(TEXT, enct.as_slice()).unwrap() {
+        PgValue::Text(s) => assert_eq!(s.as_str(), "hello"),
+        _ => assert!(false),
+    }
+    assert!(decode_pgvalue_binary(INT4, &[0, 1]).is_none());
+}
+
+#[test]
+fn test_schema_quoting_scram_base64() {
+    let good = TableSchema {
+        columns: vec![
+            ColumnDef { name: String::from("id"), oid: INT4, not_null: true },
+            ColumnDef { name: String::from("name"), oid: TEXT, not_null: false },
+        ],
+    };
+    assert!(validate_schema(&good));
+    assert!(validate_row(&good, &[Some(vec![0, 0, 0, 1]), None]));
+    assert!(!validate_row(&good, &[None, None]));
+
+    assert_eq!(quote_ident("a\"b").unwrap().as_str(), "\"a\"\"b\"");
+    assert!(quote_ident("a\0b").is_err());
+    assert_eq!(quote_literal("'; DROP TABLE t; --").unwrap().as_str(), "'''; DROP TABLE t; --'");
+    assert!(quote_literal("a\0b").is_err());
+
+    let cf = scram_client_first("alice", "rOprNGfwEbeRWgbNEkqO");
+    assert_eq!(cf.as_str(), "n,,n=alice,r=rOprNGfwEbeRWgbNEkqO");
+
+    let sp = scram_salted_password("pencil", b"salt", 4);
+    assert_eq!(sp.len(), 32);
+    let sp2 = scram_salted_password("pencil", b"salt", 4);
+    assert!(scram_verify_signature(sp.as_slice(), sp2.as_slice()));
+    let proof = scram_client_proof(sp.as_slice(), b"auth-msg");
+    assert_eq!(proof.len(), 32);
+    assert!(!scram_verify_signature(&[0u8; 31], proof.as_slice()));
+
+    let b64 = base64_encode(b"hello");
+    assert_eq!(base64_decode(b64.as_str()).unwrap().as_slice(), b"hello");
+}

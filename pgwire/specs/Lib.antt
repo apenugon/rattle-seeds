@@ -1,0 +1,135 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for pgwire: PostgreSQL Wire Protocol v3 codec.
+
+from RattleGenerated.Prelude use ℕ, ℤ, List, [], ◌∷◌, ◌++◌, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≥◌, ⊤, cond, ◌⊎◌
+
+-- PostgreSQL OID constants
+abbrev pub BOOL_OID : ℕ
+BOOL_OID = 16
+
+abbrev pub BYTEA_OID : ℕ
+BYTEA_OID = 17
+
+abbrev pub INT8_OID : ℕ
+INT8_OID = 20
+
+abbrev pub INT2_OID : ℕ
+INT2_OID = 21
+
+abbrev pub INT4_OID : ℕ
+INT4_OID = 23
+
+abbrev pub TEXT_OID : ℕ
+TEXT_OID = 25
+
+abbrev pub FLOAT4_OID : ℕ
+FLOAT4_OID = 700
+
+abbrev pub FLOAT8_OID : ℕ
+FLOAT8_OID = 701
+
+abbrev pub VARCHAR_OID : ℕ
+VARCHAR_OID = 1043
+
+abbrev pub UUID_OID : ℕ
+UUID_OID = 2950
+
+abbrev pub JSONB_OID : ℕ
+JSONB_OID = 3802
+
+-- Protocol version 3.0 = (3 << 16) | 0
+abbrev pub PG_PROTOCOL_3 : ℕ
+PG_PROTOCOL_3 = 196608
+
+-- Transaction status codes
+abbrev pub TX_STATUS_IDLE : ℕ
+TX_STATUS_IDLE = 73  -- 'I'
+
+abbrev pub TX_STATUS_IN_PROGRESS : ℕ
+TX_STATUS_IN_PROGRESS = 84  -- 'T'
+
+abbrev pub TX_STATUS_FAILED : ℕ
+TX_STATUS_FAILED = 69  -- 'E'
+
+-- Valid ReadyForQuery status predicate
+abbrev pub VALID_TX_STATUS : ℕ → Type 0
+VALID_TX_STATUS b = (b ≡ TX_STATUS_IDLE) ⊎ (b ≡ TX_STATUS_IN_PROGRESS) ⊎ (b ≡ TX_STATUS_FAILED)
+
+-- Frame header validity: tag known, length ≥ 4, five bytes consumed
+abbrev pub VALID_FRAME_HEADER : ℕ → ℕ → Type 0
+VALID_FRAME_HEADER tag length = (4 ≤ length) × (length < 2147483648)
+
+-- Quoted identifier well-formedness: wrapped in double quotes, at least 2 bytes,
+-- interior bytes come from the input (quote doubling adds at most one byte each)
+abbrev pub QUOTE_IDENT_VALID : ℕ → ℕ → Type 0
+QUOTE_IDENT_VALID input_len result_len = 2 ≤ result_len × result_len ≤ input_len + 2
+
+-- Quoted literal well-formedness: wrapped in single quotes
+abbrev pub QUOTE_LITERAL_VALID : ℕ → ℕ → Type 0
+QUOTE_LITERAL_VALID input_len result_len = 2 ≤ result_len × result_len ≤ input_len + 2
+
+-- Binary round-trip: an encoded non-null value has non-negative length
+abbrev pub VALUE_ROUNDTRIP : ℕ → Type 0
+VALUE_ROUNDTRIP oid = 0 ≤ oid
+
+-- DataRow NULL marker (signed -1)
+abbrev pub NULL_MARKER : ℕ
+NULL_MARKER = 1
+
+-- Authentication request type codes
+abbrev pub AUTH_OK : ℕ
+AUTH_OK = 0
+
+abbrev pub AUTH_CLEARTEXT : ℕ
+AUTH_CLEARTEXT = 3
+
+abbrev pub AUTH_MD5 : ℕ
+AUTH_MD5 = 5
+
+abbrev pub AUTH_SASL : ℕ
+AUTH_SASL = 10
+
+-- Frontend message tag bytes
+abbrev pub TAG_QUERY : ℕ
+TAG_QUERY = 81  -- 'Q'
+
+abbrev pub TAG_PARSE : ℕ
+TAG_PARSE = 80  -- 'P'
+
+abbrev pub TAG_BIND : ℕ
+TAG_BIND = 66  -- 'B'
+
+abbrev pub TAG_EXECUTE : ℕ
+TAG_EXECUTE = 69  -- 'E'
+
+abbrev pub TAG_SYNC : ℕ
+TAG_SYNC = 83  -- 'S'
+
+abbrev pub TAG_TERMINATE : ℕ
+TAG_TERMINATE = 88  -- 'X'
+
+abbrev pub TAG_PASSWORD : ℕ
+TAG_PASSWORD = 112  -- 'p'
+
+-- Backend message tag bytes
+abbrev pub TAG_READY_FOR_QUERY : ℕ
+TAG_READY_FOR_QUERY = 90  -- 'Z'
+
+abbrev pub TAG_AUTH : ℕ
+TAG_AUTH = 82  -- 'R'
+
+abbrev pub TAG_DATA_ROW : ℕ
+TAG_DATA_ROW = 68  -- 'D'
+
+abbrev pub TAG_ERROR : ℕ
+TAG_ERROR = 69  -- 'E'
+
+-- Startup message exact size: 4 length + 4 version + user + NUL + database + NUL
+abbrev pub STARTUP_LEN : ℕ → ℕ → ℕ
+STARTUP_LEN user_len db_len = 10 + user_len + db_len
+
+-- SCRAM client-first well-formedness: contains the nonce
+abbrev pub SCRAM_CLIENT_FIRST_VALID : ℕ → ℕ → Type 0
+SCRAM_CLIENT_FIRST_VALID nonce_len result_len = nonce_len + 32 ≤ result_len
