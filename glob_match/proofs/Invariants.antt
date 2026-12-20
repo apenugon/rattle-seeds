@@ -1,0 +1,58 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌++◌
+from std.Option use some
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.glob_match.crate.given use
+    has_wildcard-given,
+    literal_prefix_len-given,
+    escape_glob-given,
+    match_glob-given,
+    slices_eq-given
+from Rattle.glob_match.specs use
+    has_wildcard_spec, literal_prefix_len_spec, escape_glob_spec,
+    glob_match_spec, bytes_eq
+from native.List use drop, get_elem?, length
+from Prim.Native.Nat use ℕ
+
+abbrev pub has_wildcard : has_wildcard-given {𝓁, _}
+has_wildcard = record {
+  loop-i = λ now.
+    has_wildcard_spec (drop now.i now.args.pat.now)
+      ≡ has_wildcard_spec now.args.pat.now;
+}
+
+abbrev pub literal_prefix_len : literal_prefix_len-given {𝓁, _}
+literal_prefix_len = record {
+  loop-i = λ now.
+    now.i + literal_prefix_len_spec (drop now.i now.args.pat.now)
+      ≡ literal_prefix_len_spec now.args.pat.now;
+}
+
+abbrev pub escape_glob : escape_glob-given {𝓁, _}
+escape_glob = record {
+  loop-i = λ now.
+    now.out ++ escape_glob_spec (drop now.i now.args.text.now)
+      ≡ escape_glob_spec now.args.text.now;
+}
+
+abbrev pub match_glob : match_glob-given {𝓁, _}
+match_glob = record {
+  loop-rev_i = λ now.
+    (length now.dp ≡ now.tlen + 1)
+    × ((j : ℕ) → j ≤ now.tlen →
+        get_elem? now.dp j ≡ some (glob_match_spec (drop (now.plen - now.rev_i) now.args.pat.now) (drop j now.args.text.now)));
+  loop-rev_j = λ now.
+    (length now.dp ≡ now.tlen + 1)
+    × (length now.curr ≡ now.tlen + 1)
+    × ((j : ℕ) → now.tlen - now.rev_j ≤ j → j ≤ now.tlen →
+        get_elem? now.curr j ≡ some (glob_match_spec (drop now.i now.args.pat.now) (drop j now.args.text.now)));
+}
+
+abbrev pub slices_eq : slices_eq-given {𝓁, _}
+slices_eq = record {
+  loop-i = λ now.
+    bytes_eq (drop now.i now.args.a.now) (drop now.i now.args.b.now)
+      ≡ bytes_eq now.args.a.now now.args.b.now;
+}

@@ -1,0 +1,85 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specifications for `glob_match`:
+--   1. Exact wildcard & literal detection (`has_wildcard_spec`, `is_literal_spec`)
+--   2. Exact leading literal prefix length (`literal_prefix_len_spec`)
+--   3. Exact glob escaping (`escape_glob_spec`)
+--   4. Exact existential-suffix glob matching (`glob_match_spec` via `any_suffix`)
+--      — proved equivalent to the O(P*T) zero-ReDoS dynamic-programming matcher!
+--   5. Exact prefix + suffix matching (`match_prefix_suffix_spec`)
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub is_wildcard_byte : ℕ → Bool
+is_wildcard_byte b = eqb b 42 || eqb b 63
+
+abbrev pub is_escape_byte : ℕ → Bool
+is_escape_byte b = eqb b 92
+
+unfoldable pub has_wildcard_spec : List ℕ → Bool
+has_wildcard_spec [] = false
+has_wildcard_spec (b ∷ bs) =
+  cond (is_wildcard_byte b) true (has_wildcard_spec bs)
+
+abbrev pub is_literal_spec : List ℕ → Bool
+is_literal_spec pat = not (has_wildcard_spec pat)
+
+unfoldable pub literal_prefix_len_spec : List ℕ → ℕ
+literal_prefix_len_spec [] = 0
+literal_prefix_len_spec (b ∷ bs) =
+  cond (is_wildcard_byte b) 0 (1 + literal_prefix_len_spec bs)
+
+abbrev pub escape_byte_glob_spec : ℕ → List ℕ
+escape_byte_glob_spec b =
+  cond (is_wildcard_byte b || is_escape_byte b) (92 ∷ b ∷ []) (b ∷ [])
+
+unfoldable pub escape_glob_spec : List ℕ → List ℕ
+escape_glob_spec [] = []
+escape_glob_spec (b ∷ bs) = escape_byte_glob_spec b ++ escape_glob_spec bs
+
+-- Existential-suffix combinator: `true` iff `f` holds on some suffix of `ts`.
+-- Captures the exact semantics of `*` (matching 0 or more arbitrary bytes).
+unfoldable pub any_suffix : (List ℕ → Bool) → List ℕ → Bool
+any_suffix f [] = f []
+any_suffix f (t ∷ ts) = f (t ∷ ts) || any_suffix f ts
+
+-- Exact mathematical glob matching specification:
+--   `*` (42): matches 0 or more arbitrary bytes (`any_suffix`)
+--   `?` (63): matches any single byte
+--   literal : matches exact byte equality
+unfoldable pub glob_match_spec : List ℕ → List ℕ → Bool
+glob_match_spec [] [] = true
+glob_match_spec [] (_ ∷ _) = false
+glob_match_spec (p ∷ ps) ts =
+  cond (eqb p 42)
+    (any_suffix (glob_match_spec ps) ts)
+    (elim ts [
+      | [] ↦ false
+      | t ∷ rest ↦
+        cond (eqb p 63)
+          (glob_match_spec ps rest)
+          (cond (eqb p t) (glob_match_spec ps rest) false)
+    ])
+
+-- Exact byte-list equality.
+unfoldable pub bytes_eq : List ℕ → List ℕ → Bool
+bytes_eq [] [] = true
+bytes_eq [] (_ ∷ _) = false
+bytes_eq (_ ∷ _) [] = false
+bytes_eq (a ∷ as_) (b ∷ bs) = cond (eqb a b) (bytes_eq as_ bs) false
+
+-- Exact prefix + non-overlapping suffix match specification.
+abbrev pub match_prefix_suffix_spec : List ℕ → List ℕ → List ℕ → Bool
+match_prefix_suffix_spec pre suf text =
+  leb (length pre + length suf) (length text)
+    && bytes_eq (take (length pre) text) pre
+    && bytes_eq (drop (length text - length suf) text) suf

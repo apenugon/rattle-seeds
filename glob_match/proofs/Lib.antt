@@ -1,0 +1,250 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.glob_match.crate.needs {𝓁} use
+    has_wildcard-returns-then-is_wildcard-goal,
+    has_wildcard-loop-i-preserved-goal,
+    has_wildcard-returns-goal,
+    literal_prefix_len-returns-then-is_wildcard-goal,
+    literal_prefix_len-loop-i-preserved-goal,
+    literal_prefix_len-returns-goal,
+    escape_byte_into-returns-goal,
+    escape_glob-loop-i-preserved-goal,
+    escape_glob-returns-goal,
+    match_glob-loop-rev_i-init-goal,
+    match_glob-loop-rev_j-init-goal,
+    match_glob-loop-rev_j-preserved-goal,
+    slices_eq-returns-then-len-len-goal,
+    slices_eq-returns-then-a-b-goal,
+    slices_eq-loop-i-preserved-goal,
+    slices_eq-returns-goal
+from Rattle.glob_match.specs use
+    has_wildcard_spec, literal_prefix_len_spec, escape_glob_spec,
+    any_suffix, glob_match_spec, bytes_eq
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, replicate, set
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Structural list & array helpers
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+drop_nonempty : (xs : List ℕ) (k : ℕ)
+  → k < length xs
+  → (v : ℕ) × (get_elem? xs k ≡ some v) × (drop k xs ≡ v ∷ drop (k + 1) xs)
+drop_nonempty [] zero h = absurd (omega only h)
+drop_nonempty [] (suc _) h = absurd (omega only h)
+drop_nonempty (x ∷ _) zero _ = (x, refl, refl)
+drop_nonempty (_ ∷ xs) (suc k) h =
+  let p = drop_nonempty xs k (omega only h) in
+  (p.0, p.1, grind only (p.2))
+
+get_elem_replicate : (n j : ℕ) (x : Bool)
+  → j < n
+  → get_elem? (replicate n x) j ≡ some x
+unfolding replicate
+get_elem_replicate zero _ _ h = absurd (omega only h)
+get_elem_replicate (suc _) zero _ _ = refl
+get_elem_replicate (suc n) (suc j) x h = get_elem_replicate n j x (omega only h)
+
+get_elem_set : (xs : List Bool) (i j : ℕ) (v : Bool)
+  → i < length xs
+  → get_elem? (set xs i v) j ≡ cond (eqb i j) (some v) (get_elem? xs j)
+get_elem_set [] _ _ _ h = absurd (omega only h)
+get_elem_set (_ ∷ _) zero zero _ _ = refl
+get_elem_set (_ ∷ _) zero (suc _) _ _ = grind
+get_elem_set (_ ∷ _) (suc _) zero _ _ = grind
+get_elem_set (_ ∷ xs) (suc i) (suc j) v h = grind only (get_elem_set xs i j v (omega only h))
+
+bytes_eq_diff_len : (a b : List ℕ) → length a ≢ length b → bytes_eq a b ≡ false
+unfolding bytes_eq
+bytes_eq_diff_len [] [] h = absurd (h refl)
+bytes_eq_diff_len [] (_ ∷ _) _ = refl
+bytes_eq_diff_len (_ ∷ _) [] _ = refl
+bytes_eq_diff_len (x ∷ xs) (y ∷ ys) h =
+  let ih = bytes_eq_diff_len xs ys (λ eq. h (ap suc eq)) in
+  grind only ih
+
+-- 1. has_wildcard
+pub has_wildcard-returns-then-is_wildcard : has_wildcard-returns-then-is_wildcard-goal
+unfolding has_wildcard_spec
+has_wildcard-returns-then-is_wildcard known =
+  let hd = drop_cons known.args.pat.now known.loop-i.i known.element-pat.value known.element-pat.is in
+  grind (default_tactic, hd)
+
+pub has_wildcard-loop-i-preserved : has_wildcard-loop-i-preserved-goal
+unfolding has_wildcard_spec
+has_wildcard-loop-i-preserved known =
+  let hd = drop_cons known.args.pat.now known.loop-i.i known.element-pat.value known.element-pat.is in
+  grind (default_tactic, hd)
+
+pub has_wildcard-returns : has_wildcard-returns-goal
+unfolding has_wildcard_spec
+has_wildcard-returns known =
+  let hd = drop_all_nil known.args.pat.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 2. literal_prefix_len
+pub literal_prefix_len-returns-then-is_wildcard : literal_prefix_len-returns-then-is_wildcard-goal
+unfolding literal_prefix_len_spec
+literal_prefix_len-returns-then-is_wildcard known =
+  let hd = drop_cons known.args.pat.now known.loop-i.i known.element-pat.value known.element-pat.is in
+  grind (default_tactic, hd)
+
+pub literal_prefix_len-loop-i-preserved : literal_prefix_len-loop-i-preserved-goal
+unfolding literal_prefix_len_spec
+literal_prefix_len-loop-i-preserved known =
+  let hd = drop_cons known.args.pat.now known.loop-i.i known.element-pat.value known.element-pat.is in
+  grind (default_tactic, hd)
+
+pub literal_prefix_len-returns : literal_prefix_len-returns-goal
+unfolding literal_prefix_len_spec
+literal_prefix_len-returns known =
+  let hd = drop_all_nil known.args.pat.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+-- 3. escape_glob
+pub escape_byte_into-returns : escape_byte_into-returns-goal
+escape_byte_into-returns known =
+  let ha = list_append_assoc known.args.out.old (92 ∷ []) (known.args.b ∷ []) in
+  grind (default_tactic, ha)
+
+pub escape_glob-loop-i-preserved : escape_glob-loop-i-preserved-goal
+unfolding escape_glob_spec
+escape_glob-loop-i-preserved known =
+  let hd = drop_cons known.args.text.now known.loop-i.i known.element-text.value known.element-text.is in
+  let ha = list_append_assoc known.loop-i.out (escape_glob_spec (known.element-text.value ∷ [])) (escape_glob_spec (drop (known.loop-i.i + 1) known.args.text.now)) in
+  let ha2 = list_append_assoc known.loop-i.out (92 ∷ known.element-text.value ∷ []) (escape_glob_spec (drop (known.loop-i.i + 1) known.args.text.now)) in
+  let ha3 = list_append_assoc known.loop-i.out (known.element-text.value ∷ []) (escape_glob_spec (drop (known.loop-i.i + 1) known.args.text.now)) in
+  grind (default_tactic, hd, ha, ha2, ha3)
+
+pub escape_glob-returns : escape_glob-returns-goal
+unfolding escape_glob_spec
+escape_glob-returns known =
+  let hd = drop_all_nil known.args.text.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  grind (default_tactic, hd, hn)
+
+data DecEq (a b : ℕ) : Type 0 where
+  is_eq : a ≡ b → DecEq a b
+  not_eq : a ≢ b → DecEq a b
+
+dec_eq : (a b : ℕ) → DecEq a b
+dec_eq zero zero = is_eq refl
+dec_eq zero (suc _) = not_eq (λ h. absurd (omega only h))
+dec_eq (suc _) zero = not_eq (λ h. absurd (omega only h))
+dec_eq (suc a) (suc b) = elim (dec_eq a b) [
+  | is_eq h ↦ is_eq (ap suc h)
+  | not_eq h ↦ not_eq (λ eq. h (omega only eq))
+]
+
+-- 4. match_glob (backward DP equivalence to recursive `glob_match_spec`!)
+pub match_glob-loop-rev_i-init : match_glob-loop-rev_i-init-goal
+unfolding glob_match_spec
+match_glob-loop-rev_i-init known =
+  (grind default_tactic,
+   λ j hj.
+     let hp = drop_all_nil known.args.pat.now known.len-plen.result (omega) in
+     let hs = get_elem_set known.deref_mut.result.old known.len-tlen.result j true (grind default_tactic) in
+     elim (dec_eq j known.len-tlen.result) [
+       | is_eq heq ↦
+         let ht = drop_all_nil known.args.text.now j (omega) in
+         grind (default_tactic, hp, hs, ht, heq)
+       | not_eq hne ↦
+         let hr = get_elem_replicate (known.len-tlen.result + 1) j false (omega) in
+         let p = drop_nonempty known.args.text.now j (omega) in
+         grind (default_tactic, hp, hs, hr, p.2, hne)
+     ])
+
+pub match_glob-loop-rev_j-init : match_glob-loop-rev_j-init-goal
+unfolding glob_match_spec any_suffix
+match_glob-loop-rev_j-init known =
+  (grind default_tactic,
+   grind default_tactic,
+   λ j hlo hhi.
+     let hp = drop_cons known.args.pat.now known.i.result known.element-pat.value known.element-pat.is in
+     let ht = drop_all_nil known.args.text.now j (omega) in
+     let hs = get_elem_set known.deref_mut-2.result.old known.len-tlen.result j known.after-if-p-eq42.value (grind default_tactic) in
+     let hdp = known.loop-rev_i.invariant.1 known.len-tlen.result (omega) in
+     grind (default_tactic, hp, ht, hs, hdp))
+
+pub match_glob-loop-rev_j-preserved : match_glob-loop-rev_j-preserved-goal
+unfolding glob_match_spec any_suffix
+match_glob-loop-rev_j-preserved known =
+  (grind default_tactic,
+   grind default_tactic,
+   λ k hlo hhi.
+     let j = known.j.result in
+     let hp = drop_cons known.args.pat.now known.i.result known.element-pat.value known.element-pat.is in
+     let hs = get_elem_set known.loop-rev_j.curr j k in
+     elim (dec_eq k j) [
+       | is_eq heq ↦
+         let pt = drop_nonempty known.args.text.now j (omega) in
+         let hdp_j = known.loop-rev_i.invariant.1 j (omega) in
+         let hdp_j1 = known.loop-rev_i.invariant.1 (j + 1) (omega) in
+         let hcur_j1 = known.loop-rev_j.invariant.2 (j + 1) (omega) (omega) in
+         grind (default_tactic, hp, pt.1, pt.2, hs, hdp_j, hdp_j1, hcur_j1, heq)
+       | not_eq hne ↦
+         let hcur_k = known.loop-rev_j.invariant.2 k (omega) (omega) in
+         grind (default_tactic, hs, hcur_k, hne)
+     ])
+
+-- 5. slices_eq
+pub slices_eq-returns-then-len-len : slices_eq-returns-then-len-len-goal
+slices_eq-returns-then-len-len known =
+  let h = bytes_eq_diff_len known.args.a.now known.args.b.now in
+  grind (default_tactic, h)
+
+pub slices_eq-returns-then-a-b : slices_eq-returns-then-a-b-goal
+unfolding bytes_eq
+slices_eq-returns-then-a-b known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind (default_tactic, ha, hb)
+
+pub slices_eq-loop-i-preserved : slices_eq-loop-i-preserved-goal
+unfolding bytes_eq
+slices_eq-loop-i-preserved known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+  grind (default_tactic, ha, hb)
+
+pub slices_eq-returns : slices_eq-returns-goal
+unfolding bytes_eq
+slices_eq-returns known =
+  let ha = drop_all_nil known.args.a.now known.loop-i.i (omega) in
+  let hb = drop_all_nil known.args.b.now known.loop-i.i (omega) in
+  grind (default_tactic, ha, hb)
