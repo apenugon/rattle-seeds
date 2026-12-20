@@ -21,11 +21,11 @@ from Rattle.csv.crate.needs {𝓁} use
     parse_fields-returns-then-in_quotes-goal,
     parse_fields-returns-goal,
     parse_csv-loop-i-preserved-goal,
-    parse_csv-returns-in_err-rec-clause-unnamed-2-goal,
+    parse_csv-returns-in_err-rec-goal,
     parse_csv-loop-i-preserved-2-goal,
-    parse_csv-returns-then-in_quotes-clause-unnamed-2-goal,
-    parse_csv-returns-in_err-rec-2-clause-unnamed-2-goal,
-    parse_csv-returns-clause-unnamed-2-goal
+    parse_csv-returns-then-in_quotes-goal,
+    parse_csv-returns-in_err-rec-2-goal,
+    parse_csv-returns-goal
 from Rattle.csv.specs use
     idx, needs_quoting_spec, escape_inner_spec, encode_fields_spec,
     parse_fields_loop, parse_fields_spec, parse_csv_finish, parse_csv_loop
@@ -233,8 +233,8 @@ parse_csv-loop-i-preserved known =
   let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
   grind (default_tactic, h)
 
-pub parse_csv-returns-in_err-rec-clause-unnamed-2 : parse_csv-returns-in_err-rec-clause-unnamed-2-goal
-parse_csv-returns-in_err-rec-clause-unnamed-2 known =
+pub parse_csv-returns-in_err-rec : parse_csv-returns-in_err-rec-goal
+parse_csv-returns-in_err-rec known =
   let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
   grind (default_tactic, h)
 
@@ -243,17 +243,17 @@ parse_csv-loop-i-preserved-2 known =
   let h = (parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records).1 (omega) in
   grind (default_tactic, h)
 
-pub parse_csv-returns-then-in_quotes-clause-unnamed-2 : parse_csv-returns-then-in_quotes-clause-unnamed-2-goal
-parse_csv-returns-then-in_quotes-clause-unnamed-2 known =
+pub parse_csv-returns-then-in_quotes : parse_csv-returns-then-in_quotes-goal
+parse_csv-returns-then-in_quotes known =
   let h = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
   grind (default_tactic, h)
 
-pub parse_csv-returns-in_err-rec-2-clause-unnamed-2 : parse_csv-returns-in_err-rec-2-clause-unnamed-2-goal
-parse_csv-returns-in_err-rec-2-clause-unnamed-2 known =
+pub parse_csv-returns-in_err-rec-2 : parse_csv-returns-in_err-rec-2-goal
+parse_csv-returns-in_err-rec-2 known =
   let h = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
   grind (default_tactic, h)
 
-pub parse_csv-returns-clause-unnamed-2 : parse_csv-returns-clause-unnamed-2-goal
-parse_csv-returns-clause-unnamed-2 known =
+pub parse_csv-returns : parse_csv-returns-goal
+parse_csv-returns known =
   let h1 = parse_csv_cases (known.len-n.result - known.loop-i.i) known.args.input.now known.args.cfg.delimiter known.args.cfg.quote known.loop-i.i known.loop-i.record_start known.loop-i.in_quotes known.loop-i.skip_next known.loop-i.records in
   grind (default_tactic, h1)

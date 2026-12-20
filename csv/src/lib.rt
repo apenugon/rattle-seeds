@@ -190,14 +190,13 @@ fn parse_fields(data: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvError>
 #[total]
 pub fn parse_record(line: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvError>
     ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
-    }
-    ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ true →
-            elim (parse_record_spec line.now cfg.delimiter cfg.quote) [
+        elim (validate_config_spec cfg.delimiter cfg.quote) [
+            | false ↦ result ≡ Err CsvError.InvalidConfig
+            | true ↦ elim (parse_record_spec line.now cfg.delimiter cfg.quote) [
                 | None ↦ result ≡ Err CsvError.UnterminatedQuote
                 | Some fs ↦ result ≡ Ok fs
             ]
+        ]
     }
 {
     if !validate_config(cfg) {
@@ -220,14 +219,13 @@ pub fn parse_record(line: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<u8>>, CsvErro
 #[total]
 pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvError>
     ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
-    }
-    ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ true →
-            elim (parse_csv_spec input.now cfg.delimiter cfg.quote cfg.has_header) [
+        elim (validate_config_spec cfg.delimiter cfg.quote) [
+            | false ↦ result ≡ Err CsvError.InvalidConfig
+            | true ↦ elim (parse_csv_spec input.now cfg.delimiter cfg.quote cfg.has_header) [
                 | None ↦ result ≡ Err CsvError.UnterminatedQuote
                 | Some recs ↦ result ≡ Ok recs
             ]
+        ]
     }
 {
     if !validate_config(cfg) {
@@ -287,14 +285,13 @@ pub fn parse_csv(input: &[u8], cfg: CsvConfig) -> Result<Vec<Vec<Vec<u8>>>, CsvE
 #[total]
 pub fn count_columns(line: &[u8], cfg: CsvConfig) -> Result<usize, CsvError>
     ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ false → result ≡ Err CsvError.InvalidConfig
-    }
-    ensures {
-        validate_config_spec cfg.delimiter cfg.quote ≡ true →
-            elim (count_columns_spec line.now cfg.delimiter cfg.quote) [
+        elim (validate_config_spec cfg.delimiter cfg.quote) [
+            | false ↦ result ≡ Err CsvError.InvalidConfig
+            | true ↦ elim (count_columns_spec line.now cfg.delimiter cfg.quote) [
                 | None ↦ result ≡ Err CsvError.UnterminatedQuote
                 | Some n ↦ result ≡ Ok n
             ]
+        ]
     }
 {
     let fields = parse_record(line, cfg)?;
