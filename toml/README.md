@@ -1,12 +1,13 @@
 # toml
 
-Pure-Rattle TOML parser and renderer — tables, array-of-tables, inline tables, arrays, literals, and comments — verified memory-safe and panic-free with an AnTT contract on every public function.
+Pure-Rattle TOML parser and renderer — comments, root key/value pairs, `[section]` tables, `[[array-of-tables]]`, basic and literal strings, integers, booleans, arrays, and inline tables — the exact subset used by `Seed.toml`, `Seed.lock`, and `~/.maraca/config.toml`. Single-pass byte-level parser: no regex, no backtracking, zero dependencies.
 
 | | |
 |---|---|
-| Verification | **0/6 `full_spec`** — bounds-only contracts (empty-input laws, length guards); functional correctness covered by test vectors |
+| Verification | **0/6 `full_spec`** (honest: all public contracts are empty-input laws only, not value-level spec equality); functional correctness is covered by 6 test vectors incl. parse→render→parse round-trip |
 | Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`, zero panics, zero dependencies; single-pass byte parser, no regex, no backtracking |
+| Mutation kill rate | **0.0% (0/5** killed, `maraca audit --mutate --max-mutants 12`) — every mutant survived: boundary-only contracts pin nothing on general inputs |
+| Runtime | zero `unsafe`, zero panics, zero dependencies; unescaped basic strings slice the input directly (zero extra allocations) |
 
 ## Install
 
@@ -19,33 +20,35 @@ maraca add toml
 toml = "0.2.1"
 ```
 
-## API and What Is Actually Proven
+## Proven API (`specs/Lib.antt`)
+
+`specs/Lib.antt` states `NonEmptyKey len = 0 < len` (bare-key length invariant) and `ValidDepth d = d ≤ 32` (bounded array / inline-table nesting). Public contracts are proved boundary laws; the value-level behavior of every feature is pinned by tests instead of spec equality.
 
 | Function | Proved (AnTT contract) | Test-covered only |
 |---|---|---|
-| `parse(input)` | empty input ⇒ `Ok` all-empty `TomlDoc` (never `Err`) | tables, `[[array-of-tables]]`, inline tables, arrays, literal strings, comments; `UnterminatedString` / `InvalidEscape` / `InvalidSyntax` / `InvalidHeader` errors |
-| `render(doc)` | all-empty doc ⇒ empty string | `key = value`, `[table]`, `[[array]]` layout; parse→render→parse round-trip |
-| `get_str` / `get_bool` / `get_i64` | no `[table]` ⇒ `None` | typed lookup from named tables |
-| `get_table(section)` | no `[table]` ⇒ `None` | inline-table entry access |
-
-Single-pass byte-level parser: no regex, no backtracking; unescaped basic strings slice the input directly (zero extra allocations); `specs/Lib.antt` states the `NonEmptyKey` and `ValidDepth ≤ 32` bounds used in proofs.
+| `parse(input: &str) -> Result<TomlDoc, Error>` | empty input ⇒ `Ok` all-empty `TomlDoc` (never `Err`) | tables, `[[array-of-tables]]`, inline tables, arrays, literal strings, comments; `UnterminatedString` / `InvalidEscape` / `InvalidNumber` / `InvalidSyntax` / `InvalidHeader` errors |
+| `render(doc: &TomlDoc) -> String` | all-empty doc ⇒ empty string | `key = value`, `[table]`, `[[array]]` layout; parse→render→parse round-trip identity |
+| `doc.get_str(section, key) -> Option<&str>` | no `[table]` ⇒ `None` | typed lookup from named tables |
+| `doc.get_bool(section, key) -> Option<bool>` | no `[table]` ⇒ `None` | typed lookup from named tables |
+| `doc.get_i64(section, key) -> Option<i64>` | no `[table]` ⇒ `None` | typed lookup from named tables |
+| `doc.get_table(section) -> Option<&[(String, TomlValue)]>` | no `[table]` ⇒ `None` | inline-table entry access |
 
 ## Usage
 
 ```rust
-use toml::{parse, render, TomlValue};
+use toml::{parse, render, Error, TomlValue};
 
-let doc = parse("[seed]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n").unwrap();
+let doc = parse("[seed]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
 assert_eq!(doc.get_str("seed", "name"), Some("demo"));
 
 let rendered = render(&doc);
-assert_eq!(parse(&rendered).unwrap(), doc);  // round-trip
+assert_eq!(parse(rendered.as_str()).unwrap(), doc);  // round-trip identity
 
 let lock = parse("[[seed]]\nname = \"a\"\n\n[[seed]]\nname = \"b\"\n").unwrap();
 assert_eq!(lock.array_tables.len(), 2);
 
-assert_eq!(parse("\"unterminated"), Err(toml::Error::UnterminatedString));
-assert_eq!(parse("[bad header"), Err(toml::Error::InvalidHeader));
+assert_eq!(parse("\"unterminated"), Err(Error::UnterminatedString));
+assert_eq!(parse("[bad header"), Err(Error::InvalidHeader));
 
 let cfg = parse("items = [1, 2, 3]\nraw = 'C:\\path'\nflag = true\n").unwrap();
 match cfg.root.get(1) {
@@ -57,5 +60,9 @@ match cfg.root.get(1) {
 ## Verify
 
 ```sh
-maraca shake --brief               # VERIFIED ✔ — 0 axioms, 0 proof holes
+maraca verify              # VERIFIED ✔ — 0 axioms, 0 proof holes, 6 tests
+maraca audit               # 0/6 full_spec
+maraca audit --mutate --max-mutants 12   # 0/5 killed (0.0%) — boundary-only contracts
 ```
+
+License: Apache-2.0 (see [LICENSE](LICENSE)).

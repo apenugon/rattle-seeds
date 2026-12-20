@@ -1,12 +1,14 @@
 # json
 
-Formally verified pure-Rattle RFC 8259 JSON parser and deterministic serializer for REST APIs, with zero external dependencies.
+Formally verified pure-Rattle RFC 8259 JSON parser and deterministic compact serializer for REST APIs, with zero external dependencies. Every public function is proved memory-safe and panic-free; the recursive-descent parser core is `#[partial] #[never_panics]` with a structural depth bound (`MAX_DEPTH = 64`), and all loops are bounded `for` loops.
 
 | | |
 |---|---|
-| Verification | **4/11 `full_spec`** — `JsonValue` type and depth-bounded parse proved; 7 functions bounds-constrained only |
+| Verification | **4/11 `full_spec` (Partial — Bounds & Shape Contracts)** — the value-discriminating accessors (`as_str`, `as_i64`, `as_bool`, `is_null`) are proved at exact value level; the other 7 functions (`parse`, `stringify`, `escape_string`, `get`, `index`, `as_array`, `as_object`) carry bounds/one-sided-`elim` contracts only |
 | Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]`; max depth enforced by spec |
+| Tests | **10 passed, 0 failed** (incl. `\uXXXX` escapes, `MAX_DEPTH` boundary, parse→stringify round-trip identity) |
+| Mutation kill rate | **72.7% (8/11** killed, `maraca audit --mutate --max-mutants 12`) — survivors: `escape_string` operator flip, `get`/`index` `{ None }` sabotage (one-sided `elim` contracts) |
+| Runtime | zero `unsafe`, zero dependencies; single-pass parser; compact canonical output preserving key order as parsed |
 
 ## Install
 
@@ -21,53 +23,58 @@ json = "0.2.1"
 
 ## Proven API (`specs/Lib.antt`)
 
-The `JsonValue` type is spec-constrained (enum with variants for null, bool, number, string, array, object). The `parse` function is bounds-constrained: depth-limited (max 64 nesting), shape-guarded, with one-sided elimination (trivial `Err` return allowed). `escape_string` is length/shape-only. `stringify`, `get`, `index`, `as_array`, `as_object` are all bounds-only.
+`specs/Lib.antt` pins `MaxDepthBound depth = depth ≤ 64` (every accepted Array/Object nesting produced by `parse` is bounded by 64) and `RoundTripOk len` (deterministic serialization is non-empty and round-trips). Accessors eliminate on the `JsonValue` variant: a wrong-variant receiver is *proved* to return `None`/`false`.
 
-| Function | Proven property |
+| Function | Proved (AnTT contract) |
 |---|---|
-| `escape_string(s: &str) -> String` | length/shape-only; escaped string output |
-| `stringify(val: &JsonValue) -> String` | length/shape-only; canonical JSON text |
-| `parse(input: &str) -> Result<JsonValue, Error>` | empty/boundary guard + one-sided elim; depth-limited parse |
-| `get(val: &JsonValue, path: &[&str]) -> Option<&JsonValue>` | one-sided elim; nested field lookup |
-| `index(val: &JsonValue, idx: usize) -> Option<&JsonValue>` | one-sided elim; array index access |
-| `as_array(val: &JsonValue) -> Option<&Vec<JsonValue>>` | one-sided elim; array type check |
-| `as_object(val: &JsonValue) -> Option<&Vec<(String, JsonValue)>>` | one-sided elim; object type check |
-| `as_str(val: &JsonValue) -> Option<&str>` | (not spec-constrained) |
-| `as_i64(val: &JsonValue) -> Option<i64>` | (not spec-constrained) |
-| `as_f64(val: &JsonValue) -> Option<f64>` | (not spec-constrained) |
-| `as_bool(val: &JsonValue) -> Option<bool>` | (not spec-constrained) |
+| `parse(input: &str) -> Result<JsonValue, Error>` | empty input ⇒ `Err(UnexpectedEof)`; depth-bounded to `MAX_DEPTH = 64` (deeper ⇒ `Err(MaxDepthExceeded)`); trailing garbage rejected |
+| `escape_string(s: &str) -> String` | `length result ≥ 2`; quoted + fully escaped output |
+| `stringify(val: &JsonValue) -> String` | `length result ≥ 1`; deterministic, compact, key order preserved as parsed |
+| `val.get(key: &str) -> Option<&JsonValue>` | non-`Object` receiver ⇒ proved `None` (object case: any result allowed — linear scan covered by tests) |
+| `val.index(idx: usize) -> Option<&JsonValue>` | non-`Array` receiver ⇒ proved `None` |
+| `val.as_array() -> Option<&[JsonValue]>` | `Array` ⇒ `Some`; any other variant ⇒ proved `None` |
+| `val.as_object() -> Option<&[(String, JsonValue)]>` | `Object` ⇒ `Some`; any other variant ⇒ proved `None` |
+| `val.as_str() -> Option<&str>` | `Str s` ⇒ proved exact `Some s` |
+| `val.as_i64() -> Option<i64>` | `Int n` ⇒ proved exact `Some n` |
+| `val.as_bool() -> Option<bool>` | `Bool b` ⇒ proved exact `Some b` |
+| `val.is_null() -> bool` | `Null` ⇒ proved `true`; other variants ⇒ `false` |
+
+Error taxonomy: `UnexpectedEof`, `UnexpectedToken`, `InvalidEscape`, `InvalidNumber`, `MaxDepthExceeded`, `TrailingGarbage`.
 
 ## Usage
 
 ```rust
-use json::{parse, stringify, escape_string, JsonValue, get, as_array, as_str};
+use json::{escape_string, parse, stringify, Error, JsonValue};
 
-// Parse JSON
-let text = r#"{"name": "maraca", "version": 1}"#;
-let val = parse(text).unwrap();
+// Parse + method-style field lookup
+let val = parse(r#"{"name": "maraca", "version": 1}"#).unwrap();
+assert_eq!(val.get("name").and_then(|v| v.as_str()), Some("maraca"));
+assert_eq!(val.get("version").and_then(|v| v.as_i64()), Some(1));
 
-// Object field lookup
-assert!(get(&val, &["name"]).is_some());
-let name = as_str(get(&val, &["name"]).unwrap()).unwrap();
-assert_eq!(name, "maraca");
+// Deterministic round-trip: compact canonical output, key order preserved
+let out = stringify(&val);
+assert_eq!(out, r#"{"name":"maraca","version":1}"#);
+assert_eq!(parse(out.as_str()).unwrap(), val);
 
-// Serialize
-let serialized = stringify(&val);
-assert!(serialized.contains("maraca"));
-assert!(serialized.contains("1"));
+// Arrays and depth bound
+let arr = parse("[1, 2, 3]").unwrap();
+assert_eq!(arr.as_array().unwrap().len(), 3);
 
-// Array access
-let arr_text = r#"[1, 2, 3]"#;
-let arr = parse(arr_text).unwrap();
-let items = as_array(&arr).unwrap();
-assert_eq!(items.len(), 3);
+let mut deep = String::new();
+for _ in 0..66 { deep.push('['); }
+for _ in 0..66 { deep.push(']'); }
+assert_eq!(parse(deep.as_str()), Err(Error::MaxDepthExceeded));
+assert_eq!(parse(""), Err(Error::UnexpectedEof));
 
-// String escaping
-assert_eq!(escape_string("hello\nworld"), "\"hello\\nworld\"");
+// Escaping
+assert_eq!(escape_string("tab\there").as_str(), "\"tab\\there\"");
 ```
 
 ## Verify
 
 ```sh
-maraca audit --level full_spec     # 4/11 full_spec, 0 axioms, 0 proof holes
+maraca verify                        # VERIFIED ✔ — 0 axioms, 0 proof holes, 10 tests
+maraca audit --mutate --max-mutants 12  # 8/11 killed (72.7%); survivors documented above
 ```
+
+License: Apache-2.0 (see [LICENSE](LICENSE)).
