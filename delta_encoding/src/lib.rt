@@ -1,0 +1,329 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** time-series and columnar compression primitives:
+//! - **ZigZag64** (`zigzag_encode`, `zigzag_decode`): exact Protobuf/Parquet `i64 <-> u64` bijection
+//! - **1st-order Wrapping Delta** (`delta_encode`, `delta_decode`)
+//! - **2nd-order Delta-of-Delta** (`dod_encode`, `dod_decode`): Gorilla / Prometheus TSDB / Parquet
+//! - **Frame-of-Reference (FoR)** (`for_encode`, `for_decode`): min-base offset packing
+//! - **Run-Length Encoding (RLE)** (`rle_encode`, `rle_decode`): `(count: 1..=255, byte)` stream codec
+//!
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.delta_encoding.specs use
+        idx, add64, sub64, zigzag_encode_spec, zigzag_decode_spec,
+        delta_enc_go, delta_encode_spec, delta_dec_go, delta_decode_spec,
+        dod_enc_go, dod_encode_spec, dod_dec_go, dod_decode_spec,
+        min_u64_go, sub_base_go, for_encode_spec, add_base_go, for_decode_spec,
+        count_run_go, rle_enc_go, rle_encode_spec, repeat_byte, rle_dec_go, rle_decode_spec
+};
+
+/// Protobuf/Parquet ZigZag64 encoding: maps signed `i64` bijectively to `u64`
+/// (`0 -> 0`, `-1 -> 1`, `1 -> 2`, `-2 -> 3`, ...).
+#[total]
+#[inline(always)]
+pub fn zigzag_encode(x: i64) -> u64
+    ensures { result ≡ zigzag_encode_spec x }
+{
+    if x >= 0 {
+        (x as u64) * 2
+    } else {
+        let abs_m1 = (-(x + 1)) as u64;
+        abs_m1 * 2 + 1
+    }
+}
+
+/// Exact inverse of `zigzag_encode`: maps `u64` bijectively back to signed `i64`.
+#[total]
+#[inline(always)]
+pub fn zigzag_decode(u: u64) -> i64
+    ensures { result ≡ zigzag_decode_spec u }
+{
+    let half = (u / 2) as i64;
+    if (u % 2) == 0 {
+        half
+    } else {
+        -half - 1
+    }
+}
+
+/// 1st-order wrapping delta encoding over `u64` values: `[x0, x1 - x0, x2 - x1, ...]`.
+#[total]
+#[inline]
+pub fn delta_encode(xs: &[u64]) -> Vec<u64>
+    ensures { result ≡ delta_encode_spec xs.now }
+{
+    let n = xs.len();
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    let mut prev = xs[0];
+    out.push(prev);
+    let mut i: usize = 1;
+    while i < n {
+        let cur = xs[i];
+        out.push(cur.wrapping_sub(prev));
+        prev = cur;
+        i = i + 1;
+    }
+    out
+}
+
+/// Exact inverse of `delta_encode`: prefix-sum reconstruction over wrapping `u64`.
+#[total]
+#[inline]
+pub fn delta_decode(deltas: &[u64]) -> Vec<u64>
+    ensures { result ≡ delta_decode_spec deltas.now }
+{
+    let n = deltas.len();
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    let mut prev = deltas[0];
+    out.push(prev);
+    let mut i: usize = 1;
+    while i < n {
+        prev = prev.wrapping_add(deltas[i]);
+        out.push(prev);
+        i = i + 1;
+    }
+    out
+}
+
+/// 2nd-order Delta-of-Delta encoding (Gorilla / Prometheus TSDB / Parquet):
+/// `[x0, d1 = x1 - x0, (x2 - x1) - d1, ...]`.
+#[total]
+#[inline]
+pub fn dod_encode(xs: &[u64]) -> Vec<u64>
+    ensures { result ≡ dod_encode_spec xs.now }
+{
+    let n = xs.len();
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    let x0 = xs[0];
+    out.push(x0);
+    if n == 1 {
+        return out;
+    }
+    let x1 = xs[1];
+    let d1 = x1.wrapping_sub(x0);
+    out.push(d1);
+    let mut prev_v = x1;
+    let mut prev_d = d1;
+    let mut i: usize = 2;
+    while i < n {
+        let cur = xs[i];
+        let d = cur.wrapping_sub(prev_v);
+        out.push(d.wrapping_sub(prev_d));
+        prev_v = cur;
+        prev_d = d;
+        i = i + 1;
+    }
+    out
+}
+
+/// Exact inverse of `dod_encode`: reconstructs original `u64` series from 2nd-order deltas.
+#[total]
+#[inline]
+pub fn dod_decode(deltas: &[u64]) -> Vec<u64>
+    ensures { result ≡ dod_decode_spec deltas.now }
+{
+    let n = deltas.len();
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    let x0 = deltas[0];
+    out.push(x0);
+    if n == 1 {
+        return out;
+    }
+    let d1 = deltas[1];
+    let x1 = x0.wrapping_add(d1);
+    out.push(x1);
+    let mut prev_v = x1;
+    let mut prev_d = d1;
+    let mut i: usize = 2;
+    while i < n {
+        let d = prev_d.wrapping_add(deltas[i]);
+        let v = prev_v.wrapping_add(d);
+        out.push(v);
+        prev_v = v;
+        prev_d = d;
+        i = i + 1;
+    }
+    out
+}
+
+/// Frame-of-Reference (FoR) encoding: computes `base = min(xs)` and returns `(base, [x - base])`.
+#[total]
+#[inline]
+pub fn for_encode(xs: &[u64]) -> (u64, Vec<u64>)
+    ensures { result ≡ for_encode_spec xs.now }
+{
+    let n = xs.len();
+    if n == 0 {
+        return (0, Vec::new());
+    }
+    let mut base = xs[0];
+    let mut i: usize = 1;
+    while i < n {
+        if xs[i] < base {
+            base = xs[i];
+        }
+        i = i + 1;
+    }
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    let mut j: usize = 0;
+    while j < n {
+        out.push(xs[j].wrapping_sub(base));
+        j = j + 1;
+    }
+    (base, out)
+}
+
+/// Exact inverse of `for_encode`: reconstructs `[base + off]` for each offset.
+#[total]
+#[inline]
+pub fn for_decode(base: u64, offsets: &[u64]) -> Vec<u64>
+    ensures { result ≡ for_decode_spec base offsets.now }
+{
+    let n = offsets.len();
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    let mut i: usize = 0;
+    while i < n {
+        out.push(base.wrapping_add(offsets[i]));
+        i = i + 1;
+    }
+    out
+}
+
+#[total]
+#[inline]
+fn count_run(bs: &[u8], start: usize, val: u8) -> usize
+    requires { start ≤ length bs.now }
+    ensures {
+        (result ≡ count_run_go bs.now start val 1 (length bs.now - start))
+        × (1 ≤ result) × (result ≤ 255)
+        × (start + (result - 1) ≤ length bs.now)
+    }
+{
+    let n = bs.len();
+    let mut i = start;
+    let mut cnt: usize = 1;
+    while i < n {
+        if cnt < 255 && bs[i] == val {
+            cnt = cnt + 1;
+            i = i + 1;
+        } else {
+            return cnt;
+        }
+    }
+    cnt
+}
+
+/// Run-Length Encoding (RLE) byte codec: emits `[count (1..=255), byte]` pairs.
+#[total]
+#[inline]
+pub fn rle_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ rle_encode_spec input.now }
+{
+    let n = input.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut pos: usize = 0;
+    let mut fuel: usize = n;
+    while fuel > 0 {
+        if pos >= n {
+            break;
+        }
+        let val = input[pos];
+        let run = count_run(input, pos + 1, val);
+        out.push(run as u8);
+        out.push(val);
+        pos = pos + run;
+        fuel = fuel - 1;
+    }
+    out
+}
+
+/// Run-Length Decoding: reconstructs raw bytes from `[count (1..=255), byte]` pairs.
+/// Returns `None` on odd-length input or zero-count runs.
+#[total]
+#[inline]
+pub fn rle_decode(encoded: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ rle_decode_spec encoded.now }
+{
+    let n = encoded.len();
+    if (n % 2) != 0 {
+        return None;
+    }
+    let pairs = n / 2;
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut pos: usize = 0;
+    let mut rem: usize = pairs;
+    while rem > 0 {
+        let cnt = encoded[pos] as usize;
+        let val = encoded[pos + 1];
+        if cnt == 0 {
+            return None;
+        }
+        let mut k: usize = 0;
+        while k < cnt {
+            out.push(val);
+            k = k + 1;
+        }
+        pos = pos + 2;
+        rem = rem - 1;
+    }
+    Some(out)
+}
+
+#[test]
+#[unconfined]
+pub fn test_delta_dod_for_zigzag_rle_roundtrips() {
+    // ZigZag64 exact canonical values
+    assert_eq!(zigzag_encode(0), 0);
+    assert_eq!(zigzag_encode(-1), 1);
+    assert_eq!(zigzag_encode(1), 2);
+    assert_eq!(zigzag_encode(-2), 3);
+    assert_eq!(zigzag_decode(0), 0);
+    assert_eq!(zigzag_decode(1), -1);
+    assert_eq!(zigzag_decode(2), 1);
+    assert_eq!(zigzag_decode(3), -2);
+    assert_eq!(zigzag_decode(zigzag_encode(i64::MAX)), i64::MAX);
+    assert_eq!(zigzag_decode(zigzag_encode(i64::MIN)), i64::MIN);
+
+    // 1st-order delta & 2nd-order delta-of-delta on periodic timestamps (Gorilla case!)
+    let ts: [u64; 5] = [1_700_000_000, 1_700_000_060, 1_700_000_120, 1_700_000_180, 1_700_000_240];
+    let d1 = delta_encode(&ts);
+    assert_eq!(d1.as_slice(), &[1_700_000_000, 60, 60, 60, 60]);
+    assert_eq!(delta_decode(d1.as_slice()).as_slice(), ts.as_slice());
+
+    let d2 = dod_encode(&ts);
+    assert_eq!(d2.as_slice(), &[1_700_000_000, 60, 0, 0, 0]);
+    assert_eq!(dod_decode(d2.as_slice()).as_slice(), ts.as_slice());
+
+    // Frame-of-Reference (FoR)
+    let vals: [u64; 4] = [1005, 1002, 1010, 1002];
+    let (base, offs) = for_encode(&vals);
+    assert_eq!(base, 1002);
+    assert_eq!(offs.as_slice(), &[3, 0, 8, 0]);
+    assert_eq!(for_decode(base, offs.as_slice()).as_slice(), vals.as_slice());
+
+    // Run-Length Encoding (RLE)
+    let enc = rle_encode(b"AAAABBBCCD");
+    assert_eq!(enc.as_slice(), &[4, b'A', 3, b'B', 2, b'C', 1, b'D']);
+    assert_eq!(rle_decode(enc.as_slice()).unwrap().as_slice(), b"AAAABBBCCD");
+    assert_eq!(rle_decode(&[1, b'A', 2]), None); // odd length
+    assert_eq!(rle_decode(&[0, b'A']), None);    // zero run rejected
+}

@@ -1,0 +1,127 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.delta_encoding.crate.given use
+    delta_encode-given,
+    delta_decode-given,
+    dod_encode-given,
+    dod_decode-given,
+    for_encode-given,
+    for_decode-given,
+    count_run-given,
+    rle_encode-given,
+    rle_decode-given
+from Rattle.delta_encoding.specs use
+    idx, delta_enc_go, delta_dec_go, dod_enc_go, dod_dec_go,
+    min_u64_go, sub_base_go, add_base_go, count_run_go,
+    rle_enc_go, repeat_byte, rle_dec_go
+from std.List use List, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend pfx o = elim o [ | none ↦ none | some tail ↦ some (pfx ++ tail) ]
+
+abbrev pub delta_encode : delta_encode-given {𝓁, _}
+delta_encode = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.out ++ delta_enc_go now.args.xs.now now.i now.prev (now.n - now.i)
+        ≡ idx now.args.xs.now 0 ∷ delta_enc_go now.args.xs.now 1 (idx now.args.xs.now 0) (now.n - 1));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub delta_decode : delta_decode-given {𝓁, _}
+delta_decode = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.out ++ delta_dec_go now.args.deltas.now now.i now.prev (now.n - now.i)
+        ≡ idx now.args.deltas.now 0 ∷ delta_dec_go now.args.deltas.now 1 (idx now.args.deltas.now 0) (now.n - 1));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub dod_encode : dod_encode-given {𝓁, _}
+dod_encode = record {
+  loop-i = λ now.
+    (2 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.out ++ dod_enc_go now.args.xs.now now.i now.prev_v now.prev_d (now.n - now.i)
+        ≡ now.x0 ∷ now.d1 ∷ dod_enc_go now.args.xs.now 2 now.x1 now.d1 (now.n - 2));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub dod_decode : dod_decode-given {𝓁, _}
+dod_decode = record {
+  loop-i = λ now.
+    (2 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (now.out ++ dod_dec_go now.args.deltas.now now.i now.prev_v now.prev_d (now.n - now.i)
+        ≡ now.x0 ∷ now.x1 ∷ dod_dec_go now.args.deltas.now 2 now.x1 now.d1 (now.n - 2));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub for_encode : for_encode-given {𝓁, _}
+for_encode = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (min_u64_go now.args.xs.now now.i now.base (now.n - now.i)
+        ≡ min_u64_go now.args.xs.now 1 (idx now.args.xs.now 0) (now.n - 1));
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (now.out ++ sub_base_go now.args.xs.now now.base now.j (now.n - now.j)
+        ≡ sub_base_go now.args.xs.now now.base 0 now.n);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub for_decode : for_decode-given {𝓁, _}
+for_decode = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ++ add_base_go now.args.offsets.now now.args.base now.i (now.n - now.i)
+        ≡ add_base_go now.args.offsets.now now.args.base 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub count_run : count_run-given {𝓁, _}
+count_run = record {
+  loop-i = λ now.
+    (now.args.start ≤ now.i)
+    × (now.i ≤ now.n)
+    × (1 ≤ now.cnt)
+    × (now.cnt ≤ 255)
+    × (now.i ≡ now.args.start + (now.cnt - 1))
+    × (count_run_go now.args.bs.now now.i now.args.val now.cnt (now.n - now.i)
+        ≡ count_run_go now.args.bs.now now.args.start now.args.val 1 (now.n - now.args.start));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub rle_encode : rle_encode-given {𝓁, _}
+rle_encode = record {
+  loop-fuel = λ now.
+    (now.pos ≤ now.n)
+    × (now.n - now.pos ≤ now.fuel)
+    × (now.out ++ rle_enc_go now.args.input.now now.pos now.fuel
+        ≡ rle_enc_go now.args.input.now 0 now.n);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub rle_decode : rle_decode-given {𝓁, _}
+rle_decode = record {
+  loop-rem = λ now.
+    (now.pos + 2 * now.rem ≡ now.n)
+    × (opt_prepend now.out (rle_dec_go now.args.encoded.now now.pos now.rem)
+        ≡ rle_dec_go now.args.encoded.now 0 now.pairs);
+  loop-rem-measure = λ now. now.rem;
+  loop-k = λ now.
+    (now.k ≤ now.cnt)
+    × (now.out ≡ now.out-initial ++ repeat_byte now.val now.k);
+  loop-k-measure = λ now. now.cnt - now.k;
+}

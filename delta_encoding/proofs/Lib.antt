@@ -1,0 +1,234 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.delta_encoding.crate.invariants {𝓁} use opt_prepend
+from Rattle.delta_encoding.crate.needs use
+    delta_encode-loop-i-preserved-goal,
+    delta_encode-returns-goal,
+    delta_decode-loop-i-preserved-goal,
+    delta_decode-returns-goal,
+    dod_encode-loop-i-preserved-goal,
+    dod_encode-returns-goal,
+    dod_decode-loop-i-preserved-goal,
+    dod_decode-returns-goal,
+    for_encode-loop-i-preserved-goal,
+    for_encode-loop-j-preserved-goal,
+    for_encode-returns-goal,
+    for_decode-loop-i-preserved-goal,
+    for_decode-returns-goal,
+    count_run-returns-else-cnt-lt255-goal,
+    count_run-loop-i-preserved-goal,
+    count_run-returns-goal,
+    rle_encode-loop-fuel-preserved-goal,
+    rle_encode-returns-goal,
+    rle_decode-loop-rem-init-goal,
+    rle_decode-returns-then-cnt-eq0-goal,
+    rle_decode-loop-k-init-goal,
+    rle_decode-loop-k-preserved-goal,
+    rle_decode-loop-rem-preserved-goal,
+    rle_decode-returns-goal
+from Rattle.delta_encoding.specs use
+    idx, add64, sub64, delta_enc_go, delta_dec_go, dod_enc_go, dod_dec_go,
+    min_u64_go, sub_base_go, add_base_go, count_run_go,
+    rle_enc_go, repeat_byte, rle_dec_go
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+opt_prepend_nil : (o : Option (List ℕ)) → opt_prepend [] o ≡ o
+opt_prepend_nil none = refl
+opt_prepend_nil (some _) = refl
+
+opt_prepend_assoc : (a b : List ℕ) (o : Option (List ℕ))
+  → opt_prepend (a ++ b) o ≡ opt_prepend a (opt_prepend b o)
+opt_prepend_assoc _ _ none = refl
+opt_prepend_assoc a b (some t) = ap (λ xs. some xs) (list_append_assoc a b t)
+
+repeat_byte_snoc : (val n : ℕ) → repeat_byte val n ++ (val ∷ []) ≡ repeat_byte val (n + 1)
+unfolding repeat_byte
+repeat_byte_snoc _ zero = refl
+repeat_byte_snoc val (suc n) = grind only (repeat_byte_snoc val n)
+
+delta_enc_step : (xs : List ℕ) (i prev rem : ℕ) → 0 < rem
+  → delta_enc_go xs i prev rem ≡ sub64 (idx xs i) prev ∷ delta_enc_go xs (i + 1) (idx xs i) (rem - 1)
+unfolding delta_enc_go
+delta_enc_step _ _ _ zero h = absurd (grind only h)
+delta_enc_step _ _ _ (suc _) _ = grind
+
+delta_dec_step : (ds : List ℕ) (i prev rem : ℕ) → 0 < rem
+  → delta_dec_go ds i prev rem ≡ add64 prev (idx ds i) ∷ delta_dec_go ds (i + 1) (add64 prev (idx ds i)) (rem - 1)
+unfolding delta_dec_go
+delta_dec_step _ _ _ zero h = absurd (grind only h)
+delta_dec_step _ _ _ (suc _) _ = grind
+
+dod_enc_step : (xs : List ℕ) (i prev_v prev_d rem : ℕ) → 0 < rem
+  → dod_enc_go xs i prev_v prev_d rem ≡
+      let cur = idx xs i in
+      let d = sub64 cur prev_v in
+      sub64 d prev_d ∷ dod_enc_go xs (i + 1) cur d (rem - 1)
+unfolding dod_enc_go
+dod_enc_step _ _ _ _ zero h = absurd (grind only h)
+dod_enc_step _ _ _ _ (suc _) _ = grind
+
+dod_dec_step : (ds : List ℕ) (i prev_v prev_d rem : ℕ) → 0 < rem
+  → dod_dec_go ds i prev_v prev_d rem ≡
+      let d = add64 prev_d (idx ds i) in
+      let v = add64 prev_v d in
+      v ∷ dod_dec_go ds (i + 1) v d (rem - 1)
+unfolding dod_dec_go
+dod_dec_step _ _ _ _ zero h = absurd (grind only h)
+dod_dec_step _ _ _ _ (suc _) _ = grind
+
+min_u64_step : (xs : List ℕ) (i best rem : ℕ) → 0 < rem
+  → min_u64_go xs i best rem ≡ min_u64_go xs (i + 1) (cond (ltb (idx xs i) best) (idx xs i) best) (rem - 1)
+unfolding min_u64_go
+min_u64_step _ _ _ zero h = absurd (grind only h)
+min_u64_step _ _ _ (suc _) _ = grind
+
+sub_base_step : (xs : List ℕ) (base i rem : ℕ) → 0 < rem
+  → sub_base_go xs base i rem ≡ sub64 (idx xs i) base ∷ sub_base_go xs base (i + 1) (rem - 1)
+unfolding sub_base_go
+sub_base_step _ _ _ zero h = absurd (grind only h)
+sub_base_step _ _ _ (suc _) _ = grind
+
+add_base_step : (offs : List ℕ) (base i rem : ℕ) → 0 < rem
+  → add_base_go offs base i rem ≡ add64 base (idx offs i) ∷ add_base_go offs base (i + 1) (rem - 1)
+unfolding add_base_go
+add_base_step _ _ _ zero h = absurd (grind only h)
+add_base_step _ _ _ (suc _) _ = grind
+
+count_run_step : (bs : List ℕ) (i val cnt rem : ℕ) → 0 < rem
+  → count_run_go bs i val cnt rem ≡
+      cond (ltb cnt 255 && eqb (idx bs i) val) (count_run_go bs (i + 1) val (cnt + 1) (rem - 1)) cnt
+unfolding count_run_go
+count_run_step _ _ _ _ zero h = absurd (grind only h)
+count_run_step _ _ _ _ (suc _) _ = grind
+
+rle_enc_step : (bs : List ℕ) (pos fuel : ℕ) → 0 < fuel
+  → rle_enc_go bs pos fuel ≡
+      cond (ltb pos (length bs))
+        (let val = idx bs pos in
+         let run = count_run_go bs (pos + 1) val 1 (length bs - (pos + 1)) in
+         run ∷ val ∷ rle_enc_go bs (pos + run) (fuel - 1))
+        []
+unfolding rle_enc_go
+rle_enc_step _ _ zero h = absurd (grind only h)
+rle_enc_step _ _ (suc _) _ = grind
+
+rle_enc_done : (bs : List ℕ) (pos fuel : ℕ) → length bs ≤ pos → rle_enc_go bs pos fuel ≡ []
+unfolding rle_enc_go
+rle_enc_done _ _ zero _ = refl
+rle_enc_done _ _ (suc _) h = grind only h
+
+rle_dec_step : (bs : List ℕ) (pos pairs : ℕ) → 0 < pairs
+  → rle_dec_go bs pos pairs ≡
+      let cnt = idx bs pos in
+      let val = idx bs (pos + 1) in
+      cond (eqb cnt 0) none
+        (opt_prepend (repeat_byte val cnt) (rle_dec_go bs (pos + 2) (pairs - 1)))
+unfolding rle_dec_go
+rle_dec_step _ _ zero h = absurd (grind only h)
+rle_dec_step _ _ (suc _) _ = grind
+
+pub delta_encode-loop-i-preserved : delta_encode-loop-i-preserved-goal {𝓁}
+delta_encode-loop-i-preserved known = grind (delta_enc_step, list_append_assoc)
+
+pub delta_encode-returns : delta_encode-returns-goal {𝓁}
+unfolding delta_enc_go
+delta_encode-returns known = grind (list_append_nil)
+
+pub delta_decode-loop-i-preserved : delta_decode-loop-i-preserved-goal {𝓁}
+delta_decode-loop-i-preserved known = grind (delta_dec_step, list_append_assoc)
+
+pub delta_decode-returns : delta_decode-returns-goal {𝓁}
+unfolding delta_dec_go
+delta_decode-returns known = grind (list_append_nil)
+
+pub dod_encode-loop-i-preserved : dod_encode-loop-i-preserved-goal {𝓁}
+dod_encode-loop-i-preserved known = grind (dod_enc_step, list_append_assoc)
+
+pub dod_encode-returns : dod_encode-returns-goal {𝓁}
+unfolding dod_enc_go
+dod_encode-returns known = grind (list_append_nil)
+
+pub dod_decode-loop-i-preserved : dod_decode-loop-i-preserved-goal {𝓁}
+dod_decode-loop-i-preserved known = grind (dod_dec_step, list_append_assoc)
+
+pub dod_decode-returns : dod_decode-returns-goal {𝓁}
+unfolding dod_dec_go
+dod_decode-returns known = grind (list_append_nil)
+
+pub for_encode-loop-i-preserved : for_encode-loop-i-preserved-goal {𝓁}
+for_encode-loop-i-preserved known = grind (min_u64_step)
+
+pub for_encode-loop-j-preserved : for_encode-loop-j-preserved-goal {𝓁}
+for_encode-loop-j-preserved known = grind (sub_base_step, list_append_assoc)
+
+pub for_encode-returns : for_encode-returns-goal {𝓁}
+unfolding min_u64_go sub_base_go
+for_encode-returns known = grind (list_append_nil)
+
+pub for_decode-loop-i-preserved : for_decode-loop-i-preserved-goal {𝓁}
+for_decode-loop-i-preserved known = grind (add_base_step, list_append_assoc)
+
+pub for_decode-returns : for_decode-returns-goal {𝓁}
+unfolding add_base_go
+for_decode-returns known = grind (list_append_nil)
+
+pub count_run-returns-else-cnt-lt255 : count_run-returns-else-cnt-lt255-goal {𝓁}
+count_run-returns-else-cnt-lt255 known = grind (count_run_step)
+
+pub count_run-loop-i-preserved : count_run-loop-i-preserved-goal {𝓁}
+count_run-loop-i-preserved known = grind (count_run_step)
+
+pub count_run-returns : count_run-returns-goal {𝓁}
+unfolding count_run_go
+count_run-returns known = grind
+
+pub rle_encode-loop-fuel-preserved : rle_encode-loop-fuel-preserved-goal {𝓁}
+rle_encode-loop-fuel-preserved known =
+  let hs = rle_enc_step known.args.input.now known.loop-fuel.pos known.loop-fuel.fuel (grind) in
+  grind (hs, list_append_assoc)
+
+pub rle_encode-returns : rle_encode-returns-goal {𝓁}
+rle_encode-returns known =
+  let hd = rle_enc_done known.args.input.now known.loop-fuel.pos known.loop-fuel.fuel (grind) in
+  grind (hd, list_append_nil)
+
+pub rle_decode-loop-rem-init : rle_decode-loop-rem-init-goal {𝓁}
+rle_decode-loop-rem-init known = grind (opt_prepend_nil)
+
+pub rle_decode-returns-then-cnt-eq0 : rle_decode-returns-then-cnt-eq0-goal {𝓁}
+rle_decode-returns-then-cnt-eq0 known = grind (rle_dec_step)
+
+pub rle_decode-loop-k-init : rle_decode-loop-k-init-goal {𝓁}
+unfolding repeat_byte
+rle_decode-loop-k-init known = grind (list_append_nil)
+
+pub rle_decode-loop-k-preserved : rle_decode-loop-k-preserved-goal {𝓁}
+rle_decode-loop-k-preserved known = grind (repeat_byte_snoc, list_append_assoc)
+
+pub rle_decode-loop-rem-preserved : rle_decode-loop-rem-preserved-goal {𝓁}
+rle_decode-loop-rem-preserved known =
+  let hs = rle_dec_step known.args.encoded.now known.loop-rem.pos known.loop-rem.rem (grind) in
+  grind (hs, opt_prepend_assoc)
+
+pub rle_decode-returns : rle_decode-returns-goal {𝓁}
+unfolding rle_dec_go
+rle_decode-returns known = grind (list_append_nil)

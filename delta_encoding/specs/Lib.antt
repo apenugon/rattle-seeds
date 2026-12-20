@@ -1,0 +1,178 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete bit-for-bit mathematical specification for `delta_encoding`:
+--   1. Exact Protobuf/Parquet ZigZag64 signed<->unsigned bijection (`zigzag_encode_spec`, `zigzag_decode_spec`)
+--   2. Exact 1st-order wrapping delta coding (`delta_encode_spec`, `delta_decode_spec`)
+--   3. Exact 2nd-order delta-of-delta coding (`dod_encode_spec`, `dod_decode_spec`) for TSDB / Gorilla / Parquet
+--   4. Exact Frame-of-Reference (FoR) min-base offset coding (`for_encode_spec`, `for_decode_spec`)
+--   5. Exact Run-Length Encoding (RLE) byte codec (`rle_encode_spec`, `rle_decode_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub U64_MOD : ℕ
+U64_MOD = 18446744073709551616
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % U64_MOD
+
+abbrev pub sub64 : ℕ → ℕ → ℕ
+sub64 a b = (a + U64_MOD - b) % U64_MOD
+
+-- ===========================================================================
+-- 1. ZigZag64 Bijection (i64 <-> u64: 0->0, -1->1, 1->2, -2->3, ...)
+-- ===========================================================================
+
+abbrev pub zigzag_encode_spec : ℤ → ℕ
+zigzag_encode_spec (pos n) = 2 * n
+zigzag_encode_spec (negsuc k) = 2 * k + 1
+
+abbrev pub zigzag_decode_spec : ℕ → ℤ
+zigzag_decode_spec u =
+  cond (eqb (u % 2) 0) (pos (u / 2)) (negsuc (u / 2))
+
+-- ===========================================================================
+-- 2. 1st-Order Wrapping Delta Coding (u64 stream)
+-- ===========================================================================
+
+unfoldable pub delta_enc_go : List ℕ → ℕ → ℕ → ℕ → List ℕ
+delta_enc_go _ _ _ zero = []
+delta_enc_go xs i prev (suc rem) =
+  let cur = idx xs i in
+  sub64 cur prev ∷ delta_enc_go xs (i + 1) cur rem
+
+abbrev pub delta_encode_spec : List ℕ → List ℕ
+delta_encode_spec xs =
+  cond (eqb (length xs) 0) []
+    (let x0 = idx xs 0 in x0 ∷ delta_enc_go xs 1 x0 (length xs - 1))
+
+unfoldable pub delta_dec_go : List ℕ → ℕ → ℕ → ℕ → List ℕ
+delta_dec_go _ _ _ zero = []
+delta_dec_go ds i prev (suc rem) =
+  let cur = add64 prev (idx ds i) in
+  cur ∷ delta_dec_go ds (i + 1) cur rem
+
+abbrev pub delta_decode_spec : List ℕ → List ℕ
+delta_decode_spec ds =
+  cond (eqb (length ds) 0) []
+    (let x0 = idx ds 0 in x0 ∷ delta_dec_go ds 1 x0 (length ds - 1))
+
+-- ===========================================================================
+-- 3. 2nd-Order Delta-of-Delta Coding (Gorilla / Parquet / Prometheus TSDB)
+-- ===========================================================================
+
+unfoldable pub dod_enc_go : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+dod_enc_go _ _ _ _ zero = []
+dod_enc_go xs i prev_v prev_d (suc rem) =
+  let cur = idx xs i in
+  let d = sub64 cur prev_v in
+  sub64 d prev_d ∷ dod_enc_go xs (i + 1) cur d rem
+
+abbrev pub dod_encode_spec : List ℕ → List ℕ
+dod_encode_spec xs =
+  let n = length xs in
+  cond (eqb n 0) []
+    (cond (eqb n 1) (idx xs 0 ∷ [])
+      (let x0 = idx xs 0 in
+       let x1 = idx xs 1 in
+       let d1 = sub64 x1 x0 in
+       x0 ∷ d1 ∷ dod_enc_go xs 2 x1 d1 (n - 2)))
+
+unfoldable pub dod_dec_go : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+dod_dec_go _ _ _ _ zero = []
+dod_dec_go ds i prev_v prev_d (suc rem) =
+  let d = add64 prev_d (idx ds i) in
+  let v = add64 prev_v d in
+  v ∷ dod_dec_go ds (i + 1) v d rem
+
+abbrev pub dod_decode_spec : List ℕ → List ℕ
+dod_decode_spec ds =
+  let n = length ds in
+  cond (eqb n 0) []
+    (cond (eqb n 1) (idx ds 0 ∷ [])
+      (let x0 = idx ds 0 in
+       let d1 = idx ds 1 in
+       let x1 = add64 x0 d1 in
+       x0 ∷ x1 ∷ dod_dec_go ds 2 x1 d1 (n - 2)))
+
+-- ===========================================================================
+-- 4. Frame-of-Reference (FoR) Min-Base Offset Coding
+-- ===========================================================================
+
+unfoldable pub min_u64_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+min_u64_go _ _ best zero = best
+min_u64_go xs i best (suc rem) =
+  let cur = idx xs i in
+  min_u64_go xs (i + 1) (cond (ltb cur best) cur best) rem
+
+unfoldable pub sub_base_go : List ℕ → ℕ → ℕ → ℕ → List ℕ
+sub_base_go _ _ _ zero = []
+sub_base_go xs base i (suc rem) =
+  sub64 (idx xs i) base ∷ sub_base_go xs base (i + 1) rem
+
+abbrev pub for_encode_spec : List ℕ → ℕ × List ℕ
+for_encode_spec xs =
+  cond (eqb (length xs) 0) (0, [])
+    (let base = min_u64_go xs 1 (idx xs 0) (length xs - 1) in
+     (base, sub_base_go xs base 0 (length xs)))
+
+unfoldable pub add_base_go : List ℕ → ℕ → ℕ → ℕ → List ℕ
+add_base_go _ _ _ zero = []
+add_base_go offs base i (suc rem) =
+  add64 base (idx offs i) ∷ add_base_go offs base (i + 1) rem
+
+abbrev pub for_decode_spec : ℕ → List ℕ → List ℕ
+for_decode_spec base offs = add_base_go offs base 0 (length offs)
+
+-- ===========================================================================
+-- 5. Run-Length Encoding (RLE): `(count: 1..=255, byte)` pairs
+-- ===========================================================================
+
+unfoldable pub count_run_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+count_run_go _ _ _ cnt zero = cnt
+count_run_go bs i val cnt (suc rem) =
+  cond (ltb cnt 255 && eqb (idx bs i) val)
+    (count_run_go bs (i + 1) val (cnt + 1) rem)
+    cnt
+
+unfoldable pub rle_enc_go : List ℕ → ℕ → ℕ → List ℕ
+rle_enc_go _ _ zero = []
+rle_enc_go bs off (suc fuel) =
+  cond (ltb off (length bs))
+    (let val = idx bs off in
+     let run = count_run_go bs (off + 1) val 1 (length bs - (off + 1)) in
+     run ∷ val ∷ rle_enc_go bs (off + run) fuel)
+    []
+
+abbrev pub rle_encode_spec : List ℕ → List ℕ
+rle_encode_spec bs = rle_enc_go bs 0 (length bs)
+
+unfoldable pub repeat_byte : ℕ → ℕ → List ℕ
+repeat_byte _ zero = []
+repeat_byte val (suc n) = val ∷ repeat_byte val n
+
+unfoldable pub rle_dec_go : List ℕ → ℕ → ℕ → Option (List ℕ)
+rle_dec_go _ _ zero = some []
+rle_dec_go bs off (suc pairs) =
+  let cnt = idx bs off in
+  let val = idx bs (off + 1) in
+  cond (eqb cnt 0) none
+    (elim (rle_dec_go bs (off + 2) pairs) [
+      | none ↦ none
+      | some rest ↦ some (repeat_byte val cnt ++ rest)
+    ])
+
+abbrev pub rle_decode_spec : List ℕ → Option (List ℕ)
+rle_decode_spec bs =
+  cond (eqb (length bs % 2) 0) (rle_dec_go bs 0 (length bs / 2)) none
