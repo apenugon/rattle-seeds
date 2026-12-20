@@ -1,8 +1,91 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
-from std.Path use ◌≡◌
+-- Complete mathematical ELF64 binary parser specification:
+--   - Exact little-endian u16 / u32 / u64 decoding (`le16_spec`, `le32_spec`, `le64_spec`)
+--   - Exact 64-byte ELF64 header validation & 12-field decoding (`elf_header_tag_spec`)
+--   - Exact program header table bounds & `PT_LOAD` segment validation (`phdrs_tag_spec`)
+--   - Exact section header table bounds & 10-field decoding (`shdrs_tag_spec`)
+--   - Exact segment byte slice extraction (`segment_bytes_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
 
 abbrev pub Elf64HeaderSize : ℕ
 Elf64HeaderSize = 64
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+unfoldable pub le16_spec : List ℕ → ℕ → ℕ
+le16_spec bs off = idx bs off + idx bs (off + 1) * 256
+
+unfoldable pub le32_spec : List ℕ → ℕ → ℕ
+le32_spec bs off =
+  idx bs off
+    + idx bs (off + 1) * 256
+    + idx bs (off + 2) * 65536
+    + idx bs (off + 3) * 16777216
+
+unfoldable pub le64_spec : List ℕ → ℕ → ℕ
+le64_spec bs off =
+  le32_spec bs off + le32_spec bs (off + 4) * 4294967296
+
+unfoldable pub elf_magic_ok_spec : List ℕ → Bool
+elf_magic_ok_spec buf =
+  eqb (idx buf 0) 127 && eqb (idx buf 1) 69 && eqb (idx buf 2) 76 && eqb (idx buf 3) 70
+
+-- Header parse status tag:
+--   0 = Ok, 1 = TooShort, 2 = BadMagic, 3 = NotElf64,
+--   4 = NotLittleEndian, 5 = UnsupportedVersion, 6 = InvalidTableBounds
+abbrev pub elf_header_tag_spec : List ℕ → ℕ
+elf_header_tag_spec buf =
+  cond (ltb (length buf) 64) 1
+    (cond (elf_magic_ok_spec buf)
+      (cond (eqb (idx buf 4) 2)
+        (cond (eqb (idx buf 5) 1)
+          (cond (eqb (idx buf 6) 1)
+            (cond (ltb (le16_spec buf 52) 64) 6 0)
+            5)
+          4)
+        3)
+      2)
+
+-- Program header PT_LOAD segment validation loop (0 = Ok, 7 = InvalidSegment)
+unfoldable pub phdrs_check_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+phdrs_check_go _ _ _ _ zero = 0
+phdrs_check_go buf phoff entsz i (suc rem) =
+  let off = phoff + i * entsz in
+  let p_type = le32_spec buf off in
+  let p_offset = le64_spec buf (off + 8) in
+  let p_filesz = le64_spec buf (off + 32) in
+  let p_memsz = le64_spec buf (off + 40) in
+  cond (eqb p_type 1)
+    (cond (ltb p_memsz p_filesz || ltb (length buf) (p_offset + p_filesz))
+      7
+      (phdrs_check_go buf phoff entsz (i + 1) rem))
+    (phdrs_check_go buf phoff entsz (i + 1) rem)
+
+-- Program header table status tag (0 = Ok, 6 = InvalidTableBounds, 7 = InvalidSegment)
+abbrev pub phdrs_tag_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+phdrs_tag_spec buf phoff entsz count =
+  cond (eqb count 0) 0
+    (cond (ltb entsz 56 || ltb (length buf) (phoff + count * entsz)) 6
+      (phdrs_check_go buf phoff entsz 0 count))
+
+-- Section header table status tag (0 = Ok, 6 = InvalidTableBounds)
+abbrev pub shdrs_tag_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+shdrs_tag_spec buf shoff entsz count =
+  cond (eqb count 0) 0
+    (cond (ltb entsz 64 || ltb (length buf) (shoff + count * entsz)) 6 0)
+
+-- Exact segment slice extraction spec
+abbrev pub segment_bytes_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+segment_bytes_spec buf start len =
+  cond (leb (start + len) (length buf))
+    (some (take len (drop start buf)))
+    none

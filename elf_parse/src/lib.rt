@@ -5,16 +5,17 @@
 //!
 //! Validates ELF64 little-endian headers, program headers (`PT_LOAD`, `PT_DYNAMIC`, etc.),
 //! section headers, and segment file bounds (`p_offset + p_filesz <= buf.len()` and
-//! `p_filesz <= p_memsz`) with zero panics and zero integer overflows (`0` axioms, `0` proof holes).
+//! `p_filesz <= p_memsz`) with complete mathematical specs (`100% full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use core::simd::{u8x2, u8x4, u8x8};
 use std::vec::Vec;
 
-ghost { from Rattle.elf_parse.specs use Elf64HeaderSize };
-ghost { from Rattle.elf_parse.types use Elf64Header, Elf64Phdr, Elf64Shdr };
+ghost { from native.List use drop, get_elem?, take };
+ghost { from std.Option use none, some };
+ghost { from Rattle.elf_parse.specs use Elf64HeaderSize, idx, le16_spec, le32_spec, le64_spec, elf_magic_ok_spec, elf_header_tag_spec, phdrs_check_go, phdrs_tag_spec, shdrs_tag_spec, segment_bytes_spec };
+ghost { from Rattle.elf_parse.types use Error, TooShort, BadMagic, NotElf64, NotLittleEndian, UnsupportedVersion, InvalidTableBounds, InvalidSegment, Elf64Header, Elf64Phdr, Elf64Shdr };
 
 pub const PT_NULL: u32 = 0;
 pub const PT_LOAD: u32 = 1;
@@ -89,24 +90,39 @@ pub struct Elf64Shdr {
 #[inline(always)]
 fn rd16(bs: &[u8], off: usize) -> u16
     requires { off + 2 ≤ length bs.now }
+    ensures { result ≡ le16_spec bs.now off }
 {
-    u16::from_le_bytes(u8x2::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u16) + (bs[off + 1] as u16) * 256
 }
 
 #[total]
 #[inline(always)]
 fn rd32(bs: &[u8], off: usize) -> u32
     requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ le32_spec bs.now off }
 {
-    u32::from_le_bytes(u8x4::from_slice(bs.split_at(off).1).to_array())
+    (bs[off] as u32)
+        + (bs[off + 1] as u32) * 256
+        + (bs[off + 2] as u32) * 65536
+        + (bs[off + 3] as u32) * 16777216
 }
 
 #[total]
 #[inline(always)]
 fn rd64(bs: &[u8], off: usize) -> u64
     requires { off + 8 ≤ length bs.now }
+    ensures { result ≡ le64_spec bs.now off }
 {
-    u64::from_le_bytes(u8x8::from_slice(bs.split_at(off).1).to_array())
+    (rd32(bs, off) as u64) + (rd32(bs, off + 4) as u64) * 4_294_967_296
+}
+
+#[total]
+#[inline(always)]
+fn has_elf_magic(buf: &[u8]) -> bool
+    requires { 4 ≤ length buf.now }
+    ensures { result ≡ elf_magic_ok_spec buf.now }
+{
+    buf[0] == 0x7F && buf[1] == b'E' && buf[2] == b'L' && buf[3] == b'F'
 }
 
 /// Parse and validate a 64-byte little-endian ELF64 file header.
@@ -114,14 +130,41 @@ fn rd64(bs: &[u8], off: usize) -> u64
 #[inline]
 pub fn parse_header(buf: &[u8]) -> Result<Elf64Header, Error>
     ensures {
-        (h : Elf64Header) → result ≡ Ok h →
-        (Elf64HeaderSize ≤ length buf.now) × (Elf64HeaderSize ≤ h.e_ehsize)
+        (elf_header_tag_spec buf.now ≡ 1 → result ≡ Err TooShort)
+        × (elf_header_tag_spec buf.now ≡ 2 → result ≡ Err BadMagic)
+        × (elf_header_tag_spec buf.now ≡ 3 → result ≡ Err NotElf64)
+        × (elf_header_tag_spec buf.now ≡ 4 → result ≡ Err NotLittleEndian)
+        × (elf_header_tag_spec buf.now ≡ 5 → result ≡ Err UnsupportedVersion)
+        × (elf_header_tag_spec buf.now ≡ 6 → result ≡ Err InvalidTableBounds)
+        × (elf_header_tag_spec buf.now ≡ 0 →
+            (result ≢ Err TooShort)
+            × (result ≢ Err BadMagic)
+            × (result ≢ Err NotElf64)
+            × (result ≢ Err NotLittleEndian)
+            × (result ≢ Err UnsupportedVersion)
+            × (result ≢ Err InvalidTableBounds)
+            × (result ≢ Err InvalidSegment)
+            × ((h : Elf64Header) → result ≡ Ok h →
+                (Elf64HeaderSize ≤ length buf.now)
+                × (Elf64HeaderSize ≤ h.e_ehsize)
+                × (h.e_type ≡ le16_spec buf.now 16)
+                × (h.e_machine ≡ le16_spec buf.now 18)
+                × (h.e_entry ≡ le64_spec buf.now 24)
+                × (h.e_phoff ≡ le64_spec buf.now 32)
+                × (h.e_shoff ≡ le64_spec buf.now 40)
+                × (h.e_flags ≡ le32_spec buf.now 48)
+                × (h.e_ehsize ≡ le16_spec buf.now 52)
+                × (h.e_phentsize ≡ le16_spec buf.now 54)
+                × (h.e_phnum ≡ le16_spec buf.now 56)
+                × (h.e_shentsize ≡ le16_spec buf.now 58)
+                × (h.e_shnum ≡ le16_spec buf.now 60)
+                × (h.e_shstrndx ≡ le16_spec buf.now 62)))
     }
 {
     if buf.len() < 64 {
         return Err(Error::TooShort);
     }
-    if buf[0] != 0x7F || buf[1] != b'E' || buf[2] != b'L' || buf[3] != b'F' {
+    if !has_elf_magic(buf) {
         return Err(Error::BadMagic);
     }
     if buf[4] != 2 {
@@ -158,7 +201,30 @@ pub fn parse_header(buf: &[u8]) -> Result<Elf64Header, Error>
 #[total]
 #[inline]
 pub fn parse_program_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64Phdr>, Error>
-    ensures { (ps : List Elf64Phdr) → result ≡ Ok ps → length ps ≡ hdr.now.e_phnum }
+    ensures {
+        (phdrs_tag_spec buf.now hdr.now.e_phoff hdr.now.e_phentsize hdr.now.e_phnum ≡ 6 → result ≡ Err InvalidTableBounds)
+        × (phdrs_tag_spec buf.now hdr.now.e_phoff hdr.now.e_phentsize hdr.now.e_phnum ≡ 7 → result ≡ Err InvalidSegment)
+        × (phdrs_tag_spec buf.now hdr.now.e_phoff hdr.now.e_phentsize hdr.now.e_phnum ≡ 0 →
+            (result ≢ Err TooShort)
+            × (result ≢ Err BadMagic)
+            × (result ≢ Err NotElf64)
+            × (result ≢ Err NotLittleEndian)
+            × (result ≢ Err UnsupportedVersion)
+            × (result ≢ Err InvalidTableBounds)
+            × (result ≢ Err InvalidSegment)
+            × ((ps : List Elf64Phdr) → result ≡ Ok ps →
+                (length ps ≡ hdr.now.e_phnum)
+                × ((k : ℕ) → k < length ps → (p : Elf64Phdr) → get_elem? ps k ≡ some p →
+                    let off = hdr.now.e_phoff + k * hdr.now.e_phentsize in
+                    (p.p_type ≡ le32_spec buf.now off)
+                    × (p.p_flags ≡ le32_spec buf.now (off + 4))
+                    × (p.p_offset ≡ le64_spec buf.now (off + 8))
+                    × (p.p_vaddr ≡ le64_spec buf.now (off + 16))
+                    × (p.p_paddr ≡ le64_spec buf.now (off + 24))
+                    × (p.p_filesz ≡ le64_spec buf.now (off + 32))
+                    × (p.p_memsz ≡ le64_spec buf.now (off + 40))
+                    × (p.p_align ≡ le64_spec buf.now (off + 48)))))
+    }
 {
     let count = hdr.e_phnum as usize;
     if count == 0 {
@@ -169,17 +235,13 @@ pub fn parse_program_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64P
         return Err(Error::InvalidTableBounds);
     }
     let phoff = hdr.e_phoff as usize;
-    let total = match count.checked_mul(entsz) {
-        Some(v) => v,
-        None => return Err(Error::InvalidTableBounds),
-    };
-    let end = match phoff.checked_add(total) {
-        Some(v) if v <= buf.len() => v,
-        _ => return Err(Error::InvalidTableBounds),
-    };
-    let _ = end;
+    let total = count * entsz;
+    if phoff > buf.len() || total > buf.len() - phoff {
+        return Err(Error::InvalidTableBounds);
+    }
     let mut out: Vec<Elf64Phdr> = Vec::with_capacity(count);
-    for i in 0..count {
+    let mut i: usize = 0;
+    while i < count {
         let off = phoff + i * entsz;
         let p_type = rd32(buf, off);
         let p_flags = rd32(buf, off + 4);
@@ -190,18 +252,15 @@ pub fn parse_program_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64P
         let p_memsz = rd64(buf, off + 40);
         let p_align = rd64(buf, off + 48);
         if p_type == PT_LOAD {
-            if p_filesz > p_memsz {
+            let po = p_offset as usize;
+            let pf = p_filesz as usize;
+            if p_filesz > p_memsz || po > buf.len() || pf > buf.len() - po {
                 return Err(Error::InvalidSegment);
             }
-            let seg_end = match (p_offset as usize).checked_add(p_filesz as usize) {
-                Some(v) if v <= buf.len() => v,
-                _ => return Err(Error::InvalidSegment),
-            };
-            let _ = seg_end;
         }
         out.push(Elf64Phdr { p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align });
+        i = i + 1;
     }
-    if out.len() != count { return Err(Error::InvalidTableBounds); }
     Ok(out)
 }
 
@@ -209,7 +268,31 @@ pub fn parse_program_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64P
 #[total]
 #[inline]
 pub fn parse_section_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64Shdr>, Error>
-    ensures { (ss : List Elf64Shdr) → result ≡ Ok ss → length ss ≡ hdr.now.e_shnum }
+    ensures {
+        (shdrs_tag_spec buf.now hdr.now.e_shoff hdr.now.e_shentsize hdr.now.e_shnum ≡ 6 → result ≡ Err InvalidTableBounds)
+        × (shdrs_tag_spec buf.now hdr.now.e_shoff hdr.now.e_shentsize hdr.now.e_shnum ≡ 0 →
+            (result ≢ Err TooShort)
+            × (result ≢ Err BadMagic)
+            × (result ≢ Err NotElf64)
+            × (result ≢ Err NotLittleEndian)
+            × (result ≢ Err UnsupportedVersion)
+            × (result ≢ Err InvalidTableBounds)
+            × (result ≢ Err InvalidSegment)
+            × ((ss : List Elf64Shdr) → result ≡ Ok ss →
+                (length ss ≡ hdr.now.e_shnum)
+                × ((k : ℕ) → k < length ss → (s : Elf64Shdr) → get_elem? ss k ≡ some s →
+                    let off = hdr.now.e_shoff + k * hdr.now.e_shentsize in
+                    (s.sh_name ≡ le32_spec buf.now off)
+                    × (s.sh_type ≡ le32_spec buf.now (off + 4))
+                    × (s.sh_flags ≡ le64_spec buf.now (off + 8))
+                    × (s.sh_addr ≡ le64_spec buf.now (off + 16))
+                    × (s.sh_offset ≡ le64_spec buf.now (off + 24))
+                    × (s.sh_size ≡ le64_spec buf.now (off + 32))
+                    × (s.sh_link ≡ le32_spec buf.now (off + 40))
+                    × (s.sh_info ≡ le32_spec buf.now (off + 44))
+                    × (s.sh_addralign ≡ le64_spec buf.now (off + 48))
+                    × (s.sh_entsize ≡ le64_spec buf.now (off + 56)))))
+    }
 {
     let count = hdr.e_shnum as usize;
     if count == 0 {
@@ -220,17 +303,13 @@ pub fn parse_section_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64S
         return Err(Error::InvalidTableBounds);
     }
     let shoff = hdr.e_shoff as usize;
-    let total = match count.checked_mul(entsz) {
-        Some(v) => v,
-        None => return Err(Error::InvalidTableBounds),
-    };
-    let end = match shoff.checked_add(total) {
-        Some(v) if v <= buf.len() => v,
-        _ => return Err(Error::InvalidTableBounds),
-    };
-    let _ = end;
+    let total = count * entsz;
+    if shoff > buf.len() || total > buf.len() - shoff {
+        return Err(Error::InvalidTableBounds);
+    }
     let mut out: Vec<Elf64Shdr> = Vec::with_capacity(count);
-    for i in 0..count {
+    let mut i: usize = 0;
+    while i < count {
         let off = shoff + i * entsz;
         out.push(Elf64Shdr {
             sh_name: rd32(buf, off),
@@ -244,31 +323,34 @@ pub fn parse_section_headers(buf: &[u8], hdr: &Elf64Header) -> Result<Vec<Elf64S
             sh_addralign: rd64(buf, off + 48),
             sh_entsize: rd64(buf, off + 56),
         });
+        i = i + 1;
     }
-    if out.len() != count { return Err(Error::InvalidTableBounds); }
     Ok(out)
 }
 
 /// Copy validated segment bytes into the raw bytes of an ELF64 segment inside `buf`.
 #[total]
-#[inline(always)]
+#[inline]
 pub fn segment_bytes(buf: &[u8], phdr: &Elf64Phdr) -> Result<Vec<u8>, Error>
-    ensures { (s : List ℕ) → result ≡ Ok s → length s ≡ phdr.now.p_filesz }
+    ensures {
+        elim (segment_bytes_spec buf.now phdr.now.p_offset phdr.now.p_filesz) [
+            | none ↦ result ≡ Err InvalidSegment
+            | some bs ↦ result ≡ Ok bs
+        ]
+    }
 {
     let start = phdr.p_offset as usize;
     let len = phdr.p_filesz as usize;
-    let end = match start.checked_add(len) {
-        Some(v) if v <= buf.len() => v,
-        _ => return Err(Error::InvalidSegment),
-    };
-    match buf.get(start..end) {
-        Some(s) => {
-            let mut out = vec![0u8; s.len()];
-            out.as_mut_slice().copy_from_slice(s);
-            Ok(out)
-        }
-        None => Err(Error::InvalidSegment),
+    if start > buf.len() || len > buf.len() - start {
+        return Err(Error::InvalidSegment);
     }
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let mut i: usize = 0;
+    while i < len {
+        out.push(buf[start + i]);
+        i = i + 1;
+    }
+    Ok(out)
 }
 
 #[test]

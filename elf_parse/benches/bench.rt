@@ -1,0 +1,167 @@
+#![targets("x86_64-linux")]
+
+use elf_parse::{parse_header, parse_program_headers, parse_section_headers, segment_bytes};
+use std::time::Instant;
+
+const ITERS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a minimal valid ELF64 binary with 1 program header and 1 section header.
+#[unconfined]
+fn make_elf() -> Vec<u8> {
+    // 64-byte header + 56-byte phdr + 64-byte shdr = 184 bytes, padded to 256
+    let mut elf = vec![0u8; 256];
+    elf[0] = 0x7F;
+    elf[1] = b'E';
+    elf[2] = b'L';
+    elf[3] = b'F';
+    elf[4] = 2; // ELF64
+    elf[5] = 1; // little-endian
+    elf[6] = 1; // version
+    elf[16] = 2; // ET_EXEC
+    elf[18] = 62; // EM_X86_64
+    elf[24] = 0x00;
+    elf[25] = 0x10; // e_entry = 0x1000
+    elf[32] = 64; // e_phoff = 64
+    elf[40] = 120; // e_shoff = 120
+    elf[52] = 64; // e_ehsize
+    elf[54] = 56; // e_phentsize
+    elf[56] = 1; // e_phnum
+    elf[58] = 64; // e_shentsize
+    elf[60] = 1; // e_shnum
+    elf[62] = 0; // e_shstrndx
+    // Program header at 64: PT_LOAD, offset=128, filesz=64, memsz=128
+    elf[64] = 1; // PT_LOAD
+    elf[68] = 5; // PF_R|PF_X
+    elf[72] = 128; // p_offset
+    elf[96] = 64; // p_filesz
+    elf[104] = 128; // p_memsz
+    // Section header at 120: minimal valid shdr
+    elf[120] = 1; // sh_name
+    elf[124] = 1; // SHT_PROGBITS
+    elf[120 + 8] = 2; // sh_flags: WRITE|ALLOC
+    elf[120 + 24] = 128; // sh_offset
+    elf[120 + 32] = 64; // sh_size
+    elf[128] = 0x90; // NOP byte
+    elf
+}
+
+#[unconfined]
+fn bench_parse_header() {
+    let elf = make_elf();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(h) = parse_header(&elf) {
+            acc = acc.wrapping_add(h.e_entry).wrapping_add(h.e_phnum as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_header", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_program_headers() {
+    let elf = make_elf();
+    let hdr = parse_header(&elf).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(phdrs) = parse_program_headers(&elf, &hdr) {
+            for p in phdrs {
+                acc = acc.wrapping_add(p.p_offset).wrapping_add(p.p_filesz);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_program_headers", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_parse_section_headers() {
+    let elf = make_elf();
+    let hdr = parse_header(&elf).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(shdrs) = parse_section_headers(&elf, &hdr) {
+            for s in shdrs {
+                acc = acc.wrapping_add(s.sh_offset).wrapping_add(s.sh_size);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_section_headers", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_segment_bytes() {
+    let elf = make_elf();
+    let hdr = parse_header(&elf).unwrap();
+    let phdrs = parse_program_headers(&elf, &hdr).unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(seg) = segment_bytes(&elf, &phdrs[0]) {
+            acc = acc.wrapping_add(seg.len() as u64).wrapping_add(seg[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("segment_bytes", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_full_parse() {
+    let elf = make_elf();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        if let Ok(h) = parse_header(&elf) {
+            if let Ok(phdrs) = parse_program_headers(&elf, &h) {
+                if let Ok(shdrs) = parse_section_headers(&elf, &h) {
+                    acc = acc
+                        .wrapping_add(h.e_entry)
+                        .wrapping_add(phdrs.len() as u64)
+                        .wrapping_add(shdrs.len() as u64);
+                }
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("full_parse", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_header();
+    bench_parse_program_headers();
+    bench_parse_section_headers();
+    bench_segment_bytes();
+    bench_full_parse();
+}

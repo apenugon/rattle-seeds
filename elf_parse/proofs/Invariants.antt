@@ -1,0 +1,72 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.elf_parse.crate.given use
+    parse_program_headers-given,
+    parse_section_headers-given,
+    segment_bytes-given
+from Rattle.elf_parse.specs use
+    le32_spec, le64_spec, phdrs_check_go, phdrs_tag_spec
+from Rattle.elf_parse.types use Elf64Phdr, Elf64Shdr
+from native.List use drop, get_elem?, length, take
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub parse_program_headers : parse_program_headers-given {𝓁, _}
+parse_program_headers = record {
+  loop-i = λ now.
+    let buf = now.args.buf.now in
+    let phoff = now.args.hdr.now.e_phoff in
+    let entsz = now.args.hdr.now.e_phentsize in
+    let count = now.args.hdr.now.e_phnum in
+    (now.i ≤ count)
+    × (length now.out ≡ now.i)
+    × (phdrs_check_go buf phoff entsz now.i (count - now.i) ≡ phdrs_tag_spec buf phoff entsz count)
+    × ((k : ℕ) → k < now.i → (p : Elf64Phdr) → get_elem? now.out k ≡ some p →
+        let off = phoff + k * entsz in
+        (p.p_type ≡ le32_spec buf off)
+        × (p.p_flags ≡ le32_spec buf (off + 4))
+        × (p.p_offset ≡ le64_spec buf (off + 8))
+        × (p.p_vaddr ≡ le64_spec buf (off + 16))
+        × (p.p_paddr ≡ le64_spec buf (off + 24))
+        × (p.p_filesz ≡ le64_spec buf (off + 32))
+        × (p.p_memsz ≡ le64_spec buf (off + 40))
+        × (p.p_align ≡ le64_spec buf (off + 48)));
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub parse_section_headers : parse_section_headers-given {𝓁, _}
+parse_section_headers = record {
+  loop-i = λ now.
+    let buf = now.args.buf.now in
+    let shoff = now.args.hdr.now.e_shoff in
+    let entsz = now.args.hdr.now.e_shentsize in
+    let count = now.args.hdr.now.e_shnum in
+    (now.i ≤ count)
+    × (length now.out ≡ now.i)
+    × ((k : ℕ) → k < now.i → (s : Elf64Shdr) → get_elem? now.out k ≡ some s →
+        let off = shoff + k * entsz in
+        (s.sh_name ≡ le32_spec buf off)
+        × (s.sh_type ≡ le32_spec buf (off + 4))
+        × (s.sh_flags ≡ le64_spec buf (off + 8))
+        × (s.sh_addr ≡ le64_spec buf (off + 16))
+        × (s.sh_offset ≡ le64_spec buf (off + 24))
+        × (s.sh_size ≡ le64_spec buf (off + 32))
+        × (s.sh_link ≡ le32_spec buf (off + 40))
+        × (s.sh_info ≡ le32_spec buf (off + 44))
+        × (s.sh_addralign ≡ le64_spec buf (off + 48))
+        × (s.sh_entsize ≡ le64_spec buf (off + 56)));
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub segment_bytes : segment_bytes-given {𝓁, _}
+segment_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ now.len)
+    × (now.out ≡ take now.i (drop now.start now.args.buf.now));
+  loop-i-measure = λ now. now.len - now.i;
+}

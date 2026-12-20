@@ -3,4 +3,115 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.elf_parse.crate.needs use
+    rd16-returns-goal,
+    rd32-returns-goal,
+    rd64-returns-goal,
+    has_elf_magic-returns-goal,
+    parse_program_headers-loop-i-preserved-goal,
+    parse_program_headers-returns-then-pf-len-goal,
+    parse_program_headers-returns-goal,
+    parse_section_headers-loop-i-preserved-goal,
+    segment_bytes-loop-i-preserved-goal
+from Rattle.elf_parse.specs use
+    le16_spec, le32_spec, le64_spec, elf_magic_ok_spec, phdrs_check_go
+from Rattle.elf_parse.types use Elf64Phdr, Elf64Shdr
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_snoc : {A : Type 0} → (xs : List A) → (x : A) → length (xs ++ (x ∷ [])) ≡ length xs + 1
+len_snoc [] _ = refl
+len_snoc (_ ∷ xs) x = grind only (len_snoc xs x)
+
+get_elem_snoc_lt : {A : Type 0} → (xs : List A) → (x : A) → (k : ℕ)
+  → k < length xs
+  → get_elem? (xs ++ (x ∷ [])) k ≡ get_elem? xs k
+get_elem_snoc_lt [] _ _ h = absurd (grind only h)
+get_elem_snoc_lt (_ ∷ _) _ zero _ = refl
+get_elem_snoc_lt (_ ∷ xs) x (suc k) h = get_elem_snoc_lt xs x k (grind only h)
+
+get_elem_snoc_eq : {A : Type 0} → (xs : List A) → (x : A)
+  → get_elem? (xs ++ (x ∷ [])) (length xs) ≡ some x
+get_elem_snoc_eq [] _ = refl
+get_elem_snoc_eq (_ ∷ xs) x = get_elem_snoc_eq xs x
+
+get_elem_drop : (xs : List ℕ) (start i : ℕ) → get_elem? (drop start xs) i ≡ get_elem? xs (start + i)
+get_elem_drop xs zero i = grind
+get_elem_drop [] (suc _) _ = refl
+get_elem_drop (_ ∷ xs) (suc start) i = grind only (get_elem_drop xs start i)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+phdrs_zero : (buf : List ℕ) (phoff entsz i : ℕ)
+  → phdrs_check_go buf phoff entsz i 0 ≡ 0
+unfolding phdrs_check_go
+phdrs_zero _ _ _ _ = refl
+
+phdrs_step : (buf : List ℕ) (phoff entsz i rem : ℕ)
+  → 0 < rem
+  → phdrs_check_go buf phoff entsz i rem ≡
+      let off = phoff + i * entsz in
+      let p_type = le32_spec buf off in
+      let p_offset = le64_spec buf (off + 8) in
+      let p_filesz = le64_spec buf (off + 32) in
+      let p_memsz = le64_spec buf (off + 40) in
+      cond (eqb p_type 1)
+        (cond (ltb p_memsz p_filesz || ltb (length buf) (p_offset + p_filesz))
+          7
+          (phdrs_check_go buf phoff entsz (i + 1) (rem - 1)))
+        (phdrs_check_go buf phoff entsz (i + 1) (rem - 1))
+unfolding phdrs_check_go
+phdrs_step _ _ _ _ zero h = absurd (grind only h)
+phdrs_step _ _ _ _ (suc _) _ = grind
+
+pub rd16-returns : rd16-returns-goal {𝓁}
+unfolding le16_spec
+rd16-returns known = grind
+
+pub rd32-returns : rd32-returns-goal {𝓁}
+unfolding le32_spec
+rd32-returns known = grind
+
+pub rd64-returns : rd64-returns-goal {𝓁}
+unfolding le64_spec
+rd64-returns known = grind
+
+pub has_elf_magic-returns : has_elf_magic-returns-goal {𝓁}
+unfolding elf_magic_ok_spec
+has_elf_magic-returns known = grind
+
+pub parse_program_headers-loop-i-preserved : parse_program_headers-loop-i-preserved-goal {𝓁}
+parse_program_headers-loop-i-preserved known =
+  grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq, phdrs_step)
+
+pub parse_program_headers-returns-then-pf-len : parse_program_headers-returns-then-pf-len-goal {𝓁}
+parse_program_headers-returns-then-pf-len known = grind (phdrs_step)
+
+pub parse_program_headers-returns : parse_program_headers-returns-goal {𝓁}
+parse_program_headers-returns known = grind (phdrs_zero)
+
+pub parse_section_headers-loop-i-preserved : parse_section_headers-loop-i-preserved-goal {𝓁}
+parse_section_headers-loop-i-preserved known =
+  grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq)
+
+pub segment_bytes-loop-i-preserved : segment_bytes-loop-i-preserved-goal {𝓁}
+segment_bytes-loop-i-preserved known =
+  grind (get_elem_drop, take_snoc)
