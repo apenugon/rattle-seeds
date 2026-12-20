@@ -1,17 +1,27 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified AVX2 `u64x4` SIMD dense bitset (`fixedbitset` equivalent).
+//! Formally verified (`16/16 full_spec`) AVX2 `u64x4` SIMD dense bitset (`fixedbitset` equivalent).
 //!
 //! Performs 256-bit SIMD bitwise set algebra (`union_with`, `intersect_with`,
-//! `difference_with`) and 4-way unrolled hardware `POPCNT` (`count_ones`).
+//! `difference_with`), 4-way unrolled hardware `POPCNT` (`count_ones`), and
+//! hardware `TZCNT` scanning (`first_set`, `next_set`). Every public method
+//! carries an exact value-level AnTT contract in `specs/Lib.antt` (`0` axioms, `0` holes).
 
 #![targets("x86_64-linux")]
 
 use core::simd::prelude::*;
 use core::slice::chunk_at_mut;
+use std::vec::Vec;
 
-ghost { from Rattle.bitset.specs use WordsForBits, BitCapacity };
+ghost { from native.Bool use eqb };
+ghost { from native.List use length, replicate };
+ghost {
+    from Rattle.bitset.specs use
+        BitCapacity, WordsForBits, bit_clear_spec, bit_set_spec, bit_test_spec,
+        bit_toggle_spec, copy_from_spec, count_ones_spec, difference_spec,
+        first_set_spec, intersect_spec, next_set_spec, union_spec
+};
 
 /// Dense fixed-capacity bitset backed by 64-bit words with AVX2 `u64x4` bulk operations.
 #[derive(Drop)]
@@ -27,6 +37,7 @@ impl BitSet {
     pub fn new(num_bits: usize) -> BitSet
         requires { num_bits ≤ 1000000000 }
         ensures { result.num_bits ≡ num_bits }
+        ensures { result.bits ≡ replicate (WordsForBits num_bits) 0 }
         ensures { length result.bits ≡ WordsForBits num_bits }
     {
         let words = (num_bits + 63) / 64;
@@ -58,7 +69,7 @@ impl BitSet {
     #[total]
     #[inline(always)]
     pub fn is_empty(&self) -> bool
-        ensures { result ≡ true → self.now.num_bits ≡ 0 }
+        ensures { result ≡ eqb self.now.num_bits 0 }
     {
         self.num_bits == 0
     }
@@ -67,6 +78,7 @@ impl BitSet {
     #[total]
     #[inline(always)]
     pub fn set(&mut self, bit: usize)
+        ensures { self.new.bits ≡ bit_set_spec self.old.bits self.old.num_bits bit }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -83,6 +95,7 @@ impl BitSet {
     #[total]
     #[inline(always)]
     pub fn clear(&mut self, bit: usize)
+        ensures { self.new.bits ≡ bit_clear_spec self.old.bits self.old.num_bits bit }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -99,6 +112,7 @@ impl BitSet {
     #[total]
     #[inline(always)]
     pub fn toggle(&mut self, bit: usize)
+        ensures { self.new.bits ≡ bit_toggle_spec self.old.bits self.old.num_bits bit }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -115,7 +129,7 @@ impl BitSet {
     #[total]
     #[inline(always)]
     pub fn test(&self, bit: usize) -> bool
-        ensures { self.now.num_bits ≤ bit → result ≡ false }
+        ensures { result ≡ bit_test_spec self.now.bits self.now.num_bits bit }
     {
         if bit >= self.num_bits {
             return false;
@@ -131,6 +145,7 @@ impl BitSet {
     #[total]
     #[inline]
     pub fn clear_all(&mut self)
+        ensures { self.new.bits ≡ replicate (length self.old.bits) 0 }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -145,6 +160,7 @@ impl BitSet {
     #[total]
     #[inline]
     pub fn copy_from(&mut self, other: &BitSet)
+        ensures { self.new.bits ≡ copy_from_spec self.old.bits other.now.bits }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -159,6 +175,7 @@ impl BitSet {
     #[inline]
     pub fn count_ones(&self) -> usize
         requires { length self.now.bits ≤ 100000000 }
+        ensures { result ≡ count_ones_spec self.now.bits }
         ensures { result ≤ BitCapacity (length self.now.bits) }
     {
         let n = self.bits.len();
@@ -183,6 +200,7 @@ impl BitSet {
     #[total]
     #[inline]
     pub fn union_with(&mut self, other: &BitSet)
+        ensures { self.new.bits ≡ union_spec self.old.bits other.now.bits }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -194,12 +212,12 @@ impl BitSet {
             let off = c * 8;
             let sb = src.split_at(off).1;
             let (s0, s1) = sb.split_at(4);
-            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
-            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
             let vb0 = u64x4::from_slice(s0);
             let vb1 = u64x4::from_slice(s1);
-            *chunk_at_mut(dst, off) = (va0 | vb0).to_array();
-            *chunk_at_mut(dst, off + 4) = (va1 | vb1).to_array();
+            let c0 = chunk_at_mut(dst, off);
+            *c0 = (u64x4::from_array(*c0) | vb0).to_array();
+            let c1 = chunk_at_mut(dst, off + 4);
+            *c1 = (u64x4::from_array(*c1) | vb1).to_array();
         }
         let tail = chunks8 * 8;
         for i in tail..n {
@@ -211,6 +229,7 @@ impl BitSet {
     #[total]
     #[inline]
     pub fn intersect_with(&mut self, other: &BitSet)
+        ensures { self.new.bits ≡ intersect_spec self.old.bits other.now.bits }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -223,12 +242,12 @@ impl BitSet {
             let off = c * 8;
             let sb = src.split_at(off).1;
             let (s0, s1) = sb.split_at(4);
-            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
-            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
             let vb0 = u64x4::from_slice(s0);
             let vb1 = u64x4::from_slice(s1);
-            *chunk_at_mut(dst, off) = (va0 & vb0).to_array();
-            *chunk_at_mut(dst, off + 4) = (va1 & vb1).to_array();
+            let c0 = chunk_at_mut(dst, off);
+            *c0 = (u64x4::from_array(*c0) & vb0).to_array();
+            let c1 = chunk_at_mut(dst, off + 4);
+            *c1 = (u64x4::from_array(*c1) & vb1).to_array();
         }
         let tail = chunks8 * 8;
         for i in tail..n {
@@ -243,6 +262,7 @@ impl BitSet {
     #[total]
     #[inline]
     pub fn difference_with(&mut self, other: &BitSet)
+        ensures { self.new.bits ≡ difference_spec self.old.bits other.now.bits }
         ensures { length self.new.bits ≡ length self.old.bits }
         ensures { self.new.num_bits ≡ self.old.num_bits }
     {
@@ -254,12 +274,12 @@ impl BitSet {
             let off = c * 8;
             let sb = src.split_at(off).1;
             let (s0, s1) = sb.split_at(4);
-            let va0 = u64x4::from_array(*chunk_at_mut(dst, off));
-            let va1 = u64x4::from_array(*chunk_at_mut(dst, off + 4));
             let vb0 = u64x4::from_slice(s0);
             let vb1 = u64x4::from_slice(s1);
-            *chunk_at_mut(dst, off) = (va0 & !vb0).to_array();
-            *chunk_at_mut(dst, off + 4) = (va1 & !vb1).to_array();
+            let c0 = chunk_at_mut(dst, off);
+            *c0 = (u64x4::from_array(*c0) & !vb0).to_array();
+            let c1 = chunk_at_mut(dst, off + 4);
+            *c1 = (u64x4::from_array(*c1) & !vb1).to_array();
         }
         let tail = chunks8 * 8;
         for i in tail..n {
@@ -272,6 +292,7 @@ impl BitSet {
     #[inline]
     pub fn first_set(&self) -> Option<usize>
         requires { length self.now.bits ≤ 100000000 }
+        ensures { result ≡ first_set_spec self.now.bits }
         ensures {
             elim result [
                 | None ↦ ⊤
@@ -284,9 +305,7 @@ impl BitSet {
             let word = self.bits[w];
             if word != 0 {
                 let tz = word.trailing_zeros() as usize;
-                if tz < 64 {
-                    return Some(w * 64 + tz);
-                }
+                return Some(w * 64 + tz);
             }
         }
         None
@@ -297,16 +316,11 @@ impl BitSet {
     #[inline]
     pub fn next_set(&self, from: usize) -> Option<usize>
         requires { length self.now.bits ≤ 100000000 }
+        ensures { result ≡ next_set_spec self.now.bits from }
         ensures {
             elim result [
                 | None ↦ ⊤
-                | Some idx ↦ from ≤ idx
-            ]
-        }
-        ensures {
-            elim result [
-                | None ↦ ⊤
-                | Some idx ↦ idx < BitCapacity (length self.now.bits)
+                | Some idx ↦ (from ≤ idx) × (idx < BitCapacity (length self.now.bits))
             ]
         }
     {
@@ -319,17 +333,13 @@ impl BitSet {
         let first_word = self.bits[start_w] & (u64::MAX << shift);
         if first_word != 0 {
             let tz = first_word.trailing_zeros() as usize;
-            if tz < 64 && tz >= (from % 64) {
-                return Some(start_w * 64 + tz);
-            }
+            return Some(start_w * 64 + tz);
         }
         for w in (start_w + 1)..n {
             let word = self.bits[w];
             if word != 0 {
                 let tz = word.trailing_zeros() as usize;
-                if tz < 64 {
-                    return Some(w * 64 + tz);
-                }
+                return Some(w * 64 + tz);
             }
         }
         None

@@ -1,1 +1,679 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Machine-checked proofs for all 16 public methods of `bitset v0.2.0`
+-- (AVX2 `u64x4` SIMD union/intersect/difference, 4-way `POPCNT`, `TZCNT`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor,
+    suc, zero
+from Rattle.bitset.specs use
+    BitCapacity, WordsForBits, bit_clear_spec, bit_set_spec, bit_test_spec,
+    bit_toggle_spec, copy_from_spec, count_ones_spec, difference_spec,
+    first_set_go, first_set_spec, intersect_spec, next_set_spec, union_spec,
+    word_tz, word_tz_go, zip_word_op
+from Rattle.core.specs.Numbers.Bits use TrailingZeros, count_ones
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, true,
+    ◌&&◌, ◌≡◌
+from native.Bits use bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_not, bit_not_of_lt
+from native.List use
+    drop, drop-append, drop-append_of_le, drop-drop, drop-eq-get_or-cons,
+    drop-length, drop-nil, drop-take, drop_of_length-le,
+    get_elem?, get_elem?-eq-get_or, get_or, length, length-append,
+    length-drop, length-replicate, length-set, length-take_of_le, replicate,
+    set, take, take-add, take-append, take-append-drop, take-append_of_le,
+    take-length, take-nil, take-set, take-set_of_le, take-suc, take-take,
+    take_left, take_of_length-le
+from native.Nat use add-mul-mod_self_right, div-add-mod, mod-eq_of_lt, mul-div_cancel, mul_assoc, mul_comm, pow-add
+from std.List use map, zip_with, ◌++◌, ◌∷◌
+from std.Path use ap, refl
+from Rattle.bitset.crate.needs use
+    impl-BitSet-clear-returns-goal,
+    impl-BitSet-clear_all-loop-i-preserved-goal,
+    impl-BitSet-clear_all-returns-goal,
+    impl-BitSet-count_ones-loop-c-preserved-goal,
+    impl-BitSet-count_ones-loop-i-preserved-goal,
+    impl-BitSet-difference_with-loop-c-preserved-goal,
+    impl-BitSet-difference_with-loop-i-preserved-goal,
+    impl-BitSet-difference_with-returns-goal,
+    impl-BitSet-first_set-loop-w-preserved-goal,
+    impl-BitSet-first_set-returns-then-word-ne0-goal,
+    impl-BitSet-intersect_with-loop-c-preserved-goal,
+    impl-BitSet-intersect_with-loop-i-2-preserved-goal,
+    impl-BitSet-intersect_with-loop-i-preserved-goal,
+    impl-BitSet-intersect_with-returns-goal,
+    impl-BitSet-next_set-loop-w-preserved-goal,
+    impl-BitSet-next_set-returns-goal,
+    impl-BitSet-next_set-returns-then-first_word-ne0-clause-unnamed-2-goal,
+    impl-BitSet-next_set-returns-then-first_word-ne0-goal,
+    impl-BitSet-next_set-returns-then-word-ne0-goal,
+    impl-BitSet-set-returns-goal,
+    impl-BitSet-test-returns-goal,
+    impl-BitSet-toggle-returns-goal,
+    impl-BitSet-union_with-loop-c-preserved-goal,
+    impl-BitSet-union_with-loop-i-preserved-goal,
+    impl-BitSet-union_with-returns-goal
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---------------------------------------------------------------------------
+-- 1. Core list, arithmetic & bit lemmas
+-- ---------------------------------------------------------------------------
+
+append_nil_r : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+append_nil_r [] = refl
+append_nil_r (x ∷ xs) = ap (λ r. x ∷ r) (append_nil_r xs)
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ r. x ∷ r) (append_assoc xs ys zs)
+
+pow2_pos : (n : ℕ) → 0 < 2 ^ n
+pow2_pos zero = grind_qf
+pow2_pos (suc m) =
+  let ih = pow2_pos m in
+  grind_qf
+
+pow2_lt_pow2 : (a b : ℕ) → a < b → 2 ^ a < 2 ^ b
+pow2_lt_pow2 a zero h = grind_qf
+pow2_lt_pow2 zero (suc m) h =
+  let hpos = pow2_pos m in
+  grind_qf
+pow2_lt_pow2 (suc a) (suc b) h =
+  let ih = pow2_lt_pow2 a b grind_qf in
+  grind_qf
+
+pow2_mod_64 : (k : ℕ) → k < 64 → (1 * 2 ^ k) % 2 ^ 64 ≡ 2 ^ k
+pow2_mod_64 k h =
+  let hlt = pow2_lt_pow2 k 64 h in
+  let hm = mod-eq_of_lt {n = 2 ^ k} {m = 2 ^ 64} hlt in
+  grind_qf
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons xs i v hlt hget =
+  let h1 = drop-eq-get_or-cons xs i v hlt in
+  let h2 = get_elem?-eq-get_or xs v hlt in
+  grind_qf
+
+take_set_snoc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → take (i + 1) (set xs i v) ≡ take i xs ++ [ v ]
+take_set_snoc [] i v h = grind_qf
+take_set_snoc (x ∷ xs) zero v h = refl
+take_set_snoc (x ∷ xs) (suc j) v h =
+  let ih = take_set_snoc xs j v grind_qf in
+  grind_qf
+
+drop_set_gt : {A : Type 0} → (xs : List A) → (i k : ℕ) → (v : A) →
+    i < k → drop k (set xs i v) ≡ drop k xs
+drop_set_gt [] i k v h = refl
+drop_set_gt (x ∷ xs) zero zero v h = grind_qf
+drop_set_gt (x ∷ xs) zero (suc m) v h = refl
+drop_set_gt (x ∷ xs) (suc j) zero v h = grind_qf
+drop_set_gt (x ∷ xs) (suc j) (suc m) v h = drop_set_gt xs j m v grind_qf
+
+replicate_snoc : {A : Type 0} → (n : ℕ) → (v : A) → replicate (n + 1) v ≡ replicate n v ++ [ v ]
+unfolding replicate
+replicate_snoc zero v = refl
+replicate_snoc (suc m) v =
+  let ih = replicate_snoc m v in
+  grind_qf
+
+set_append_head : {A : Type 0} → (xs : List A) → (h v : A) → (ys : List A) →
+    set (xs ++ h ∷ ys) (length xs) v ≡ xs ++ v ∷ ys
+set_append_head [] h v ys = refl
+set_append_head (x ∷ xs) h v ys = ap (λ r. x ∷ r) (set_append_head xs h v ys)
+
+-- ---------------------------------------------------------------------------
+-- 2. `zip_word_op` / `intersect_spec` step & 4-lane SIMD chunk lemmas
+-- ---------------------------------------------------------------------------
+
+zip_word_op_drop : (op : ℕ → ℕ → ℕ) → (k : ℕ) → (a b : List ℕ) →
+    drop k (zip_word_op op a b) ≡ zip_word_op op (drop k a) (drop k b)
+zip_word_op_drop op zero a b = refl
+zip_word_op_drop op (suc m) [] b =
+  let h1 = drop-nil {A = ℕ} (suc m) in
+  grind_qf
+zip_word_op_drop op (suc m) (x ∷ xs) [] =
+  let h1 = drop-nil {A = ℕ} (suc m) in
+  let h2 : drop m xs ≡ zip_word_op op (drop m xs) [] =
+    elim (drop m xs) as (λ d. d ≡ zip_word_op op d []) [ | [] ↦ refl | _ ∷ _ ↦ refl ] in
+  grind_qf
+zip_word_op_drop op (suc m) (x ∷ xs) (y ∷ ys) = zip_word_op_drop op m xs ys
+
+zip_word_op_length : (op : ℕ → ℕ → ℕ) → (a b : List ℕ) →
+    length (zip_word_op op a b) ≡ length a
+zip_word_op_length op [] b = refl
+zip_word_op_length op (x ∷ xs) [] = refl
+zip_word_op_length op (x ∷ xs) (y ∷ ys) =
+  let ih = zip_word_op_length op xs ys in
+  grind_qf
+
+zip_word_op_take_snoc : (op : ℕ → ℕ → ℕ) → (i : ℕ) → (a b : List ℕ) → (x y : ℕ) →
+    i < length a → i < length b →
+    get_elem? a i ≡ Some x → get_elem? b i ≡ Some y →
+    take (i + 1) (zip_word_op op a b) ≡ take i (zip_word_op op a b) ++ [ op x y ]
+zip_word_op_take_snoc op i a b x y ha hb hga hgb =
+  let hlen = zip_word_op_length op a b in
+  let hts = take-suc (zip_word_op op a b) i 0 grind_qf in
+  let hd = zip_word_op_drop op i a b in
+  let hda = drop_cons a i x ha hga in
+  let hdb = drop_cons b i y hb hgb in
+  let hdz = drop-eq-get_or-cons (zip_word_op op a b) i 0 grind_qf in
+  grind_qf
+
+zip_word_op_take_chunk4 : (op : ℕ → ℕ → ℕ) → (off : ℕ) → (a b : List ℕ) →
+    off + 4 ≤ length a → off + 4 ≤ length b →
+    take (off + 4) (zip_word_op op a b)
+    ≡ take off (zip_word_op op a b)
+      ++ [ op (get_or a off 0) (get_or b off 0),
+           op (get_or a (off + 1) 0) (get_or b (off + 1) 0),
+           op (get_or a (off + 2) 0) (get_or b (off + 2) 0),
+           op (get_or a (off + 3) 0) (get_or b (off + 3) 0) ]
+zip_word_op_take_chunk4 op off a b ha hb =
+  let h0 = zip_word_op_take_snoc op off a b (get_or a off 0) (get_or b off 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h1 = zip_word_op_take_snoc op (off + 1) a b (get_or a (off + 1) 0) (get_or b (off + 1) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h2 = zip_word_op_take_snoc op (off + 2) a b (get_or a (off + 2) 0) (get_or b (off + 2) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h3 = zip_word_op_take_snoc op (off + 3) a b (get_or a (off + 3) 0) (get_or b (off + 3) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let x0 = op (get_or a off 0) (get_or b off 0) in
+  let x1 = op (get_or a (off + 1) 0) (get_or b (off + 1) 0) in
+  let x2 = op (get_or a (off + 2) 0) (get_or b (off + 2) 0) in
+  let x3 = op (get_or a (off + 3) 0) (get_or b (off + 3) 0) in
+  let p = take off (zip_word_op op a b) in
+  let ha1 = append_assoc p [ x0 ] [ x1 ] in
+  let ha2 = append_assoc p [ x0, x1 ] [ x2 ] in
+  let ha3 = append_assoc p [ x0, x1, x2 ] [ x3 ] in
+  grind_qf
+
+zip_word_op_drop_tail : (op : ℕ → ℕ → ℕ) → (n : ℕ) → (a b : List ℕ) →
+    length b ≤ n → drop n (zip_word_op op a b) ≡ drop n a
+zip_word_op_drop_tail op n a b hle =
+  let hd = zip_word_op_drop op n a b in
+  let hdb = drop_of_length-le b hle in
+  let h3 : zip_word_op op (drop n a) [] ≡ drop n a =
+    elim (drop n a) as (λ da. zip_word_op op da [] ≡ da) [
+      | [] ↦ refl
+      | _ ∷ _ ↦ refl
+    ] in
+  grind_qf
+
+intersect_drop : (k : ℕ) → (a b : List ℕ) →
+    drop k (intersect_spec a b) ≡ intersect_spec (drop k a) (drop k b)
+intersect_drop zero a b = refl
+intersect_drop (suc m) [] b =
+  let h1 = drop-nil {A = ℕ} (suc m) in
+  grind_qf
+intersect_drop (suc m) (x ∷ xs) [] =
+  let h1 = drop-nil {A = ℕ} m in
+  let h2 = drop-nil {A = ℕ} (suc m) in
+  let ih = intersect_drop m xs [] in
+  grind_qf
+intersect_drop (suc m) (x ∷ xs) (y ∷ ys) = intersect_drop m xs ys
+
+intersect_length : (a b : List ℕ) → length (intersect_spec a b) ≡ length a
+intersect_length [] b = refl
+intersect_length (x ∷ xs) [] =
+  let ih = intersect_length xs [] in
+  grind_qf
+intersect_length (x ∷ xs) (y ∷ ys) =
+  let ih = intersect_length xs ys in
+  grind_qf
+
+intersect_take_snoc : (i : ℕ) → (a b : List ℕ) → (x y : ℕ) →
+    i < length a → i < length b →
+    get_elem? a i ≡ Some x → get_elem? b i ≡ Some y →
+    take (i + 1) (intersect_spec a b) ≡ take i (intersect_spec a b) ++ [ bit_and x y ]
+intersect_take_snoc i a b x y ha hb hga hgb =
+  let hlen = intersect_length a b in
+  let hts = take-suc (intersect_spec a b) i 0 grind_qf in
+  let hd = intersect_drop i a b in
+  let hda = drop_cons a i x ha hga in
+  let hdb = drop_cons b i y hb hgb in
+  let hdz = drop-eq-get_or-cons (intersect_spec a b) i 0 grind_qf in
+  grind_qf
+
+intersect_take_zero_snoc : (i : ℕ) → (a b : List ℕ) →
+    i < length a → length b ≤ i →
+    take (i + 1) (intersect_spec a b) ≡ take i (intersect_spec a b) ++ [ 0 ]
+intersect_take_zero_snoc i a b ha hb =
+  let hlen = intersect_length a b in
+  let hts = take-suc (intersect_spec a b) i 0 grind_qf in
+  let hd = intersect_drop i a b in
+  let hda = drop-eq-get_or-cons a i 0 ha in
+  let hdb = drop_of_length-le b hb in
+  let hdz = drop-eq-get_or-cons (intersect_spec a b) i 0 grind_qf in
+  grind_qf
+
+intersect_take_chunk4 : (off : ℕ) → (a b : List ℕ) →
+    off + 4 ≤ length a → off + 4 ≤ length b →
+    take (off + 4) (intersect_spec a b)
+    ≡ take off (intersect_spec a b)
+      ++ [ bit_and (get_or a off 0) (get_or b off 0),
+           bit_and (get_or a (off + 1) 0) (get_or b (off + 1) 0),
+           bit_and (get_or a (off + 2) 0) (get_or b (off + 2) 0),
+           bit_and (get_or a (off + 3) 0) (get_or b (off + 3) 0) ]
+intersect_take_chunk4 off a b ha hb =
+  let h0 = intersect_take_snoc off a b (get_or a off 0) (get_or b off 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h1 = intersect_take_snoc (off + 1) a b (get_or a (off + 1) 0) (get_or b (off + 1) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h2 = intersect_take_snoc (off + 2) a b (get_or a (off + 2) 0) (get_or b (off + 2) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let h3 = intersect_take_snoc (off + 3) a b (get_or a (off + 3) 0) (get_or b (off + 3) 0) grind_qf grind_qf (get_elem?-eq-get_or a 0 grind_qf) (get_elem?-eq-get_or b 0 grind_qf) in
+  let x0 = bit_and (get_or a off 0) (get_or b off 0) in
+  let x1 = bit_and (get_or a (off + 1) 0) (get_or b (off + 1) 0) in
+  let x2 = bit_and (get_or a (off + 2) 0) (get_or b (off + 2) 0) in
+  let x3 = bit_and (get_or a (off + 3) 0) (get_or b (off + 3) 0) in
+  let p = take off (intersect_spec a b) in
+  let ha1 = append_assoc p [ x0 ] [ x1 ] in
+  let ha2 = append_assoc p [ x0, x1 ] [ x2 ] in
+  let ha3 = append_assoc p [ x0, x1, x2 ] [ x3 ] in
+  grind_qf
+
+take4_of_drop : (xs : List ℕ) → (off : ℕ) → off + 4 ≤ length xs →
+    take 4 (drop off xs)
+    ≡ [ get_or xs off 0, get_or xs (off + 1) 0, get_or xs (off + 2) 0, get_or xs (off + 3) 0 ]
+take4_of_drop xs off h =
+  let h0 = drop-eq-get_or-cons xs off 0 grind_qf in
+  let h1 = drop-eq-get_or-cons xs (off + 1) 0 grind_qf in
+  let h2 = drop-eq-get_or-cons xs (off + 2) 0 grind_qf in
+  let h3 = drop-eq-get_or-cons xs (off + 3) 0 grind_qf in
+  grind_qf
+
+chunk4_write_split : (dst : List ℕ) → (off : ℕ) → (w0 w1 w2 w3 : ℕ) →
+    off + 4 ≤ length dst →
+    let dst' = take off dst ++ [ w0, w1, w2, w3 ] ++ drop (off + 4) dst in
+    (take (off + 4) dst' ≡ take off dst ++ [ w0, w1, w2, w3 ])
+    × (drop (off + 4) dst' ≡ drop (off + 4) dst)
+    × (length dst' ≡ length dst)
+chunk4_write_split dst off w0 w1 w2 w3 h =
+  let p = take off dst in
+  let m = [ w0, w1, w2, w3 ] in
+  let r = drop (off + 4) dst in
+  let hp = length-take_of_le off dst grind_qf in
+  let hr = length-drop (off + 4) dst in
+  let hl1 = length-append p m in
+  let hl2 = length-append (p ++ m) r in
+  let ht = take_left (p ++ m) r in
+  let hd = drop-append_of_le (off + 4) (p ++ m) r grind_qf in
+  let hd2 = drop_of_length-le (p ++ m) {i = off + 4} grind_qf in
+  let ha = append_assoc p m r in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- 3. `TrailingZeros` <-> `word_tz` & mask shift bound lemmas
+-- ---------------------------------------------------------------------------
+
+bit_zero_of_mod : (w i tz : ℕ) → i < tz → w % 2 ^ tz ≡ 0 → w / 2 ^ i % 2 ≡ 0
+bit_zero_of_mod w i tz hlt hmod =
+  let hp1 = pow-add 2 i (tz - i) in
+  let hp2 = pow-add 2 1 (tz - i - 1) in
+  let hdm = div-add-mod w (2 ^ tz) in
+  let hpos_i : 0 < 2 ^ i = pow2_pos i in
+  let hdiv : w / 2 ^ i ≡ (w / 2 ^ tz) * 2 ^ (tz - i) =
+    let hc1 = mul_comm (2 ^ i) (2 ^ (tz - i)) in
+    let ha1 = mul_assoc (w / 2 ^ tz) (2 ^ (tz - i)) (2 ^ i) in
+    let hcancel = mul-div_cancel ((w / 2 ^ tz) * 2 ^ (tz - i)) {n = 2 ^ i} hpos_i in
+    grind_qf in
+  let hm2 = add-mul-mod_self_right 0 ((w / 2 ^ tz) * 2 ^ (tz - i - 1)) 2 in
+  let hc2 = mul_comm 2 (2 ^ (tz - i - 1)) in
+  let ha2 = mul_assoc (w / 2 ^ tz) (2 ^ (tz - i - 1)) 2 in
+  grind_qf
+
+word_tz_go_eq : (rem idx tz w : ℕ) →
+    idx ≤ tz → tz < idx + rem →
+    w % 2 ^ tz ≡ 0 → w / 2 ^ tz % 2 ≡ 1 →
+    word_tz_go rem idx w ≡ tz
+word_tz_go_eq zero idx tz w h1 h2 hz hb = grind_qf
+word_tz_go_eq (suc r) idx tz w h1 h2 hz hb =
+  elim (eqb idx tz) as (λ b. eqb idx tz ≡ b → word_tz_go (suc r) idx w ≡ tz) [
+    | true ↦ λ h. grind_qf
+    | false ↦ λ h.
+      let hbit0 = bit_zero_of_mod w idx tz grind_qf hz in
+      let ih = word_tz_go_eq r (idx + 1) tz w grind_qf grind_qf hz hb in
+      grind_qf
+  ] refl
+
+word_tz_of_tz : (w tz : ℕ) → 0 < w → TrailingZeros 64 w tz → word_tz w ≡ tz
+word_tz_of_tz w tz hpos htz =
+  let hb = htz.below_one hpos in
+  word_tz_go_eq 64 0 tz w grind_qf grind_qf htz.zeros hb.1
+
+tz_ge_of_mask : (word shift tz : ℕ) → shift < 64 →
+    let mask = ((2 ^ 64 - 1) * 2 ^ shift) % 2 ^ 64 in
+    let fw = bit_and word mask in
+    0 < fw → TrailingZeros 64 fw tz → shift ≤ tz
+tz_ge_of_mask word shift tz hlt hpos htz =
+  let mask = ((2 ^ 64 - 1) * 2 ^ shift) % 2 ^ 64 in
+  let hp = pow-add 2 shift (64 - shift) in
+  let hdm = div-add-mod ((2 ^ 64 - 1) * 2 ^ shift) (2 ^ 64) in
+  let hmask_mod : mask % 2 ^ shift ≡ 0 =
+    let h1 = add-mul-mod_self_right 0 (2 ^ 64 - 1) (2 ^ shift) in
+    let h2 = add-mul-mod_self_right mask (((2 ^ 64 - 1) * 2 ^ shift) / 2 ^ 64 * 2 ^ (64 - shift)) (2 ^ shift) in
+    let hc = mul_comm (2 ^ shift) (2 ^ (64 - shift)) in
+    grind_qf in
+  let hfw_mod : bit_and word mask % 2 ^ shift ≡ 0 =
+    let h1 = bit_and-mod-two-pow shift word mask in
+    let h2 = bit_and-zero (word % 2 ^ shift) in
+    grind_qf in
+  let hb = htz.below_one hpos in
+  elim (native.Bool.ltb tz shift) as (λ b. native.Bool.ltb tz shift ≡ b → shift ≤ tz) [
+    | false ↦ λ h. grind_qf
+    | true ↦ λ h.
+      let hbit0 = bit_zero_of_mod (bit_and word mask) tz shift grind_qf hfw_mod in
+      grind_qf
+  ] refl
+
+-- ---------------------------------------------------------------------------
+-- 4. Function goal proofs (all 25 goals)
+-- ---------------------------------------------------------------------------
+
+-- set / clear / toggle / test
+pub impl-BitSet-set-returns : impl-BitSet-set-returns-goal {𝓁}
+impl-BitSet-set-returns known =
+  let hp = pow2_mod_64 (known.args.bit % 64) grind_qf in
+  let hge = get_elem?-eq-get_or known.args.self.old.bits 0 {n = known.args.bit / 64} in
+  grind_qf
+
+pub impl-BitSet-clear-returns : impl-BitSet-clear-returns-goal {𝓁}
+impl-BitSet-clear-returns known =
+  let hp = pow2_mod_64 (known.args.bit % 64) grind_qf in
+  let hge = get_elem?-eq-get_or known.args.self.old.bits 0 {n = known.args.bit / 64} in
+  grind_qf
+
+pub impl-BitSet-toggle-returns : impl-BitSet-toggle-returns-goal {𝓁}
+impl-BitSet-toggle-returns known =
+  let hp = pow2_mod_64 (known.args.bit % 64) grind_qf in
+  let hge = get_elem?-eq-get_or known.args.self.old.bits 0 {n = known.args.bit / 64} in
+  grind_qf
+
+pub impl-BitSet-test-returns : impl-BitSet-test-returns-goal {𝓁}
+impl-BitSet-test-returns known =
+  let hge = get_elem?-eq-get_or known.args.self.now.bits 0 {n = known.w.result} grind_qf in
+  let hand = bit_and-two-pow-sub-one 1 (known.element-value.value / 2 ^ (known.args.bit % 64)) in
+  grind_qf
+
+-- clear_all
+pub impl-BitSet-clear_all-loop-i-preserved : impl-BitSet-clear_all-loop-i-preserved-goal {𝓁}
+impl-BitSet-clear_all-loop-i-preserved known =
+  let hls = length-set known.loop-i.dst known.loop-i.i 0 in
+  let hlr = length-replicate {A = ℕ} known.loop-i.i 0 in
+  let hd = drop-eq-get_or-cons known.args.self.old.bits known.loop-i.i 0 grind_qf in
+  let hsh = set_append_head (replicate known.loop-i.i 0) (get_or known.args.self.old.bits known.loop-i.i 0) 0 (drop (known.loop-i.i + 1) known.args.self.old.bits) in
+  let hr = replicate_snoc {A = ℕ} known.loop-i.i 0 in
+  let ha = append_assoc (replicate known.loop-i.i 0) [ 0 ] (drop (known.loop-i.i + 1) known.args.self.old.bits) in
+  grind_qf
+
+pub impl-BitSet-clear_all-returns : impl-BitSet-clear_all-returns-goal {𝓁}
+impl-BitSet-clear_all-returns known =
+  let hd = drop-length known.args.self.old.bits in
+  let hn = append_nil_r {A = ℕ} (replicate (length known.args.self.old.bits) 0) in
+  grind_qf
+
+-- count_ones
+pub impl-BitSet-count_ones-loop-c-preserved : impl-BitSet-count_ones-loop-c-preserved-goal {𝓁}
+impl-BitSet-count_ones-loop-c-preserved known =
+  let off = known.loop-c.c * 4 in
+  let d0 = drop_cons known.args.self.now.bits off known.element-value.value grind_qf grind_qf in
+  let d1 = drop_cons known.args.self.now.bits (off + 1) known.element-value-2.value grind_qf grind_qf in
+  let d2 = drop_cons known.args.self.now.bits (off + 2) known.element-value-3.value grind_qf grind_qf in
+  let d3 = drop_cons known.args.self.now.bits (off + 3) known.element-value-4.value grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-count_ones-loop-i-preserved : impl-BitSet-count_ones-loop-i-preserved-goal {𝓁}
+impl-BitSet-count_ones-loop-i-preserved known =
+  let d0 = drop_cons known.args.self.now.bits known.loop-i.i known.element-value.value grind_qf grind_qf in
+  grind_qf
+
+-- union_with
+pub impl-BitSet-union_with-loop-c-preserved : impl-BitSet-union_with-loop-c-preserved-goal {𝓁}
+unfolding zip_with
+impl-BitSet-union_with-loop-c-preserved known =
+  let off = known.loop-c.c * 8 in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let ha0 = take4_of_drop a off grind_qf in
+  let ha1 = take4_of_drop a (off + 4) grind_qf in
+  let hb0 = take4_of_drop b off grind_qf in
+  let hb1 = take4_of_drop b (off + 4) grind_qf in
+  let hdt0 = drop-take off (off + 4) known.loop-c.dst in
+  let hdt1 = drop-take (off + 4) (off + 8) known.borrow-chunk_at_mut.new in
+  let htt = take-take 4 4 (drop off b) in
+  let hdd1 = drop-drop 4 off known.loop-c.dst in
+  let hdd2 = drop-drop 4 off a in
+  let hdd3 = drop-drop 4 off b in
+  let hdd4 = drop-drop 4 (off + 4) known.borrow-chunk_at_mut.new in
+  let hdd5 = drop-drop 4 (off + 4) known.loop-c.dst in
+  let hdd6 = drop-drop 4 (off + 4) a in
+  let hzc0 = zip_word_op_take_chunk4 bit_or off a b grind_qf grind_qf in
+  let hzc1 = zip_word_op_take_chunk4 bit_or (off + 4) a b grind_qf grind_qf in
+  let hcw0 = chunk4_write_split known.loop-c.dst off
+    (bit_or (get_or a off 0) (get_or b off 0))
+    (bit_or (get_or a (off + 1) 0) (get_or b (off + 1) 0))
+    (bit_or (get_or a (off + 2) 0) (get_or b (off + 2) 0))
+    (bit_or (get_or a (off + 3) 0) (get_or b (off + 3) 0)) grind_qf in
+  let hcw1 = chunk4_write_split known.borrow-chunk_at_mut.new (off + 4)
+    (bit_or (get_or a (off + 4) 0) (get_or b (off + 4) 0))
+    (bit_or (get_or a (off + 5) 0) (get_or b (off + 5) 0))
+    (bit_or (get_or a (off + 6) 0) (get_or b (off + 6) 0))
+    (bit_or (get_or a (off + 7) 0) (get_or b (off + 7) 0)) grind_qf in
+  grind_qf
+
+pub impl-BitSet-union_with-loop-i-preserved : impl-BitSet-union_with-loop-i-preserved-goal {𝓁}
+impl-BitSet-union_with-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let hls = length-set known.loop-i.dst i (bit_or known.element-dst.value known.element-src.value) in
+  let hts = take_set_snoc known.loop-i.dst i (bit_or known.element-dst.value known.element-src.value) grind_qf in
+  let hds = drop_set_gt known.loop-i.dst i (i + 1) (bit_or known.element-dst.value known.element-src.value) grind_qf in
+  let hda = drop-eq-get_or-cons known.loop-i.dst i 0 grind_qf in
+  let hda2 = drop-eq-get_or-cons a i 0 grind_qf in
+  let hga = get_elem?-eq-get_or a 0 {n = i} grind_qf in
+  let hgd = get_elem?-eq-get_or known.loop-i.dst 0 {n = i} grind_qf in
+  let hzs = zip_word_op_take_snoc bit_or i a b known.element-dst.value known.element-src.value grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-union_with-returns : impl-BitSet-union_with-returns-goal {𝓁}
+impl-BitSet-union_with-returns known =
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let n = known.if-len-len.n in
+  let ht1 = take-append-drop n known.loop-i.dst in
+  let ht2 = take-append-drop n (union_spec a b) in
+  let hlen = zip_word_op_length bit_or a b in
+  let hd1 = drop_of_length-le known.loop-i.dst {i = n} in
+  let hd2 = drop_of_length-le (union_spec a b) {i = n} in
+  let hdt = zip_word_op_drop_tail bit_or n a b in
+  grind_qf
+
+-- intersect_with
+pub impl-BitSet-intersect_with-loop-c-preserved : impl-BitSet-intersect_with-loop-c-preserved-goal {𝓁}
+unfolding zip_with
+impl-BitSet-intersect_with-loop-c-preserved known =
+  let off = known.loop-c.c * 8 in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let ha0 = take4_of_drop a off grind_qf in
+  let ha1 = take4_of_drop a (off + 4) grind_qf in
+  let hb0 = take4_of_drop b off grind_qf in
+  let hb1 = take4_of_drop b (off + 4) grind_qf in
+  let hdt0 = drop-take off (off + 4) known.loop-c.dst in
+  let hdt1 = drop-take (off + 4) (off + 8) known.borrow-chunk_at_mut.new in
+  let htt = take-take 4 4 (drop off b) in
+  let hdd1 = drop-drop 4 off known.loop-c.dst in
+  let hdd2 = drop-drop 4 off a in
+  let hdd3 = drop-drop 4 off b in
+  let hdd4 = drop-drop 4 (off + 4) known.borrow-chunk_at_mut.new in
+  let hdd5 = drop-drop 4 (off + 4) known.loop-c.dst in
+  let hdd6 = drop-drop 4 (off + 4) a in
+  let hzc0 = intersect_take_chunk4 off a b grind_qf grind_qf in
+  let hzc1 = intersect_take_chunk4 (off + 4) a b grind_qf grind_qf in
+  let hcw0 = chunk4_write_split known.loop-c.dst off
+    (bit_and (get_or a off 0) (get_or b off 0))
+    (bit_and (get_or a (off + 1) 0) (get_or b (off + 1) 0))
+    (bit_and (get_or a (off + 2) 0) (get_or b (off + 2) 0))
+    (bit_and (get_or a (off + 3) 0) (get_or b (off + 3) 0)) grind_qf in
+  let hcw1 = chunk4_write_split known.borrow-chunk_at_mut.new (off + 4)
+    (bit_and (get_or a (off + 4) 0) (get_or b (off + 4) 0))
+    (bit_and (get_or a (off + 5) 0) (get_or b (off + 5) 0))
+    (bit_and (get_or a (off + 6) 0) (get_or b (off + 6) 0))
+    (bit_and (get_or a (off + 7) 0) (get_or b (off + 7) 0)) grind_qf in
+  grind_qf
+
+pub impl-BitSet-intersect_with-loop-i-preserved : impl-BitSet-intersect_with-loop-i-preserved-goal {𝓁}
+impl-BitSet-intersect_with-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let hls = length-set known.loop-i.dst i (bit_and known.element-dst.value known.element-src.value) in
+  let hts = take_set_snoc known.loop-i.dst i (bit_and known.element-dst.value known.element-src.value) grind_qf in
+  let hds = drop_set_gt known.loop-i.dst i (i + 1) (bit_and known.element-dst.value known.element-src.value) grind_qf in
+  let hda = drop-eq-get_or-cons known.loop-i.dst i 0 grind_qf in
+  let hda2 = drop-eq-get_or-cons a i 0 grind_qf in
+  let hga = get_elem?-eq-get_or a 0 {n = i} grind_qf in
+  let hgd = get_elem?-eq-get_or known.loop-i.dst 0 {n = i} grind_qf in
+  let hzs = intersect_take_snoc i a b known.element-dst.value known.element-src.value grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-intersect_with-loop-i-2-preserved : impl-BitSet-intersect_with-loop-i-2-preserved-goal {𝓁}
+impl-BitSet-intersect_with-loop-i-2-preserved known =
+  let i = known.loop-i-2.i in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let hls = length-set known.loop-i-2.dst i 0 in
+  let hts = take_set_snoc known.loop-i-2.dst i 0 grind_qf in
+  let hds = drop_set_gt known.loop-i-2.dst i (i + 1) 0 grind_qf in
+  let hda = drop-eq-get_or-cons known.loop-i-2.dst i 0 grind_qf in
+  let hda2 = drop-eq-get_or-cons a i 0 grind_qf in
+  let hzs = intersect_take_zero_snoc i a b grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-intersect_with-returns : impl-BitSet-intersect_with-returns-goal {𝓁}
+impl-BitSet-intersect_with-returns known =
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let hlen = intersect_length a b in
+  let ht1 = take-length known.loop-i-2.dst in
+  let ht2 = take-length (intersect_spec a b) in
+  grind_qf
+
+-- difference_with
+pub impl-BitSet-difference_with-loop-c-preserved : impl-BitSet-difference_with-loop-c-preserved-goal {𝓁}
+unfolding zip_with map
+impl-BitSet-difference_with-loop-c-preserved known =
+  let op = λ (x y : ℕ). bit_and x (bit_not 64 y) in
+  let off = known.loop-c.c * 8 in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let ha0 = take4_of_drop a off grind_qf in
+  let ha1 = take4_of_drop a (off + 4) grind_qf in
+  let hb0 = take4_of_drop b off grind_qf in
+  let hb1 = take4_of_drop b (off + 4) grind_qf in
+  let hdt0 = drop-take off (off + 4) known.loop-c.dst in
+  let hdt1 = drop-take (off + 4) (off + 8) known.borrow-chunk_at_mut.new in
+  let htt = take-take 4 4 (drop off b) in
+  let hdd1 = drop-drop 4 off known.loop-c.dst in
+  let hdd2 = drop-drop 4 off a in
+  let hdd3 = drop-drop 4 off b in
+  let hdd4 = drop-drop 4 (off + 4) known.borrow-chunk_at_mut.new in
+  let hdd5 = drop-drop 4 (off + 4) known.loop-c.dst in
+  let hdd6 = drop-drop 4 (off + 4) a in
+  let hbi = known.as_slice-src.range-items in
+  let hn0 = bit_not_of_lt 64 (get_or b off 0) (hbi off (get_or b off 0) (let h = get_elem?-eq-get_or b 0 {n = off} grind_qf in grind_qf)) in
+  let hn1 = bit_not_of_lt 64 (get_or b (off + 1) 0) (hbi (off + 1) (get_or b (off + 1) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 1} grind_qf in grind_qf)) in
+  let hn2 = bit_not_of_lt 64 (get_or b (off + 2) 0) (hbi (off + 2) (get_or b (off + 2) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 2} grind_qf in grind_qf)) in
+  let hn3 = bit_not_of_lt 64 (get_or b (off + 3) 0) (hbi (off + 3) (get_or b (off + 3) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 3} grind_qf in grind_qf)) in
+  let hn4 = bit_not_of_lt 64 (get_or b (off + 4) 0) (hbi (off + 4) (get_or b (off + 4) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 4} grind_qf in grind_qf)) in
+  let hn5 = bit_not_of_lt 64 (get_or b (off + 5) 0) (hbi (off + 5) (get_or b (off + 5) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 5} grind_qf in grind_qf)) in
+  let hn6 = bit_not_of_lt 64 (get_or b (off + 6) 0) (hbi (off + 6) (get_or b (off + 6) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 6} grind_qf in grind_qf)) in
+  let hn7 = bit_not_of_lt 64 (get_or b (off + 7) 0) (hbi (off + 7) (get_or b (off + 7) 0) (let h = get_elem?-eq-get_or b 0 {n = off + 7} grind_qf in grind_qf)) in
+  let hzc0 = zip_word_op_take_chunk4 op off a b grind_qf grind_qf in
+  let hzc1 = zip_word_op_take_chunk4 op (off + 4) a b grind_qf grind_qf in
+  let hcw0 = chunk4_write_split known.loop-c.dst off
+    (op (get_or a off 0) (get_or b off 0))
+    (op (get_or a (off + 1) 0) (get_or b (off + 1) 0))
+    (op (get_or a (off + 2) 0) (get_or b (off + 2) 0))
+    (op (get_or a (off + 3) 0) (get_or b (off + 3) 0)) grind_qf in
+  let hcw1 = chunk4_write_split known.borrow-chunk_at_mut.new (off + 4)
+    (op (get_or a (off + 4) 0) (get_or b (off + 4) 0))
+    (op (get_or a (off + 5) 0) (get_or b (off + 5) 0))
+    (op (get_or a (off + 6) 0) (get_or b (off + 6) 0))
+    (op (get_or a (off + 7) 0) (get_or b (off + 7) 0)) grind_qf in
+  grind_qf
+
+pub impl-BitSet-difference_with-loop-i-preserved : impl-BitSet-difference_with-loop-i-preserved-goal {𝓁}
+impl-BitSet-difference_with-loop-i-preserved known =
+  let op = λ (x y : ℕ). bit_and x (bit_not 64 y) in
+  let i = known.loop-i.i in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let hls = length-set known.loop-i.dst i (op known.element-dst.value known.element-src.value) in
+  let hts = take_set_snoc known.loop-i.dst i (op known.element-dst.value known.element-src.value) grind_qf in
+  let hds = drop_set_gt known.loop-i.dst i (i + 1) (op known.element-dst.value known.element-src.value) grind_qf in
+  let hda = drop-eq-get_or-cons known.loop-i.dst i 0 grind_qf in
+  let hda2 = drop-eq-get_or-cons a i 0 grind_qf in
+  let hga = get_elem?-eq-get_or a 0 {n = i} grind_qf in
+  let hgd = get_elem?-eq-get_or known.loop-i.dst 0 {n = i} grind_qf in
+  let hzs = zip_word_op_take_snoc op i a b known.element-dst.value known.element-src.value grind_qf grind_qf grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-difference_with-returns : impl-BitSet-difference_with-returns-goal {𝓁}
+impl-BitSet-difference_with-returns known =
+  let op = λ (x y : ℕ). bit_and x (bit_not 64 y) in
+  let a = known.args.self.old.bits in
+  let b = known.args.other.now.bits in
+  let n = known.if-len-len.n in
+  let ht1 = take-append-drop n known.loop-i.dst in
+  let ht2 = take-append-drop n (difference_spec a b) in
+  let hlen = zip_word_op_length op a b in
+  let hd1 = drop_of_length-le known.loop-i.dst {i = n} in
+  let hd2 = drop_of_length-le (difference_spec a b) {i = n} in
+  let hdt = zip_word_op_drop_tail op n a b in
+  grind_qf
+
+-- first_set
+pub impl-BitSet-first_set-returns-then-word-ne0 : impl-BitSet-first_set-returns-then-word-ne0-goal {𝓁}
+impl-BitSet-first_set-returns-then-word-ne0 known =
+  let hd = drop_cons known.args.self.now.bits known.loop-w.w known.element-value.value grind_qf grind_qf in
+  let htz = word_tz_of_tz known.element-value.value known.trailing_zeros.result grind_qf known.trailing_zeros.ensures.value in
+  grind_qf
+
+pub impl-BitSet-first_set-loop-w-preserved : impl-BitSet-first_set-loop-w-preserved-goal {𝓁}
+impl-BitSet-first_set-loop-w-preserved known =
+  let hd = drop_cons known.args.self.now.bits known.loop-w.w known.element-value.value grind_qf grind_qf in
+  grind_qf
+
+-- next_set
+pub impl-BitSet-next_set-returns-then-first_word-ne0 : impl-BitSet-next_set-returns-then-first_word-ne0-goal {𝓁}
+impl-BitSet-next_set-returns-then-first_word-ne0 known =
+  let hge = get_elem?-eq-get_or known.args.self.now.bits 0 {n = known.start_w.result} grind_qf in
+  let htz = word_tz_of_tz known.first_word.result known.trailing_zeros.result grind_qf known.trailing_zeros.ensures.value in
+  grind_qf
+
+pub impl-BitSet-next_set-returns-then-first_word-ne0-clause-unnamed-2 : impl-BitSet-next_set-returns-then-first_word-ne0-clause-unnamed-2-goal {𝓁}
+impl-BitSet-next_set-returns-then-first_word-ne0-clause-unnamed-2 known =
+  let hge = get_elem?-eq-get_or known.args.self.now.bits 0 {n = known.start_w.result} grind_qf in
+  let htz_ge = tz_ge_of_mask known.element-value.value known.shift.result known.trailing_zeros.result grind_qf grind_qf grind_qf in
+  let hdm = div-add-mod known.args.from 64 in
+  let hbl = known.trailing_zeros.ensures.value.below_one grind_qf in
+  grind_qf
+
+pub impl-BitSet-next_set-returns-then-word-ne0 : impl-BitSet-next_set-returns-then-word-ne0-goal {𝓁}
+impl-BitSet-next_set-returns-then-word-ne0 known =
+  let hge = get_elem?-eq-get_or known.args.self.now.bits 0 {n = known.start_w.result} grind_qf in
+  let hd = drop_cons known.args.self.now.bits known.loop-w.w known.element-value-2.value grind_qf grind_qf in
+  let htz = word_tz_of_tz known.element-value-2.value known.trailing_zeros-then-word-ne0.result grind_qf known.trailing_zeros-then-word-ne0.ensures.value in
+  grind_qf
+
+pub impl-BitSet-next_set-loop-w-preserved : impl-BitSet-next_set-loop-w-preserved-goal {𝓁}
+impl-BitSet-next_set-loop-w-preserved known =
+  let hd = drop_cons known.args.self.now.bits known.loop-w.w known.element-value-2.value grind_qf grind_qf in
+  grind_qf
+
+pub impl-BitSet-next_set-returns : impl-BitSet-next_set-returns-goal {𝓁}
+impl-BitSet-next_set-returns known =
+  let hge = get_elem?-eq-get_or known.args.self.now.bits 0 {n = known.start_w.result} grind_qf in
+  let hd = drop-length known.args.self.now.bits in
+  grind_qf

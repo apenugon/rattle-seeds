@@ -1,15 +1,89 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.bitset.specs use
+    count_ones_spec, difference_spec, first_set_go, first_set_spec,
+    intersect_spec, union_spec
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+from native.List use drop, length, replicate, take
+from std.List use ◌++◌
 
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.bitset.crate.given use
+    impl-BitSet-clear_all-given, impl-BitSet-count_ones-given,
+    impl-BitSet-difference_with-given, impl-BitSet-first_set-given,
+    impl-BitSet-intersect_with-given, impl-BitSet-next_set-given,
+    impl-BitSet-union_with-given
 
-from Rattle.bitset.crate.given {𝓁} use impl-BitSet-count_ones-given
-from Prim.Native.Nat use ◌*◌, ◌≤◌
+abbrev pub impl-BitSet-clear_all : impl-BitSet-clear_all-given {𝓁, _}
+impl-BitSet-clear_all = record {
+  loop-i = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (now.dst.old ≡ replicate now.i 0 ++ drop now.i now.args.self.old.bits);
+}
 
-abbrev pub impl-BitSet-count_ones : impl-BitSet-count_ones-given
+abbrev pub impl-BitSet-count_ones : impl-BitSet-count_ones-given {𝓁, _}
 impl-BitSet-count_ones = record {
-  loop-c = λ now. now.total ≤ now.c * 256;
-  loop-i = λ now. now.total ≤ now.i * 64;
+  loop-c = λ now.
+    (now.total + count_ones_spec (drop (now.c * 4) now.self.now.bits)
+     ≡ count_ones_spec now.self.now.bits)
+    × (now.total ≤ now.c * 256);
+  loop-i = λ now.
+    (now.total + count_ones_spec (drop now.i now.self.now.bits)
+     ≡ count_ones_spec now.self.now.bits)
+    × (now.total ≤ now.i * 64);
+}
+
+abbrev pub impl-BitSet-union_with : impl-BitSet-union_with-given {𝓁, _}
+impl-BitSet-union_with = record {
+  loop-c = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take (now.c * 8) now.dst.old ≡ take (now.c * 8) (union_spec now.args.self.old.bits now.other.now.bits))
+    × (drop (now.c * 8) now.dst.old ≡ drop (now.c * 8) now.args.self.old.bits);
+  loop-i = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take now.i now.dst.old ≡ take now.i (union_spec now.args.self.old.bits now.other.now.bits))
+    × (drop now.i now.dst.old ≡ drop now.i now.args.self.old.bits);
+}
+
+abbrev pub impl-BitSet-intersect_with : impl-BitSet-intersect_with-given {𝓁, _}
+impl-BitSet-intersect_with = record {
+  loop-c = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take (now.c * 8) now.dst.old ≡ take (now.c * 8) (intersect_spec now.args.self.old.bits now.other.now.bits))
+    × (drop (now.c * 8) now.dst.old ≡ drop (now.c * 8) now.args.self.old.bits);
+  loop-i = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take now.i now.dst.old ≡ take now.i (intersect_spec now.args.self.old.bits now.other.now.bits))
+    × (drop now.i now.dst.old ≡ drop now.i now.args.self.old.bits);
+  loop-i-2 = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take now.i now.dst.old ≡ take now.i (intersect_spec now.args.self.old.bits now.other.now.bits))
+    × (drop now.i now.dst.old ≡ drop now.i now.args.self.old.bits);
+}
+
+abbrev pub impl-BitSet-difference_with : impl-BitSet-difference_with-given {𝓁, _}
+impl-BitSet-difference_with = record {
+  loop-c = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take (now.c * 8) now.dst.old ≡ take (now.c * 8) (difference_spec now.args.self.old.bits now.other.now.bits))
+    × (drop (now.c * 8) now.dst.old ≡ drop (now.c * 8) now.args.self.old.bits);
+  loop-i = λ now.
+    (length now.dst.old ≡ length now.args.self.old.bits)
+    × (take now.i now.dst.old ≡ take now.i (difference_spec now.args.self.old.bits now.other.now.bits))
+    × (drop now.i now.dst.old ≡ drop now.i now.args.self.old.bits);
+}
+
+abbrev pub impl-BitSet-first_set : impl-BitSet-first_set-given {𝓁, _}
+impl-BitSet-first_set = record {
+  loop-w = λ now.
+    first_set_go now.w (drop now.w now.self.now.bits) ≡ first_set_spec now.self.now.bits;
+}
+
+abbrev pub impl-BitSet-next_set : impl-BitSet-next_set-given {𝓁, _}
+impl-BitSet-next_set = record {
+  loop-w = λ now.
+    first_set_go now.w (drop now.w now.self.now.bits)
+    ≡ first_set_go (now.start_w + 1) (drop (now.start_w + 1) now.self.now.bits);
 }

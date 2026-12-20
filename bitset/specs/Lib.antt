@@ -1,7 +1,18 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌≤◌
+-- Complete functional specifications for `bitset v0.2.0` (16/16 full_spec).
+
+from Prim.Native.Nat use
+    ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor,
+    suc, zero
+from native.Bits use bit_not
+from Rattle.core.specs.Numbers.Bits use count_ones
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, true,
+    ◌&&◌, ◌≡◌
+from native.List use drop, get_or, replicate, set, take
+from std.List use ◌++◌, ◌∷◌
 
 -- Number of 64-bit words required to hold `n` bits: ceil(n / 64).
 abbrev pub WordsForBits : ℕ → ℕ
@@ -10,3 +21,89 @@ WordsForBits n = (n + 63) / 64
 -- Maximum number of bits representable in `w` 64-bit words.
 abbrev pub BitCapacity : ℕ → ℕ
 BitCapacity w = w * 64
+
+-- Single-bit operations ------------------------------------------------------
+
+abbrev pub bit_set_spec : List ℕ → ℕ → ℕ → List ℕ
+bit_set_spec bits num_bits bit =
+  let w = bit / 64 in
+  cond (ltb bit num_bits && ltb w (length bits))
+    (set bits w (bit_or (get_or bits w 0) (2 ^ (bit % 64))))
+    bits
+
+abbrev pub bit_clear_spec : List ℕ → ℕ → ℕ → List ℕ
+bit_clear_spec bits num_bits bit =
+  let w = bit / 64 in
+  cond (ltb bit num_bits && ltb w (length bits))
+    (set bits w (bit_and (get_or bits w 0) (bit_not 64 (2 ^ (bit % 64)))))
+    bits
+
+abbrev pub bit_toggle_spec : List ℕ → ℕ → ℕ → List ℕ
+bit_toggle_spec bits num_bits bit =
+  let w = bit / 64 in
+  cond (ltb bit num_bits && ltb w (length bits))
+    (set bits w (bit_xor (get_or bits w 0) (2 ^ (bit % 64))))
+    bits
+
+abbrev pub bit_test_spec : List ℕ → ℕ → ℕ → Bool
+bit_test_spec bits num_bits bit =
+  let w = bit / 64 in
+  cond (ltb bit num_bits && ltb w (length bits))
+    (eqb (bit_and (get_or bits w 0 / 2 ^ (bit % 64)) 1) 1)
+    false
+
+-- Bulk word operations -------------------------------------------------------
+
+abbrev pub copy_from_spec : List ℕ → List ℕ → List ℕ
+copy_from_spec dst src =
+  let n = cond (ltb (length dst) (length src)) (length dst) (length src) in
+  take n src ++ drop n dst
+
+abbrev pub count_ones_spec : List ℕ → ℕ
+count_ones_spec [] = 0
+count_ones_spec (w ∷ rest) = count_ones 64 w + count_ones_spec rest
+
+abbrev pub zip_word_op : (ℕ → ℕ → ℕ) → List ℕ → List ℕ → List ℕ
+zip_word_op _ [] _ = []
+zip_word_op _ (a ∷ as_rest) [] = a ∷ as_rest
+zip_word_op op (a ∷ as_rest) (b ∷ bs_rest) = op a b ∷ zip_word_op op as_rest bs_rest
+
+abbrev pub union_spec : List ℕ → List ℕ → List ℕ
+union_spec a b = zip_word_op bit_or a b
+
+abbrev pub intersect_spec : List ℕ → List ℕ → List ℕ
+intersect_spec [] _ = []
+intersect_spec (a ∷ as_rest) [] = 0 ∷ intersect_spec as_rest []
+intersect_spec (a ∷ as_rest) (b ∷ bs_rest) = bit_and a b ∷ intersect_spec as_rest bs_rest
+
+abbrev pub difference_spec : List ℕ → List ℕ → List ℕ
+difference_spec a b = zip_word_op (λ x y. bit_and x (bit_not 64 y)) a b
+
+-- Bit scanning (TZCNT) -------------------------------------------------------
+
+abbrev pub word_tz_go : ℕ → ℕ → ℕ → ℕ
+word_tz_go zero idx _ = idx
+word_tz_go (suc rem) idx w =
+  cond (eqb (w / 2 ^ idx % 2) 1) idx (word_tz_go rem (idx + 1) w)
+
+abbrev pub word_tz : ℕ → ℕ
+word_tz w = word_tz_go 64 0 w
+
+abbrev pub first_set_go : ℕ → List ℕ → Option ℕ
+first_set_go _ [] = None
+first_set_go widx (word ∷ rest) =
+  cond (eqb word 0) (first_set_go (widx + 1) rest) (Some (widx * 64 + word_tz word))
+
+abbrev pub first_set_spec : List ℕ → Option ℕ
+first_set_spec bits = first_set_go 0 bits
+
+abbrev pub next_set_spec : List ℕ → ℕ → Option ℕ
+next_set_spec bits from =
+  let start_w = from / 64 in
+  cond (ltb start_w (length bits))
+    (let mask = ((2 ^ 64 - 1) * 2 ^ (from % 64)) % 2 ^ 64 in
+     let first_word = bit_and (get_or bits start_w 0) mask in
+     cond (eqb first_word 0)
+       (first_set_go (start_w + 1) (drop (start_w + 1) bits))
+       (Some (start_w * 64 + word_tz first_word)))
+    None
