@@ -1,0 +1,24 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.slab_pool.crate.given use impl-SlabPool-new-given
+from Rattle.slab_pool.specs use idx, init_next_free_spec
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-SlabPool-new : impl-SlabPool-new-given {𝓁, _}
+impl-SlabPool-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.capacity)
+    × (length now.next_free ≡ now.i)
+    × (length now.generations ≡ now.i)
+    × (length now.occupied ≡ now.i)
+    × ((k : ℕ) → k < now.i → idx now.next_free k ≡ init_next_free_spec now.args.capacity k)
+    × ((k : ℕ) → k < now.i → idx now.generations k ≡ 1)
+    × ((k : ℕ) → k < now.i → idx now.occupied k ≡ 0);
+  loop-i-measure = λ now. now.args.capacity - now.i;
+}

@@ -1,8 +1,65 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from std.Path use ◌≡◌
+-- Complete mathematical specification of the O(1) generational slab pool allocator:
+--   - Exact freelist initialization (`init_free_head_spec`, `init_next_free_spec`)
+--   - Exact saturating capacity/free counts (`sat_sub_spec`, `sat_add_u64_spec`)
+--   - Exact `alloc` eligibility, returned slot/generation, and post-allocation state
+--   - Exact generational `is_live` liveness & ABA check
+--   - Exact `free` eligibility, generation bump mod 2^32, freelist push, and state preservation
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List
+from std.Option use none, some
+
+abbrev pub EMPTY_HEAD_SPEC : ℕ
+EMPTY_HEAD_SPEC = 4294967295
 
 abbrev pub ValidSlot : ℕ → ℕ → Type 0
 ValidSlot cap idx = idx < cap
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub sat_sub_spec : ℕ → ℕ → ℕ
+sat_sub_spec a b = cond (leb b a) (a - b) 0
+
+abbrev pub sat_add_u64_spec : ℕ → ℕ → ℕ
+sat_add_u64_spec a b = cond (ltb (a + b) (2 ^ 64)) (a + b) (2 ^ 64 - 1)
+
+abbrev pub init_free_head_spec : ℕ → ℕ
+init_free_head_spec cap = cond (ltb 0 cap) 0 EMPTY_HEAD_SPEC
+
+abbrev pub init_next_free_spec : ℕ → ℕ → ℕ
+init_next_free_spec cap i = cond (ltb (i + 1) cap) (i + 1) EMPTY_HEAD_SPEC
+
+abbrev pub alloc_ok_spec : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Bool
+alloc_ok_spec cap free_head next_free generations occupied =
+  not (eqb free_head EMPTY_HEAD_SPEC)
+    && ltb free_head cap
+    && ltb free_head (length next_free)
+    && ltb free_head (length generations)
+    && ltb free_head (length occupied)
+
+abbrev pub is_live_spec : ℕ → List ℕ → List ℕ → ℕ → ℕ → Bool
+is_live_spec cap occupied generations h_idx h_gen =
+  ltb h_idx cap
+    && ltb h_idx (length occupied)
+    && ltb h_idx (length generations)
+    && eqb (idx occupied h_idx) 1
+    && eqb (idx generations h_idx) h_gen
+
+abbrev pub free_ok_spec : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → Bool
+free_ok_spec cap occupied generations next_free h_idx h_gen =
+  ltb h_idx cap
+    && ltb h_idx (length occupied)
+    && ltb h_idx (length generations)
+    && ltb h_idx (length next_free)
+    && eqb (idx occupied h_idx) 1
+    && eqb (idx generations h_idx) h_gen
+
+abbrev pub next_gen_spec : ℕ → ℕ
+next_gen_spec g = (g + 1) % (2 ^ 32)

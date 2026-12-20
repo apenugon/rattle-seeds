@@ -3,4 +3,45 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.slab_pool.crate.needs use
+    impl-SlabPool-new-loop-i-preserved-goal,
+    impl-SlabPool-alloc-returns-goal,
+    impl-SlabPool-free-returns-goal
+from Rattle.slab_pool.specs use idx, init_next_free_spec
+from native.List use get_elem?, length, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+get_elem_set_same : (xs : List ℕ) (i v : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ some v
+get_elem_set_same [] _ _ h = absurd (grind only h)
+get_elem_set_same (_ ∷ _) zero _ _ = refl
+get_elem_set_same (_ ∷ xs) (suc i) v h = get_elem_set_same xs i v (grind only h)
+
+get_elem_snoc_lt : (xs : List ℕ) (v k : ℕ) → k < length xs → get_elem? (xs ++ (v ∷ [])) k ≡ get_elem? xs k
+get_elem_snoc_lt [] _ _ h = absurd (grind only h)
+get_elem_snoc_lt (_ ∷ _) _ zero _ = refl
+get_elem_snoc_lt (_ ∷ xs) v (suc k) h = get_elem_snoc_lt xs v k (grind only h)
+
+get_elem_snoc_eq : (xs : List ℕ) (v : ℕ) → get_elem? (xs ++ (v ∷ [])) (length xs) ≡ some v
+get_elem_snoc_eq [] _ = refl
+get_elem_snoc_eq (_ ∷ xs) v = get_elem_snoc_eq xs v
+
+len_snoc : (xs : List ℕ) (v : ℕ) → length (xs ++ (v ∷ [])) ≡ length xs + 1
+len_snoc [] _ = refl
+len_snoc (_ ∷ xs) v = grind only (len_snoc xs v)
+
+pub impl-SlabPool-new-loop-i-preserved : impl-SlabPool-new-loop-i-preserved-goal {𝓁}
+impl-SlabPool-new-loop-i-preserved known =
+  grind (get_elem_snoc_lt, get_elem_snoc_eq, len_snoc)
+
+pub impl-SlabPool-alloc-returns : impl-SlabPool-alloc-returns-goal {𝓁}
+impl-SlabPool-alloc-returns known =
+  grind (get_elem_set_same)
+
+pub impl-SlabPool-free-returns : impl-SlabPool-free-returns-goal {𝓁}
+impl-SlabPool-free-returns known =
+  grind (get_elem_set_same)

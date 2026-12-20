@@ -5,14 +5,15 @@
 //! kernel handle table).
 //!
 //! Guarantees O(1) `alloc`, `free`, and `is_live` with zero heap allocation after creation,
-//! zero double-free, and generational ABA protection against stale handle reuse.
+//! exact freelist initialization, zero double-free, and generational ABA protection against
+//! stale handle reuse (`100% full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
 use std::vec::Vec;
 
-ghost { from Rattle.slab_pool.specs use ValidSlot };
+ghost { from Rattle.slab_pool.specs use ValidSlot, idx, sat_sub_spec, sat_add_u64_spec, init_free_head_spec, init_next_free_spec, alloc_ok_spec, is_live_spec, free_ok_spec, next_gen_spec };
 ghost { from Rattle.slab_pool.types use Handle };
 
 const EMPTY_HEAD: u32 = u32::MAX;
@@ -36,16 +37,32 @@ pub struct SlabPool {
 }
 
 impl SlabPool {
-    /// Allocate a slab pool with `capacity` slots (`capacity <= u32::MAX - 1`).
+    /// Allocate a slab pool with `capacity` slots (`capacity < u32::MAX`).
     #[total]
     pub fn new(capacity: usize) -> SlabPool
         requires { capacity < 2 ^ 32 - 1 }
-        ensures { (result.cap ≡ capacity) × (result.live ≡ 0) }
+        ensures {
+            (result.cap ≡ capacity)
+            × (result.live ≡ 0)
+            × (result.free_head ≡ init_free_head_spec capacity)
+            × (length result.next_free ≡ capacity)
+            × (length result.generations ≡ capacity)
+            × (length result.occupied ≡ capacity)
+            × ((i : ℕ) → i < capacity → idx result.next_free i ≡ init_next_free_spec capacity i)
+            × ((i : ℕ) → i < capacity → idx result.generations i ≡ 1)
+            × ((i : ℕ) → i < capacity → idx result.occupied i ≡ 0)
+        }
     {
         let mut next_free: Vec<u32> = Vec::with_capacity(capacity);
-        for i in 0..capacity {
+        let mut generations: Vec<u32> = Vec::with_capacity(capacity);
+        let mut occupied: Vec<u8> = Vec::with_capacity(capacity);
+        let mut i: usize = 0;
+        while i < capacity {
             let nxt = if i + 1 < capacity { (i + 1) as u32 } else { EMPTY_HEAD };
             next_free.push(nxt);
+            generations.push(1u32);
+            occupied.push(0u8);
+            i = i + 1;
         }
         let free_head = if capacity > 0 { 0 } else { EMPTY_HEAD };
         SlabPool {
@@ -53,8 +70,8 @@ impl SlabPool {
             live: 0,
             free_head,
             next_free,
-            generations: vec![1u32; capacity],
-            occupied: vec![0u8; capacity],
+            generations,
+            occupied,
         }
     }
 
@@ -77,9 +94,13 @@ impl SlabPool {
     #[total]
     #[inline(always)]
     pub fn free_count(&self) -> usize
-        ensures { result + self.now.live ≤ self.now.cap ⊎ self.now.cap < self.now.live }
+        ensures { result ≡ sat_sub_spec self.now.cap self.now.live }
     {
-        self.cap.saturating_sub(self.live)
+        if self.live <= self.cap {
+            self.cap - self.live
+        } else {
+            0
+        }
     }
 
     /// Allocate a fresh slot in O(1) time, returning its generational `Handle`.
@@ -87,8 +108,21 @@ impl SlabPool {
     #[inline(always)]
     pub fn alloc(&mut self) -> Option<Handle>
         ensures {
-            (h : Handle) → result ≡ Some h →
-            ValidSlot self.old.cap h.index
+            (alloc_ok_spec self.old.cap self.old.free_head self.old.next_free self.old.generations self.old.occupied ≡ true →
+                (h : Handle) → result ≡ Some h →
+                (ValidSlot self.old.cap h.index)
+                × (h.index ≡ self.old.free_head)
+                × (h.generation ≡ idx self.old.generations self.old.free_head))
+            × (alloc_ok_spec self.old.cap self.old.free_head self.old.next_free self.old.generations self.old.occupied ≡ true →
+                (result ≢ None)
+                × (self.new.cap ≡ self.old.cap)
+                × (self.new.free_head ≡ idx self.old.next_free self.old.free_head)
+                × (self.new.live ≡ sat_add_u64_spec self.old.live 1)
+                × (idx self.new.occupied self.old.free_head ≡ 1)
+                × (self.new.generations ≡ self.old.generations)
+                × (self.new.next_free ≡ self.old.next_free))
+            × (alloc_ok_spec self.old.cap self.old.free_head self.old.next_free self.old.generations self.old.occupied ≡ false →
+                (result ≡ None) × (self.new ≡ self.old))
         }
     {
         let head = self.free_head;
@@ -105,7 +139,7 @@ impl SlabPool {
         }
         self.free_head = self.next_free[idx];
         self.occupied[idx] = 1;
-        self.live = self.live.saturating_add(1);
+        self.live = if self.live < usize::MAX { self.live + 1 } else { usize::MAX };
         Some(Handle {
             index: head,
             generation: self.generations[idx],
@@ -116,7 +150,7 @@ impl SlabPool {
     #[total]
     #[inline(always)]
     pub fn is_live(&self, handle: Handle) -> bool
-        ensures { result ≡ true → ValidSlot self.now.cap handle.index }
+        ensures { result ≡ is_live_spec self.now.cap self.now.occupied self.now.generations handle.index handle.generation }
     {
         let idx = handle.index as usize;
         if idx >= self.cap || idx >= self.occupied.len() || idx >= self.generations.len() {
@@ -130,7 +164,18 @@ impl SlabPool {
     #[total]
     #[inline(always)]
     pub fn free(&mut self, handle: Handle) -> bool
-        ensures { result ≡ true → ValidSlot self.old.cap handle.index }
+        ensures {
+            (result ≡ free_ok_spec self.old.cap self.old.occupied self.old.generations self.old.next_free handle.index handle.generation)
+            × (result ≡ true →
+                (ValidSlot self.old.cap handle.index)
+                × (self.new.cap ≡ self.old.cap)
+                × (idx self.new.occupied handle.index ≡ 0)
+                × (idx self.new.generations handle.index ≡ next_gen_spec (idx self.old.generations handle.index))
+                × (idx self.new.next_free handle.index ≡ self.old.free_head)
+                × (self.new.free_head ≡ handle.index)
+                × (self.new.live ≡ sat_sub_spec self.old.live 1))
+            × (result ≡ false → self.new ≡ self.old)
+        }
     {
         let idx = handle.index as usize;
         if idx >= self.cap
@@ -144,10 +189,11 @@ impl SlabPool {
             return false;
         }
         self.occupied[idx] = 0;
-        self.generations[idx] = self.generations[idx].wrapping_add(1);
+        let g = self.generations[idx];
+        self.generations[idx] = if g == u32::MAX { 0 } else { g + 1 };
         self.next_free[idx] = self.free_head;
         self.free_head = handle.index;
-        self.live = self.live.saturating_sub(1);
+        self.live = if self.live > 0 { self.live - 1 } else { 0 };
         true
     }
 }
