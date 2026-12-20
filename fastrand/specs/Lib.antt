@@ -1,12 +1,199 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+-- Complete bit-for-bit mathematical specification for `fastrand v0.2.0`:
+--   1. Exact 64-bit Wyrand PRNG transition (`wyrand_next_state`, `wyrand_val`, `wyrand_u32`, `wyrand_bool`)
+--   2. Exact Lemire nearly-divisionless unbiased bounded sampler (`wyrand_bounded_val`, `InBound`)
+--   3. Exact 8-byte word + tail byte stream writer (`fill_bytes_spec`, `fill_bytes_state`)
+--   4. Exact in-place Fisher-Yates shuffle (`shuffle_go`, `shuffle_spec`)
+--   5. Exact RFC 8439 §2.3 20-round ChaCha20 block function (`chacha20_block_spec`)
 
--- Unbiased bounded sample lies strictly below the requested upper bound.
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, not
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub U32_MOD : ℕ
+U32_MOD = 4294967296
+
+abbrev pub U64_MOD : ℕ
+U64_MOD = 18446744073709551616
+
+abbrev pub U128_MOD : ℕ
+U128_MOD = 340282366920938463463374607431768211456
+
+abbrev pub WYRAND_ADD : ℕ
+WYRAND_ADD = 11562461410679940143
+
+abbrev pub WYRAND_XOR : ℕ
+WYRAND_XOR = 16646288086500911323
+
+abbrev pub CHACHA_WORDS : ℕ
+CHACHA_WORDS = 16
+
 abbrev pub InBound : ℕ → ℕ → Type 0
 InBound x bound = x < bound
 
--- ChaCha20 RFC 8439 state word count (16 x u32 = 64 bytes).
-abbrev pub CHACHA_WORDS : ℕ
-CHACHA_WORDS = 16
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- ===========================================================================
+-- 1. Wyrand PRNG & Lemire Bounded Sampling
+-- ===========================================================================
+
+abbrev pub wyrand_next_state : ℕ → ℕ
+wyrand_next_state st = (st + WYRAND_ADD) % U64_MOD
+
+abbrev pub wyrand_output : ℕ → ℕ
+wyrand_output s =
+  let t = (s * bit_xor s WYRAND_XOR) % U128_MOD in
+  let hi = t / U64_MOD in
+  let lo = bit_and t 18446744073709551615 in
+  bit_xor hi lo
+
+abbrev pub wyrand_val : ℕ → ℕ
+wyrand_val st = wyrand_output (wyrand_next_state st)
+
+abbrev pub wyrand_u32 : ℕ → ℕ
+wyrand_u32 st = wyrand_val st / U32_MOD
+
+abbrev pub wyrand_bool : ℕ → Bool
+wyrand_bool st = not (eqb (bit_and (wyrand_val st) 1) 0)
+
+abbrev pub wyrand_bounded_val : ℕ → ℕ → ℕ
+wyrand_bounded_val st bound =
+  let r = wyrand_val st in
+  let hi = (r * bound) / U64_MOD in
+  cond (ltb hi bound) hi (r % bound)
+
+-- ===========================================================================
+-- 2. fill_bytes (8-byte LE words + tail bytes)
+-- ===========================================================================
+
+abbrev pub write_word8 : List ℕ → ℕ → ℕ → List ℕ
+write_word8 dst off w =
+  let d0 = set dst off (bit_and w 255) in
+  let d1 = set d0 (off + 1) (bit_and (w / 256) 255) in
+  let d2 = set d1 (off + 2) (bit_and (w / 65536) 255) in
+  let d3 = set d2 (off + 3) (bit_and (w / 16777216) 255) in
+  let d4 = set d3 (off + 4) (bit_and (w / 4294967296) 255) in
+  let d5 = set d4 (off + 5) (bit_and (w / 1099511627776) 255) in
+  let d6 = set d5 (off + 6) (bit_and (w / 281474976710656) 255) in
+  set d6 (off + 7) (bit_and (w / 72057594037927936) 255)
+
+unfoldable pub fill_words_go : ℕ → List ℕ → ℕ → ℕ → ℕ × List ℕ
+fill_words_go st dst _ zero = (st, dst)
+fill_words_go st dst c (suc rem) =
+  let ns = wyrand_next_state st in
+  let w = wyrand_output ns in
+  fill_words_go ns (write_word8 dst (c * 8) w) (c + 1) rem
+
+unfoldable pub fill_tail_go : ℕ → List ℕ → ℕ → ℕ → List ℕ
+fill_tail_go _ dst _ zero = dst
+fill_tail_go w dst i (suc rem) =
+  fill_tail_go (w / 256) (set dst i (bit_and w 255)) (i + 1) rem
+
+abbrev pub fill_bytes_spec : ℕ → List ℕ → ℕ × List ℕ
+fill_bytes_spec st dst =
+  let len = length dst in
+  let words = len / 8 in
+  let tail = words * 8 in
+  let p = fill_words_go st dst 0 words in
+  cond (ltb tail len)
+    (let ns = wyrand_next_state p.0 in
+     let w = wyrand_output ns in
+     (ns, fill_tail_go w p.1 tail (len - tail)))
+    p
+
+-- ===========================================================================
+-- 3. In-place Fisher-Yates shuffle
+-- ===========================================================================
+
+abbrev pub swap_elems : List ℕ → ℕ → ℕ → List ℕ
+swap_elems xs i j =
+  let vi = idx xs i in
+  let vj = idx xs j in
+  set (set xs i vj) j vi
+
+unfoldable pub shuffle_go : ℕ → List ℕ → ℕ → ℕ → ℕ × List ℕ
+shuffle_go st xs _ zero = (st, xs)
+shuffle_go st xs step (suc rem) =
+  let n = length xs in
+  let i = n - 1 - step in
+  let bound = i + 1 in
+  let ns = wyrand_next_state st in
+  let j = wyrand_bounded_val st bound in
+  let nxs = cond (ltb j n) (swap_elems xs i j) xs in
+  shuffle_go ns nxs (step + 1) rem
+
+abbrev pub shuffle_spec : ℕ → List ℕ → ℕ × List ℕ
+shuffle_spec st xs =
+  cond (ltb (length xs) 2) (st, xs) (shuffle_go st xs 0 (length xs - 1))
+
+-- ===========================================================================
+-- 4. RFC 8439 §2.3 ChaCha20 20-round block function
+-- ===========================================================================
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % U32_MOD
+
+abbrev pub rotl32 : ℕ → ℕ → ℕ
+rotl32 x r = rotate_left 32 x r
+
+unfoldable pub qr_state : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+qr_state s a b c d =
+  let a1 = add32 (idx s a) (idx s b) in
+  let s1 = set s a a1 in
+  let d1 = rotl32 (bit_xor (idx s1 d) (idx s1 a)) 16 in
+  let s2 = set s1 d d1 in
+  let c1 = add32 (idx s2 c) (idx s2 d) in
+  let s3 = set s2 c c1 in
+  let b1 = rotl32 (bit_xor (idx s3 b) (idx s3 c)) 12 in
+  let s4 = set s3 b b1 in
+  let a2 = add32 (idx s4 a) (idx s4 b) in
+  let s5 = set s4 a a2 in
+  let d2 = rotl32 (bit_xor (idx s5 d) (idx s5 a)) 8 in
+  let s6 = set s5 d d2 in
+  let c2 = add32 (idx s6 c) (idx s6 d) in
+  let s7 = set s6 c c2 in
+  let b2 = rotl32 (bit_xor (idx s7 b) (idx s7 c)) 7 in
+  set s7 b b2
+
+abbrev pub chacha_double_round : List ℕ → List ℕ
+chacha_double_round s =
+  let s1 = qr_state s 0 4 8 12 in
+  let s2 = qr_state s1 1 5 9 13 in
+  let s3 = qr_state s2 2 6 10 14 in
+  let s4 = qr_state s3 3 7 11 15 in
+  let s5 = qr_state s4 0 5 10 15 in
+  let s6 = qr_state s5 1 6 11 12 in
+  let s7 = qr_state s6 2 7 8 13 in
+  qr_state s7 3 4 9 14
+
+unfoldable pub chacha_rounds_go : List ℕ → ℕ → List ℕ
+chacha_rounds_go s zero = s
+chacha_rounds_go s (suc n) = chacha_rounds_go (chacha_double_round s) n
+
+unfoldable pub add_vec32_go : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+add_vec32_go s _ _ zero = s
+add_vec32_go s init i (suc rem) =
+  add_vec32_go (set s i (add32 (idx s i) (idx init i))) init (i + 1) rem
+
+abbrev pub chacha_initial_state : List ℕ → ℕ → List ℕ → List ℕ
+chacha_initial_state key counter nonce =
+  0x61707865 ∷ 0x3320646e ∷ 0x79622d32 ∷ 0x6b206574
+  ∷ idx key 0 ∷ idx key 1 ∷ idx key 2 ∷ idx key 3
+  ∷ idx key 4 ∷ idx key 5 ∷ idx key 6 ∷ idx key 7
+  ∷ counter ∷ idx nonce 0 ∷ idx nonce 1 ∷ idx nonce 2 ∷ []
+
+abbrev pub chacha20_block_spec : List ℕ → ℕ → List ℕ → List ℕ
+chacha20_block_spec key counter nonce =
+  let init = chacha_initial_state key counter nonce in
+  let mixed = chacha_rounds_go init 10 in
+  add_vec32_go mixed init 0 16

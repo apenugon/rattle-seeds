@@ -1,0 +1,57 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fastrand.crate.given use
+    impl-Rng-fill_bytes-given,
+    impl-Rng-shuffle_u64-given,
+    chacha20_block-given
+from Rattle.fastrand.specs use
+    fill_words_go, fill_tail_go, shuffle_go, chacha_rounds_go, add_vec32_go
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-Rng-fill_bytes : impl-Rng-fill_bytes-given {𝓁, _}
+impl-Rng-fill_bytes = record {
+  loop-c = λ now.
+    (now.c ≤ now.words)
+    × (length now.dst.old ≡ now.len)
+    × (fill_words_go now.self.old.state now.dst.old now.c (now.words - now.c)
+        ≡ fill_words_go now.args.self.old.state now.args.dst.old 0 now.words);
+  loop-c-measure = λ now. now.words - now.c;
+  loop-i = λ now.
+    (now.tail ≤ now.i)
+    × (now.i ≤ now.len)
+    × (length now.dst.old ≡ now.len)
+    × (fill_tail_go now.w now.dst.old now.i (now.len - now.i)
+        ≡ fill_tail_go now.w-initial now.dst-initial.old now.tail (now.len - now.tail));
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub impl-Rng-shuffle_u64 : impl-Rng-shuffle_u64-given {𝓁, _}
+impl-Rng-shuffle_u64 = record {
+  loop-step = λ now.
+    (now.step ≤ now.total)
+    × (length now.slice.old ≡ now.n)
+    × (shuffle_go now.self.old.state now.slice.old now.step (now.total - now.step)
+        ≡ shuffle_go now.args.self.old.state now.args.slice.old 0 now.total);
+  loop-step-measure = λ now. now.total - now.step;
+}
+
+abbrev pub chacha20_block : chacha20_block-given {𝓁, _}
+chacha20_block = record {
+  loop-r = λ now.
+    (now.r ≤ 10)
+    × (length now.s ≡ 16)
+    × (chacha_rounds_go now.s (10 - now.r) ≡ chacha_rounds_go now.initial 10);
+  loop-r-measure = λ now. 10 - now.r;
+  loop-i = λ now.
+    (now.i ≤ 16)
+    × (length now.s ≡ 16)
+    × (add_vec32_go now.s now.initial now.i (16 - now.i)
+        ≡ add_vec32_go now.s-initial now.initial 0 16);
+  loop-i-measure = λ now. 16 - now.i;
+}

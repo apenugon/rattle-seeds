@@ -1,1 +1,124 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.fastrand.crate.needs use
+    impl-Rng-fill_bytes-loop-c-preserved-goal,
+    impl-Rng-fill_bytes-loop-i-preserved-goal,
+    impl-Rng-fill_bytes-returns-goal,
+    impl-Rng-shuffle_u64-loop-step-preserved-goal,
+    impl-Rng-shuffle_u64-returns-goal,
+    quarter_round-returns-goal,
+    chacha20_block-loop-r-preserved-goal,
+    chacha20_block-loop-i-preserved-goal,
+    chacha20_block-returns-goal
+from Rattle.fastrand.specs use
+    idx, add32, wyrand_next_state, wyrand_output, wyrand_bounded_val,
+    write_word8, fill_words_go, fill_tail_go, swap_elems, shuffle_go,
+    qr_state, chacha_double_round, chacha_rounds_go, add_vec32_go,
+    chacha_initial_state, chacha20_block_spec
+from native.Bool use ltb
+from native.List use length, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+fill_words_step : (st : ℕ) (dst : List ℕ) (c rem : ℕ) → 0 < rem
+  → fill_words_go st dst c rem
+      ≡ fill_words_go (wyrand_next_state st) (write_word8 dst (c * 8) (wyrand_output (wyrand_next_state st))) (c + 1) (rem - 1)
+unfolding fill_words_go
+fill_words_step _ _ _ zero h = absurd (grind only h)
+fill_words_step _ _ _ (suc _) _ = grind
+
+fill_tail_step : (w : ℕ) (dst : List ℕ) (i rem : ℕ) → 0 < rem
+  → fill_tail_go w dst i rem
+      ≡ fill_tail_go (w / 256) (set dst i (bit_and w 255)) (i + 1) (rem - 1)
+unfolding fill_tail_go
+fill_tail_step _ _ _ zero h = absurd (grind only h)
+fill_tail_step _ _ _ (suc _) _ = grind
+
+shuffle_step : (st : ℕ) (xs : List ℕ) (step rem : ℕ) → 0 < rem
+  → shuffle_go st xs step rem ≡
+      let n = length xs in
+      let i = n - 1 - step in
+      let j = wyrand_bounded_val st (i + 1) in
+      let nxs = cond (ltb j n) (swap_elems xs i j) xs in
+      shuffle_go (wyrand_next_state st) nxs (step + 1) (rem - 1)
+unfolding shuffle_go
+shuffle_step _ _ _ zero h = absurd (grind only h)
+shuffle_step _ _ _ (suc _) _ = grind
+
+chacha_rounds_step : (s : List ℕ) (rem : ℕ) → 0 < rem
+  → chacha_rounds_go s rem ≡ chacha_rounds_go (chacha_double_round s) (rem - 1)
+unfolding chacha_rounds_go
+chacha_rounds_step _ zero h = absurd (grind only h)
+chacha_rounds_step _ (suc _) _ = grind
+
+add_vec32_step : (s init : List ℕ) (i rem : ℕ) → 0 < rem
+  → add_vec32_go s init i rem
+      ≡ add_vec32_go (set s i (add32 (idx s i) (idx init i))) init (i + 1) (rem - 1)
+unfolding add_vec32_go
+add_vec32_step _ _ _ zero h = absurd (grind only h)
+add_vec32_step _ _ _ (suc _) _ = grind
+
+chacha_rounds_zero : (s : List ℕ) → chacha_rounds_go s 0 ≡ s
+unfolding chacha_rounds_go
+chacha_rounds_zero _ = refl
+
+add_vec32_zero : (s init : List ℕ) (i : ℕ) → add_vec32_go s init i 0 ≡ s
+unfolding add_vec32_go
+add_vec32_zero _ _ _ = refl
+
+pub impl-Rng-fill_bytes-loop-c-preserved : impl-Rng-fill_bytes-loop-c-preserved-goal {𝓁}
+impl-Rng-fill_bytes-loop-c-preserved known =
+  let hs = fill_words_step known.loop-c.self.state known.loop-c.dst known.loop-c.c (known.words.result - known.loop-c.c) (grind) in
+  grind (hs, len_set)
+
+pub impl-Rng-fill_bytes-loop-i-preserved : impl-Rng-fill_bytes-loop-i-preserved-goal {𝓁}
+impl-Rng-fill_bytes-loop-i-preserved known =
+  let hs = fill_tail_step known.loop-i.w known.loop-i.dst known.loop-i.i (known.len-len.result - known.loop-i.i) (grind) in
+  grind (hs, len_set)
+
+pub impl-Rng-fill_bytes-returns : impl-Rng-fill_bytes-returns-goal {𝓁}
+unfolding fill_words_go fill_tail_go
+impl-Rng-fill_bytes-returns known = grind
+
+pub impl-Rng-shuffle_u64-loop-step-preserved : impl-Rng-shuffle_u64-loop-step-preserved-goal {𝓁}
+impl-Rng-shuffle_u64-loop-step-preserved known =
+  let hs = shuffle_step known.loop-step.self.state known.loop-step.slice known.loop-step.step (known.total.result - known.loop-step.step) (grind) in
+  grind (hs, len_set)
+
+pub impl-Rng-shuffle_u64-returns : impl-Rng-shuffle_u64-returns-goal {𝓁}
+unfolding shuffle_go
+impl-Rng-shuffle_u64-returns known = grind
+
+pub quarter_round-returns : quarter_round-returns-goal {𝓁}
+unfolding qr_state
+quarter_round-returns known = grind (len_set)
+
+pub chacha20_block-loop-r-preserved : chacha20_block-loop-r-preserved-goal {𝓁}
+chacha20_block-loop-r-preserved known =
+  let hs = chacha_rounds_step known.loop-r.s (10 - known.loop-r.r) (grind) in
+  grind (hs)
+
+pub chacha20_block-loop-i-preserved : chacha20_block-loop-i-preserved-goal {𝓁}
+chacha20_block-loop-i-preserved known =
+  let init = chacha_initial_state known.args.key known.args.counter known.args.nonce in
+  let hs = add_vec32_step known.loop-i.s init known.loop-i.i (16 - known.loop-i.i) (grind) in
+  grind (hs, len_set)
+
+pub chacha20_block-returns : chacha20_block-returns-goal {𝓁}
+chacha20_block-returns known =
+  let init = chacha_initial_state known.args.key known.args.counter known.args.nonce in
+  let h1 = chacha_rounds_zero known.loop-r.s in
+  let h2 = add_vec32_zero known.loop-i.s init 16 in
+  grind (h1, h2)

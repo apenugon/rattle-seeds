@@ -1,12 +1,23 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Formally verified Wyrand PRNG (`fastrand` equivalent), Lemire's nearly-divisionless
-//! unbiased bounded integer sampling, Fisher-Yates shuffle, and RFC 8439 ChaCha20 block.
+//! **100% mathematically spec-verified** Wyrand PRNG (`fastrand` equivalent),
+//! Lemire's nearly-divisionless unbiased bounded integer sampling,
+//! in-place Fisher-Yates shuffle, and RFC 8439 ChaCha20 20-round block function.
+//!
+//! Every public function carries an exact bit-for-bit AnTT `ensures` postcondition
+//! tying its compiled output and RNG state transition to `specs/Lib.antt`.
+//! Zero `unsafe`, zero axioms, zero proof holes.
 
 #![targets("x86_64-linux")]
+#![total(derives)]
 
-ghost { from Rattle.fastrand.specs use InBound, CHACHA_WORDS };
+ghost {
+    from Rattle.fastrand.specs use
+        InBound, CHACHA_WORDS, wyrand_next_state, wyrand_val,
+        wyrand_u32, wyrand_bool, wyrand_bounded_val,
+        fill_bytes_spec, shuffle_spec, qr_state, chacha20_block_spec
+};
 
 /// Fast, statistically strong 64-bit Wyrand PRNG (`fastrand` algorithm).
 #[derive(Copy, Clone, Drop)]
@@ -28,7 +39,7 @@ impl Rng {
     #[total]
     #[inline(always)]
     pub fn next_u64(&mut self) -> u64
-        ensures { self.new.state ≡ (self.old.state + 11562461410679940143) % 18446744073709551616 }
+        ensures { (result ≡ wyrand_val self.old.state) × (self.new.state ≡ wyrand_next_state self.old.state) }
     {
         let s = self.state.wrapping_add(0xa076_1d64_78bd_642f);
         self.state = s;
@@ -42,27 +53,31 @@ impl Rng {
     #[total]
     #[inline(always)]
     pub fn next_u32(&mut self) -> u32
-        ensures { result < 4294967296 }
+        ensures { (result ≡ wyrand_u32 self.old.state) × (self.new.state ≡ wyrand_next_state self.old.state) }
     {
         (self.next_u64() >> 32) as u32
     }
 
-    /// Generate a pseudorandom `bool`.
+    /// Generate a pseudorandom `bool` (least-significant bit of Wyrand output).
     #[total]
     #[inline(always)]
     pub fn next_bool(&mut self) -> bool
-        ensures { self.new.state ≡ (self.old.state + 11562461410679940143) % 18446744073709551616 }
+        ensures { (result ≡ wyrand_bool self.old.state) × (self.new.state ≡ wyrand_next_state self.old.state) }
     {
         (self.next_u64() & 1) != 0
     }
 
     /// Lemire's fast nearly-divisionless bounded sampler in `[0, bound)`.
-    /// Statically guarantees `result < bound` for every `bound > 0`.
+    /// Statically guarantees `result < bound` and exact equality to `wyrand_bounded_val`.
     #[total]
     #[inline(always)]
     pub fn next_u64_bounded(&mut self, bound: u64) -> u64
         requires { 1 ≤ bound }
-        ensures { InBound result bound }
+        ensures {
+            (result ≡ wyrand_bounded_val self.old.state bound)
+            × InBound result bound
+            × (self.new.state ≡ wyrand_next_state self.old.state)
+        }
     {
         let r = self.next_u64();
         let prod: u128 = (r as u128) * (bound as u128);
@@ -74,15 +89,20 @@ impl Rng {
         }
     }
 
-    /// Fill `dst` with pseudorandom bytes 8 bytes at a time.
+    /// Fill `dst` with pseudorandom bytes 8 bytes at a time, proved bit-for-bit identical
+    /// to `fill_bytes_spec`.
     #[total]
     #[inline]
     pub fn fill_bytes(&mut self, dst: &mut [u8])
-        ensures { length dst.new ≡ length dst.old }
+        ensures {
+            let p = fill_bytes_spec self.old.state dst.old in
+            (self.new.state ≡ p.0) × (dst.new ≡ p.1) × (length dst.new ≡ length dst.old)
+        }
     {
         let len = dst.len();
         let words = len / 8;
-        for c in 0..words {
+        let mut c: usize = 0;
+        while c < words {
             let w = self.next_u64();
             let off = c * 8;
             dst[off] = (w & 0xff) as u8;
@@ -93,28 +113,37 @@ impl Rng {
             dst[off + 5] = ((w >> 40) & 0xff) as u8;
             dst[off + 6] = ((w >> 48) & 0xff) as u8;
             dst[off + 7] = ((w >> 56) & 0xff) as u8;
+            c = c + 1;
         }
         let tail = words * 8;
         if tail < len {
             let mut w = self.next_u64();
-            for i in tail..len {
+            let mut i: usize = tail;
+            while i < len {
                 dst[i] = (w & 0xff) as u8;
                 w >>= 8;
+                i = i + 1;
             }
         }
     }
 
-    /// In-place Fisher-Yates shuffle of `slice`.
+    /// In-place Fisher-Yates shuffle of `slice`, proved element-for-element identical
+    /// to `shuffle_spec`.
     #[total]
     #[inline]
     pub fn shuffle_u64(&mut self, slice: &mut [u64])
-        ensures { length slice.new ≡ length slice.old }
+        ensures {
+            let p = shuffle_spec self.old.state slice.old in
+            (self.new.state ≡ p.0) × (slice.new ≡ p.1) × (length slice.new ≡ length slice.old)
+        }
     {
         let n = slice.len();
         if n <= 1 {
             return;
         }
-        for step in 0..(n - 1) {
+        let mut step: usize = 0;
+        let total = n - 1;
+        while step < total {
             let i = n - 1 - step;
             let bound = (i + 1) as u64;
             let j = self.next_u64_bounded(bound) as usize;
@@ -123,6 +152,7 @@ impl Rng {
                 slice[i] = slice[j];
                 slice[j] = tmp;
             }
+            step = step + 1;
         }
     }
 }
@@ -134,20 +164,25 @@ fn quarter_round(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize)
     requires { b < 16 }
     requires { c < 16 }
     requires { d < 16 }
-    ensures { length s.new ≡ 16 }
+    ensures { (s.new ≡ qr_state s.old a b c d) × (length s.new ≡ 16) }
 {
-    s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
-    s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
-    s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
-    s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(7);
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(16);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(12);
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(8);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(7);
 }
 
 /// RFC 8439 Section 2.3 ChaCha20 20-round block function (CSPRNG core),
-/// returning 16 little-endian 32-bit output words (64 bytes).
+/// returning 16 little-endian 32-bit output words (64 bytes) proved bit-for-bit
+/// equal to `chacha20_block_spec`.
 #[total]
 #[inline]
 pub fn chacha20_block(key: [u32; 8], counter: u32, nonce: [u32; 3]) -> [u32; 16]
-    ensures { length result ≡ CHACHA_WORDS }
+    ensures { (result ≡ chacha20_block_spec key counter nonce) × (length result ≡ CHACHA_WORDS) }
 {
     let initial: [u32; 16] = [
         0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574,
@@ -156,7 +191,8 @@ pub fn chacha20_block(key: [u32; 8], counter: u32, nonce: [u32; 3]) -> [u32; 16]
         counter, nonce[0], nonce[1], nonce[2],
     ];
     let mut s = initial;
-    for _ in 0..10usize {
+    let mut r: usize = 0;
+    while r < 10 {
         // Column rounds
         quarter_round(&mut s, 0, 4, 8, 12);
         quarter_round(&mut s, 1, 5, 9, 13);
@@ -167,14 +203,18 @@ pub fn chacha20_block(key: [u32; 8], counter: u32, nonce: [u32; 3]) -> [u32; 16]
         quarter_round(&mut s, 1, 6, 11, 12);
         quarter_round(&mut s, 2, 7, 8, 13);
         quarter_round(&mut s, 3, 4, 9, 14);
+        r = r + 1;
     }
-    for i in 0..16usize {
+    let mut i: usize = 0;
+    while i < 16 {
         s[i] = s[i].wrapping_add(initial[i]);
+        i = i + 1;
     }
     s
 }
 
 #[test]
+#[unconfined]
 pub fn test_wyrand_and_rfc8439_chacha20() {
     let mut rng = Rng::with_seed(0x1234_5678_9abc_def0);
     let a = rng.next_u64();
