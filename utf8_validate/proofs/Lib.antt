@@ -1,0 +1,105 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.utf8_validate.crate.needs {𝓁} use
+    is_ascii-returns-then-bs-ge128-goal,
+    is_ascii-loop-i-preserved-goal,
+    is_ascii-returns-goal,
+    count_codepoints-returns-in_err-step-goal,
+    count_codepoints-loop-rest-preserved-goal,
+    count_codepoints-returns-goal
+from Rattle.utf8_validate.specs use
+    all_ascii_spec, decode_first_spec, count_utf8_fuel
+from native.List use drop, get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+drop_cons : (xs : List ℕ) → (i : ℕ) → (v : ℕ)
+  → get_elem? xs i ≡ some v
+  → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons [] zero _ h = absurd (grind (default_tactic, h))
+drop_cons [] (suc _) _ h = absurd (grind (default_tactic, h))
+drop_cons (_ ∷ _) zero _ h = grind (default_tactic, h)
+drop_cons (_ ∷ xs) (suc i) v h = grind (default_tactic, drop_cons xs i v h)
+
+drop_all_nil : (xs : List ℕ) → (n : ℕ) → length xs ≤ n → drop n xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega h)
+drop_all_nil (_ ∷ xs) (suc n) h = drop_all_nil xs n (omega h)
+
+length_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+length_drop zero _ = omega
+length_drop (suc _) [] = omega
+length_drop (suc n) (_ ∷ xs) = omega (length_drop n xs)
+
+decode_step_bounds : (bs : List ℕ) → (cp step : ℕ)
+  → decode_first_spec bs ≡ some (cp, step)
+  → (1 ≤ step) × (step ≤ length bs)
+decode_step_bounds bs cp step h = grind (default_tactic, h)
+
+count_utf8_fuel_irrel : (f1 f2 : ℕ) → (bs : List ℕ)
+  → length bs ≤ f1
+  → length bs ≤ f2
+  → count_utf8_fuel f1 bs ≡ count_utf8_fuel f2 bs
+unfolding count_utf8_fuel
+count_utf8_fuel_irrel _ _ [] _ _ = refl
+count_utf8_fuel_irrel zero _ (_ ∷ _) h1 _ = absurd (omega h1)
+count_utf8_fuel_irrel (suc _) zero (_ ∷ _) _ h2 = absurd (omega h2)
+count_utf8_fuel_irrel (suc f1) (suc f2) (b ∷ bs) h1 h2 =
+  go (decode_first_spec (b ∷ bs)) refl (λ rest r1 r2. count_utf8_fuel_irrel f1 f2 rest r1 r2)
+  where
+    go : (d : Option (ℕ × ℕ)) → decode_first_spec (b ∷ bs) ≡ d
+      → ((rest : List ℕ) → length rest ≤ f1 → length rest ≤ f2 → count_utf8_fuel f1 rest ≡ count_utf8_fuel f2 rest)
+      → count_utf8_fuel (suc f1) (b ∷ bs) ≡ count_utf8_fuel (suc f2) (b ∷ bs)
+    go none hd _ = grind (default_tactic, hd)
+    go (some p) hd rec =
+      let hb = decode_step_bounds (b ∷ bs) p.0 p.1 hd in
+      let hl = length_drop p.1 (b ∷ bs) in
+      let ih = rec (drop p.1 (b ∷ bs)) (omega (h1, hb, hl)) (omega (h2, hb, hl)) in
+      grind (default_tactic, hd, ih)
+
+pub is_ascii-returns-then-bs-ge128 : is_ascii-returns-then-bs-ge128-goal
+unfolding all_ascii_spec
+is_ascii-returns-then-bs-ge128 known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub is_ascii-loop-i-preserved : is_ascii-loop-i-preserved-goal
+unfolding all_ascii_spec
+is_ascii-loop-i-preserved known =
+  let hd = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value known.element-bs.is in
+  grind (default_tactic, hd)
+
+pub is_ascii-returns : is_ascii-returns-goal
+unfolding all_ascii_spec
+is_ascii-returns known =
+  let hd = drop_all_nil known.args.bs.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub count_codepoints-returns-in_err-step : count_codepoints-returns-in_err-step-goal
+unfolding count_utf8_fuel
+count_codepoints-returns-in_err-step known = grind default_tactic
+
+pub count_codepoints-loop-rest-preserved : count_codepoints-loop-rest-preserved-goal
+unfolding count_utf8_fuel
+count_codepoints-loop-rest-preserved known =
+  let hb = decode_step_bounds known.loop-rest.rest.now known.in_ok-step.field-0.0 known.in_ok-step.field-0.1 (grind default_tactic) in
+  let hl = length_drop known.in_ok-step.field-0.1 known.loop-rest.rest.now in
+  let hir = count_utf8_fuel_irrel
+        (length (drop known.in_ok-step.field-0.1 known.loop-rest.rest.now))
+        (length known.loop-rest.rest.now - 1)
+        (drop known.in_ok-step.field-0.1 known.loop-rest.rest.now)
+        (omega)
+        (omega (hb, hl)) in
+  grind (default_tactic, hb, hl, hir)
+
+pub count_codepoints-returns : count_codepoints-returns-goal
+unfolding count_utf8_fuel
+count_codepoints-returns known = grind default_tactic

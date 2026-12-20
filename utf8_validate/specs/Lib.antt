@@ -1,0 +1,118 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete strict RFC 3629 / Unicode Table 3-7 UTF-8 mathematical specification.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range lo x hi = leb lo x && leb x hi
+
+-- Exact Unicode Scalar Value predicate: cp <= 0x10FFFF and not in [0xD800, 0xDFFF].
+abbrev pub is_scalar_spec : ℕ → Bool
+is_scalar_spec cp =
+  cond (ltb cp 55296) true
+    (cond (ltb 57343 cp) (leb cp 1114111) false)
+
+-- Exact recursive 7-bit ASCII check.
+unfoldable pub all_ascii_spec : List ℕ → Bool
+all_ascii_spec [] = true
+all_ascii_spec (b ∷ rest) = cond (ltb b 128) (all_ascii_spec rest) false
+
+-- Exact UTF-8 byte length of a Unicode Scalar Value.
+abbrev pub utf8_len_spec : ℕ → Option ℕ
+utf8_len_spec cp =
+  cond (is_scalar_spec cp)
+    (cond (leb cp 127) (some 1)
+      (cond (leb cp 2047) (some 2)
+        (cond (leb cp 65535) (some 3) (some 4))))
+    none
+
+-- Exact RFC 3629 1..4 byte UTF-8 encoder.
+abbrev pub encode_codepoint_spec : ℕ → Option (List ℕ)
+encode_codepoint_spec cp =
+  cond (is_scalar_spec cp)
+    (cond (leb cp 127)
+      (some (cp ∷ []))
+      (cond (leb cp 2047)
+        (some ((192 + cp / 64) ∷ (128 + cp % 64) ∷ []))
+        (cond (leb cp 65535)
+          (some ((224 + cp / 4096) ∷ (128 + (cp / 64) % 64) ∷ (128 + cp % 64) ∷ []))
+          (some ((240 + cp / 262144) ∷ (128 + (cp / 4096) % 64) ∷ (128 + (cp / 64) % 64) ∷ (128 + cp % 64) ∷ [])))))
+    none
+
+abbrev pub is_cont_spec : ℕ → Bool
+is_cont_spec b = in_range 128 b 191
+
+-- Strict RFC 3629 / Unicode Table 3-7 second-byte validity for 3-byte & 4-byte leads.
+abbrev pub lead2_ok : ℕ → ℕ → Bool
+lead2_ok b0 b1 =
+  cond (eqb b0 224) (in_range 160 b1 191)
+    (cond (eqb b0 237) (in_range 128 b1 159)
+      (cond (eqb b0 240) (in_range 144 b1 191)
+        (cond (eqb b0 244) (in_range 128 b1 143)
+          (is_cont_spec b1))))
+
+-- Strict RFC 3629 single-codepoint decoder returning `some (codepoint, byte_len)`.
+abbrev pub decode_first_spec : List ℕ → Option (ℕ × ℕ)
+decode_first_spec bs =
+  let n = length bs in
+  let b0 = idx bs 0 in
+  cond (eqb n 0) none
+    (cond (ltb b0 128) (some (b0, 1))
+      (cond (in_range 194 b0 223)
+        (cond (leb 2 n)
+          (let b1 = idx bs 1 in
+           cond (is_cont_spec b1)
+             (some ((b0 % 32) * 64 + (b1 % 64), 2))
+             none)
+          none)
+        (cond (in_range 224 b0 239)
+          (cond (leb 3 n)
+            (let b1 = idx bs 1 in
+             let b2 = idx bs 2 in
+             cond (lead2_ok b0 b1 && is_cont_spec b2)
+               (some ((b0 % 16) * 4096 + (b1 % 64) * 64 + (b2 % 64), 3))
+               none)
+            none)
+          (cond (in_range 240 b0 244)
+            (cond (leb 4 n)
+              (let b1 = idx bs 1 in
+               let b2 = idx bs 2 in
+               let b3 = idx bs 3 in
+               cond (lead2_ok b0 b1 && is_cont_spec b2 && is_cont_spec b3)
+                 (some ((b0 % 8) * 262144 + (b1 % 64) * 4096 + (b2 % 64) * 64 + (b3 % 64), 4))
+                 none)
+              none)
+            none))))
+
+-- Fuel-indexed whole-buffer RFC 3629 validator and codepoint counter.
+unfoldable pub count_utf8_fuel : ℕ → List ℕ → Option ℕ
+count_utf8_fuel _ [] = some 0
+count_utf8_fuel zero (_ ∷ _) = none
+count_utf8_fuel (suc fuel) bs =
+  elim (decode_first_spec bs) [
+    | none ↦ none
+    | some p ↦ elim (count_utf8_fuel fuel (drop p.1 bs)) [
+      | none ↦ none
+      | some c ↦ some (1 + c)
+    ]
+  ]
+
+abbrev pub count_codepoints_spec : List ℕ → Option ℕ
+count_codepoints_spec bs = count_utf8_fuel (length bs) bs
+
+abbrev pub valid_utf8_spec : List ℕ → Bool
+valid_utf8_spec bs =
+  elim (count_codepoints_spec bs) [
+    | none ↦ false
+    | some _ ↦ true
+  ]

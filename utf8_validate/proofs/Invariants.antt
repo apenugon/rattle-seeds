@@ -1,0 +1,32 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.utf8_validate.crate.given {𝓁} use
+    is_ascii-given, count_codepoints-given
+from Rattle.utf8_validate.specs use all_ascii_spec, count_utf8_fuel, count_codepoints_spec
+from native.List use drop, length
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub opt_add : ℕ → Option ℕ → Option ℕ
+opt_add k o = elim o [ | none ↦ none | some c ↦ some (k + c) ]
+
+abbrev pub is_ascii : is_ascii-given
+is_ascii = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.bs.now)
+      × (all_ascii_spec (drop now.i now.args.bs.now) ≡ all_ascii_spec now.args.bs.now);
+  loop-i-measure = λ now. length now.args.bs - now.i;
+}
+
+abbrev pub count_codepoints : count_codepoints-given
+count_codepoints = record {
+  loop-rest = λ now.
+      (now.count + length now.rest.now ≤ length now.args.bs.now)
+      × (opt_add now.count (count_utf8_fuel (length now.rest.now) now.rest.now)
+         ≡ count_codepoints_spec now.args.bs.now);
+  loop-rest-measure = λ now. length now.rest;
+}
