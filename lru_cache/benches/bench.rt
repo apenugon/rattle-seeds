@@ -1,0 +1,94 @@
+#![targets("x86_64-linux")]
+
+use lru_cache::LruCache;
+use std::time::Instant;
+
+const ITERS_PUT: u64 = 10000;
+const ITERS_GET: u64 = 50000;
+const ITERS_PEEK_LRU: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_put() {
+    let cap = 100;
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PUT {
+        let mut cache = LruCache::new(cap);
+        for j in 0..cap {
+            cache.put((i as u64).wrapping_mul(cap as u64).wrapping_add(j as u64), (j as u64) * 11);
+        }
+        acc += cache.len() as u64;
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lru_cache_put", ns, ITERS_PUT);
+}
+
+#[unconfined]
+fn bench_get() {
+    let cap = 100;
+    let mut cache = LruCache::new(cap);
+    for j in 0..cap {
+        cache.put(j as u64, (j as u64) * 13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_GET {
+        let key = (i as u64).wrapping_rem(cap as u64);
+        match cache.get(key) {
+            Some(val) => acc = acc.wrapping_add(val),
+            None => {}
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lru_cache_get", ns, ITERS_GET);
+}
+
+#[unconfined]
+fn bench_peek_lru() {
+    let cap = 100;
+    let mut cache = LruCache::new(cap);
+    for j in 0..cap {
+        cache.put(j as u64, (j as u64) * 7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PEEK_LRU {
+        match cache.peek_lru() {
+            Some(pair) => {
+                acc = acc.wrapping_add(pair.0);
+                acc = acc.wrapping_add(pair.1);
+            }
+            None => {}
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("lru_cache_peek_lru", ns, ITERS_PEEK_LRU);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_put();
+    bench_get();
+    bench_peek_lru();
+}

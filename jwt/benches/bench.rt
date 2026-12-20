@@ -1,0 +1,109 @@
+#![targets("x86_64-linux")]
+
+use jwt::{base64url_decode_nopad, base64url_encode_nopad, sign_hs256, verify_hs256};
+use std::time::Instant;
+
+const ITERS_BASE64URL_ENCODE: u64 = 20000;
+const ITERS_BASE64URL_DECODE: u64 = 20000;
+const ITERS_SIGN_HS256: u64 = 2000;
+const ITERS_VERIFY_HS256: u64 = 2000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_base64url_encode() {
+    let mut data: Vec<u8> = Vec::with_capacity(64);
+    for i in 0..64 {
+        data.push((i as u8).wrapping_mul(13));
+    }
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BASE64URL_ENCODE {
+        let enc = base64url_encode_nopad(data.as_slice());
+        acc += enc.len();
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jwt_base64url_encode", ns, ITERS_BASE64URL_ENCODE);
+}
+
+#[unconfined]
+fn bench_base64url_decode() {
+    let mut data: Vec<u8> = Vec::with_capacity(64);
+    for i in 0..64 {
+        data.push((i as u8).wrapping_mul(13));
+    }
+    let enc = base64url_encode_nopad(data.as_slice());
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BASE64URL_DECODE {
+        match base64url_decode_nopad(enc.as_slice()) {
+            Ok(decoded) => acc += decoded.len(),
+            Err(_) => acc += 1,
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jwt_base64url_decode", ns, ITERS_BASE64URL_DECODE);
+}
+
+#[unconfined]
+fn bench_sign_hs256() {
+    let header = b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    let payload = b"{\"sub\":\"1234567890\",\"name\":\"John Doe\"}";
+    let secret = b"secret";
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SIGN_HS256 {
+        let token = sign_hs256(header, payload, secret);
+        acc += token.len();
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jwt_sign_hs256", ns, ITERS_SIGN_HS256);
+}
+
+#[unconfined]
+fn bench_verify_hs256() {
+    let header = b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    let payload = b"{\"sub\":\"1234567890\",\"name\":\"John Doe\"}";
+    let secret = b"secret";
+    let token = sign_hs256(header, payload, secret);
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_VERIFY_HS256 {
+        match verify_hs256(token.as_slice(), secret) {
+            Ok(decoded) => acc += decoded.len(),
+            Err(_) => acc += 1,
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("jwt_verify_hs256", ns, ITERS_VERIFY_HS256);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_base64url_encode();
+    bench_base64url_decode();
+    bench_sign_hs256();
+    bench_verify_hs256();
+}

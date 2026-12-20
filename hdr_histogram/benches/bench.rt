@@ -1,0 +1,88 @@
+#![targets("x86_64-linux")]
+
+use hdr_histogram::{bucket_index, Histogram};
+use std::time::Instant;
+
+const ITERS_RECORD: u64 = 50000;
+const ITERS_BUCKET_INDEX: u64 = 100000;
+const ITERS_PERCENTILE_BPS: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_record() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_RECORD {
+        let mut h = Histogram::new();
+        for j in 0..100 {
+            h.record(((i * 100 + j) as u64).wrapping_mul(17) % 1000000);
+        }
+        acc = acc.wrapping_add(h.count());
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("hdr_histogram_record", ns, ITERS_RECORD);
+}
+
+#[unconfined]
+fn bench_bucket_index() {
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BUCKET_INDEX {
+        let val = ((i as u64).wrapping_mul(31) + 7) % (1u64 << 32);
+        acc = acc.wrapping_add(bucket_index(val));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("hdr_histogram_bucket_index", ns, ITERS_BUCKET_INDEX);
+}
+
+#[unconfined]
+fn bench_percentile_bps() {
+    let mut h = Histogram::new();
+    for v in 1u64..1001 {
+        h.record(v);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PERCENTILE_BPS {
+        let bps = if i % 3 == 0 {
+            5000u64
+        } else if i % 3 == 1 {
+            9900u64
+        } else {
+            9990u64
+        };
+        match h.percentile_bps(bps) {
+            Some(val) => acc = acc.wrapping_add(val),
+            None => {}
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("hdr_histogram_percentile_bps", ns, ITERS_PERCENTILE_BPS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_record();
+    bench_bucket_index();
+    bench_percentile_bps();
+}

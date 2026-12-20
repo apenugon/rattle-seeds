@@ -1,0 +1,66 @@
+#![targets("x86_64-linux")]
+
+use cron::{parse_cron, CronTime};
+use std::time::Instant;
+
+const ITERS_PARSE_CRON: u64 = 20000;
+const ITERS_MATCHES_CRON: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_cron() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_CRON {
+        match parse_cron(b"*/5 * * * *") {
+            Ok(_) => acc += 1,
+            Err(_) => acc += 2,
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("cron_parse_cron", ns, ITERS_PARSE_CRON);
+}
+
+#[unconfined]
+fn bench_matches_cron() {
+    let schedule = parse_cron(b"*/5 * * * *").unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MATCHES_CRON {
+        let t = CronTime {
+            minute: (i % 60) as u8,
+            hour: 12,
+            dom: 15,
+            month: 6,
+            dow: (i % 7) as u8,
+        };
+        if schedule.matches(t) {
+            acc += 1;
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("cron_matches_cron", ns, ITERS_MATCHES_CRON);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_cron();
+    bench_matches_cron();
+}

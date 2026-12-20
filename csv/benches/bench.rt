@@ -1,0 +1,147 @@
+#![targets("x86_64-linux")]
+
+use csv::{default_config, encode_record, escape_field, needs_quoting, parse_csv, parse_record, CsvConfig};
+use std::time::Instant;
+
+const ITERS_NEEDS_QUOTING: u64 = 50000;
+const ITERS_ESCAPE_FIELD: u64 = 50000;
+const ITERS_ENCODE_RECORD: u64 = 10000;
+const ITERS_PARSE_RECORD: u64 = 10000;
+const ITERS_PARSE_CSV: u64 = 1000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_needs_quoting() {
+    let cfg = default_config();
+    let fields: Vec<&[u8]> = vec![
+        b"hello",
+        b"world",
+        b"test",
+        b"a,b",
+        b"say \"hi\"",
+        b"line1\nline2",
+        b"simple",
+    ];
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NEEDS_QUOTING {
+        for field in fields.as_slice() {
+            if needs_quoting(*field, cfg) {
+                acc += 1;
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("csv_needs_quoting", ns, ITERS_NEEDS_QUOTING);
+}
+
+#[unconfined]
+fn bench_escape_field() {
+    let cfg = default_config();
+    let fields: Vec<&[u8]> = vec![
+        b"hello",
+        b"world,test",
+        b"say \"hi\"",
+        b"simple",
+        b"line1\nline2",
+        b"a,b,c",
+        b"complex\"field",
+    ];
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ESCAPE_FIELD {
+        for field in fields.as_slice() {
+            let esc = escape_field(*field, cfg);
+            acc += esc.len();
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("csv_escape_field", ns, ITERS_ESCAPE_FIELD);
+}
+
+#[unconfined]
+fn bench_encode_record() {
+    let cfg = default_config();
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_RECORD {
+        let fields = vec![
+            Vec::from(b"field1"),
+            Vec::from(b"field2"),
+            Vec::from(b"field3"),
+        ];
+        let rec = encode_record(fields.as_slice(), cfg);
+        acc += rec.len();
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("csv_encode_record", ns, ITERS_ENCODE_RECORD);
+}
+
+#[unconfined]
+fn bench_parse_record() {
+    let cfg = default_config();
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_RECORD {
+        match parse_record(b"field1,field2,field3\n", cfg) {
+            Ok(fields) => acc += fields.len(),
+            Err(_) => acc += 1,
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("csv_parse_record", ns, ITERS_PARSE_RECORD);
+}
+
+#[unconfined]
+fn bench_parse_csv() {
+    let cfg = default_config();
+    let mut acc: usize = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_CSV {
+        match parse_csv(b"a,b,c\nd,e,f\ng,h,i\n", cfg) {
+            Ok(records) => {
+                for rec in records.as_slice() {
+                    acc += rec.len();
+                }
+            }
+            Err(_) => acc += 1,
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("csv_parse_csv", ns, ITERS_PARSE_CSV);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_needs_quoting();
+    bench_escape_field();
+    bench_encode_record();
+    bench_parse_record();
+    bench_parse_csv();
+}
