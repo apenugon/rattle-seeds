@@ -1,5 +1,563 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Proofs for the `url` seed: the auto tactic discharges everything.
+-- Machine-checked proofs for all 8 public functions and helpers of `url v0.2.0`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, suc, zero
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.url.specs use
+    UrlErr, UrlSpec, ascii_sanitize, decimal_bytes, default_port_spec,
+    effective_port_spec, filter_ascii, find_auth_end_go, find_byte_go,
+    find_byte_spec, find_last_byte_go, find_last_byte_spec, find_param_spec,
+    fold_norm, get_query_param_spec, has_control_spec, has_forbidden_spec,
+    list_eq_nat, match_param_spec, norm_step, normalize_path_spec,
+    parse_query_pairs_spec, parse_u16_go, parse_u16_spec, parse_url_spec,
+    render_norm, render_segs_go, scan_scheme_go, split_pair_spec,
+    split_query_frag, split_scan
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond,
+    eqb, false, inl, inr, true, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌
+from native.Bool use ltb
+from native.List use
+    drop, drop-append_of_le, drop-eq-get_or-cons, drop-length, drop-nil,
+    drop-take, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or,
+    length, length-append, length-drop, length-map, length-take_of_le, take,
+    take-length, take-nil, take-suc
+from std.List use map, map-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl
+from Rattle.url.crate.needs use
+    ascii_slice_to_string-loop-i-preserved-goal,
+    ascii_slice_to_string-returns-goal,
+    bytes_eq-loop-i-preserved-goal,
+    bytes_eq-returns-then-a-b-goal,
+    bytes_eq-returns-then-n-len-goal,
+    concat_bytes-loop-i-preserved-goal,
+    concat_bytes-loop-j-init-goal,
+    concat_bytes-loop-j-preserved-goal,
+    concat_bytes-returns-goal,
+    find_auth_end-loop-k-preserved-goal,
+    find_auth_end-returns-then-is_auth_delim-goal,
+    find_byte-loop-i-preserved-goal,
+    find_byte-returns-then-bs-target-goal,
+    find_last_byte-loop-i-preserved-goal,
+    format_url-returns-goal,
+    get_query_param-loop-i-preserved-goal,
+    get_query_param-returns-in-Some-goal,
+    has_control-loop-i-preserved-goal,
+    has_control-returns-then-is_control_byte-goal,
+    has_forbidden-loop-i-preserved-goal,
+    has_forbidden-returns-then-is_forbidden-goal,
+    normalize_bytes-loop-i-preserved-goal,
+    normalize_bytes-loop-k-preserved-goal,
+    normalize_bytes-returns-goal,
+    normalize_bytes-returns-then-sn-eq0-goal,
+    parse_query_pairs-loop-i-preserved-goal,
+    parse_u16-loop-i-preserved-goal,
+    parse_u16-returns-goal,
+    parse_u16-returns-then-not-is_digit-goal,
+    parse_u16-returns-then-v-gt65535-goal,
+    parse_url-returns-goal,
+    parse_url-returns-in-None-goal,
+    parse_url-returns-then-bs-ne47-goal,
+    parse_url-returns-then-has_forbidden-goal,
+    parse_url-returns-then-len-eq0-2-goal,
+    parse_url-returns-then-len-eq0-goal,
+    push_decimal-returns-goal,
+    push_filter_ascii-loop-i-preserved-goal,
+    push_filter_ascii-returns-goal,
+    push_norm_seg-returns-clause-unnamed-2-goal,
+    push_norm_seg-returns-goal,
+    scan_scheme-loop-k-preserved-goal,
+    scan_scheme-returns-then-b-eq58-goal,
+    scan_scheme-returns-then-not-is_scheme_char-goal
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---------------------------------------------------------------------------
+-- Reusable structural list lemmas
+-- ---------------------------------------------------------------------------
+
+append_nil_r : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+append_nil_r [] = refl
+append_nil_r (x ∷ xs) = ap (λ r. x ∷ r) (append_nil_r xs)
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) ys zs = ap (λ r. x ∷ r) (append_assoc xs ys zs)
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons xs i v hlt hget =
+  let h1 = drop-eq-get_or-cons xs i v hlt in
+  let h2 = get_elem?-eq-get_or xs v hlt in
+  grind_qf
+
+take_snoc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → take (i + 1) xs ≡ take i xs ++ [ v ]
+take_snoc xs i v hlt hget =
+  let h1 = take-suc xs i v hlt in
+  let h2 = get_elem?-eq-get_or xs v hlt in
+  grind_qf
+
+get_or_of_get : {A : Type 0} → (xs : List A) → (i : ℕ) → (d v : A) →
+    i < length xs → get_elem? xs i ≡ Some v → get_or xs i d ≡ v
+get_or_of_get xs i d v hlt hget =
+  let h1 = get_elem?-eq-get_or xs d hlt in
+  grind_qf
+
+between_empty : {A : Type 0} → (xs : List A) → (i : ℕ) → between xs i i ≡ []
+between_empty {A = A} xs i =
+  let h1 = drop-take i i xs in
+  let h2 = take-nil {A = A} 0 in
+  grind_qf
+
+between_snoc : {A : Type 0} → (xs : List A) → (a i : ℕ) → (v : A) →
+    a ≤ i → i < length xs → get_elem? xs i ≡ Some v →
+    between xs a (i + 1) ≡ between xs a i ++ [ v ]
+between_snoc xs a i v hle hlt hget =
+  let ht = take_snoc xs i v hlt hget in
+  let hd = drop-append_of_le a (take i xs) [ v ] in
+  let hi : i ≤ length xs = grind_qf in
+  let hlen = length-take_of_le i xs hi in
+  grind_qf
+
+list_eq_nat_diff_len : (a b : List ℕ) → ¬ (length a ≡ length b) → list_eq_nat a b ≡ false
+list_eq_nat_diff_len [] [] h = grind_qf
+list_eq_nat_diff_len [] (_ ∷ _) _ = refl
+list_eq_nat_diff_len (_ ∷ _) [] _ = refl
+list_eq_nat_diff_len (x ∷ xs) (y ∷ ys) h =
+  let ih = list_eq_nat_diff_len xs ys grind_qf in
+  grind_qf
+
+map_take : {A B : Type 0} → (f : A → B) → (n : ℕ) → (xs : List A) →
+    map f (take n xs) ≡ take n (map f xs)
+map_take {A = A} {B = B} f n [] =
+  let h1 = take-nil {A = A} n in
+  let h2 = take-nil {A = B} n in
+  grind_qf
+map_take f zero (x ∷ rest) = refl
+map_take f (suc m) (x ∷ rest) =
+  let ih = map_take f m rest in
+  grind_qf
+
+get_elem?_take_lt : {A : Type 0} → (n k : ℕ) → (xs : List A) →
+    k < n → get_elem? (take n xs) k ≡ get_elem? xs k
+get_elem?_take_lt {A = A} n k [] hlt =
+  let h1 = take-nil {A = A} n in
+  grind_qf
+get_elem?_take_lt zero k (x ∷ rest) hlt = grind_qf
+get_elem?_take_lt (suc m) zero (x ∷ rest) hlt = refl
+get_elem?_take_lt (suc m) (suc j) (x ∷ rest) hlt = get_elem?_take_lt m j rest grind_qf
+
+get_elem?_append_lt : {A : Type 0} → (xs ys : List A) → (k : ℕ) →
+    k < length xs → get_elem? (xs ++ ys) k ≡ get_elem? xs k
+get_elem?_append_lt [] _ _ h = grind_qf
+get_elem?_append_lt (x ∷ xs) ys zero h = refl
+get_elem?_append_lt (x ∷ xs) ys (suc j) h = get_elem?_append_lt xs ys j grind_qf
+
+get_elem?_append_eq : {A : Type 0} → (xs : List A) → (v : A) →
+    get_elem? (xs ++ [ v ]) (length xs) ≡ Some v
+get_elem?_append_eq [] v = refl
+get_elem?_append_eq (_ ∷ xs) v = get_elem?_append_eq xs v
+
+drop_map : {A B : Type 0} → (f : A → B) → (k : ℕ) → (xs : List A) →
+    drop k (map f xs) ≡ map f (drop k xs)
+drop_map {A = A} {B = B} f k [] =
+  let h1 = drop-nil {A = A} k in
+  let h2 = drop-nil {A = B} k in
+  grind_qf
+drop_map f zero (x ∷ rest) = refl
+drop_map f (suc m) (x ∷ rest) = drop_map f m rest
+
+length_between : {A : Type 0} → (xs : List A) → (a b : ℕ) →
+    a ≤ b → b ≤ length xs → length (between xs a b) ≡ b - a
+length_between xs a b h1 h2 =
+  let ht = length-take_of_le b xs h2 in
+  let hd = length-drop a (take b xs) in
+  grind_qf
+
+append_snoc2 : {A : Type 0} → (xs : List A) → (a b : A) → (xs ++ [ a ]) ++ [ b ] ≡ xs ++ [ a, b ]
+append_snoc2 xs a b = append_assoc xs [ a ] [ b ]
+
+append_snoc3 : {A : Type 0} → (xs : List A) → (a b c : A) →
+    ((xs ++ [ a ]) ++ [ b ]) ++ [ c ] ≡ xs ++ [ a, b, c ]
+append_snoc3 xs a b c =
+  let h1 = append_assoc xs [ a ] [ b ] in
+  let h2 = append_assoc xs [ a, b ] [ c ] in
+  grind_qf
+
+append_snoc4 : {A : Type 0} → (xs : List A) → (a b c d : A) →
+    (((xs ++ [ a ]) ++ [ b ]) ++ [ c ]) ++ [ d ] ≡ xs ++ [ a, b, c, d ]
+append_snoc4 xs a b c d =
+  let h1 = append_snoc3 xs a b c in
+  let h2 = append_assoc xs [ a, b, c ] [ d ] in
+  grind_qf
+
+append_snoc5 : {A : Type 0} → (xs : List A) → (a b c d e : A) →
+    ((((xs ++ [ a ]) ++ [ b ]) ++ [ c ]) ++ [ d ]) ++ [ e ] ≡ xs ++ [ a, b, c, d, e ]
+append_snoc5 xs a b c d e =
+  let h1 = append_snoc4 xs a b c d in
+  let h2 = append_assoc xs [ a, b, c, d ] [ e ] in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- Function goal proofs
+-- ---------------------------------------------------------------------------
+
+-- bytes_eq
+pub bytes_eq-returns-then-n-len : bytes_eq-returns-then-n-len-goal {𝓁}
+bytes_eq-returns-then-n-len known =
+  let h = list_eq_nat_diff_len known.args.a.now known.args.b.now grind_qf in
+  grind_qf
+
+pub bytes_eq-returns-then-a-b : bytes_eq-returns-then-a-b-goal {𝓁}
+bytes_eq-returns-then-a-b known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value grind_qf known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value grind_qf known.element-b.is in
+  grind_qf
+
+pub bytes_eq-loop-i-preserved : bytes_eq-loop-i-preserved-goal {𝓁}
+bytes_eq-loop-i-preserved known =
+  let ha = drop_cons known.args.a.now known.loop-i.i known.element-a.value grind_qf known.element-a.is in
+  let hb = drop_cons known.args.b.now known.loop-i.i known.element-b.value grind_qf known.element-b.is in
+  grind_qf
+
+-- has_control
+pub has_control-returns-then-is_control_byte : has_control-returns-then-is_control_byte-goal {𝓁}
+has_control-returns-then-is_control_byte known =
+  let h = drop_cons known.as_bytes-bs.result.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub has_control-loop-i-preserved : has_control-loop-i-preserved-goal {𝓁}
+has_control-loop-i-preserved known =
+  let h = drop_cons known.as_bytes-bs.result.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- has_forbidden
+pub has_forbidden-returns-then-is_forbidden : has_forbidden-returns-then-is_forbidden-goal {𝓁}
+has_forbidden-returns-then-is_forbidden known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub has_forbidden-loop-i-preserved : has_forbidden-loop-i-preserved-goal {𝓁}
+has_forbidden-loop-i-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- find_byte
+pub find_byte-returns-then-bs-target : find_byte-returns-then-bs-target-goal {𝓁}
+find_byte-returns-then-bs-target known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub find_byte-loop-i-preserved : find_byte-loop-i-preserved-goal {𝓁}
+find_byte-loop-i-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- find_last_byte
+pub find_last_byte-loop-i-preserved : find_last_byte-loop-i-preserved-goal {𝓁}
+find_last_byte-loop-i-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- find_auth_end
+pub find_auth_end-returns-then-is_auth_delim : find_auth_end-returns-then-is_auth_delim-goal {𝓁}
+find_auth_end-returns-then-is_auth_delim known =
+  let h = drop_cons known.args.bs.now known.loop-k.k known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub find_auth_end-loop-k-preserved : find_auth_end-loop-k-preserved-goal {𝓁}
+find_auth_end-loop-k-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-k.k known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- scan_scheme
+pub scan_scheme-returns-then-b-eq58 : scan_scheme-returns-then-b-eq58-goal {𝓁}
+scan_scheme-returns-then-b-eq58 known =
+  let h = drop_cons known.args.bs.now known.loop-k.k known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub scan_scheme-returns-then-not-is_scheme_char : scan_scheme-returns-then-not-is_scheme_char-goal {𝓁}
+scan_scheme-returns-then-not-is_scheme_char known =
+  let h = drop_cons known.args.bs.now known.loop-k.k known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub scan_scheme-loop-k-preserved : scan_scheme-loop-k-preserved-goal {𝓁}
+scan_scheme-loop-k-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-k.k known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+-- parse_u16
+pub parse_u16-returns-then-not-is_digit : parse_u16-returns-then-not-is_digit-goal {𝓁}
+parse_u16-returns-then-not-is_digit known =
+  let h = drop_cons known.args.s.now known.loop-i.i known.element-s.value grind_qf known.element-s.is in
+  grind_qf
+
+pub parse_u16-returns-then-v-gt65535 : parse_u16-returns-then-v-gt65535-goal {𝓁}
+parse_u16-returns-then-v-gt65535 known =
+  let h = drop_cons known.args.s.now known.loop-i.i known.element-s.value grind_qf known.element-s.is in
+  grind_qf
+
+pub parse_u16-loop-i-preserved : parse_u16-loop-i-preserved-goal {𝓁}
+parse_u16-loop-i-preserved known =
+  let h = drop_cons known.args.s.now known.loop-i.i known.element-s.value grind_qf known.element-s.is in
+  grind_qf
+
+pub parse_u16-returns : parse_u16-returns-goal {𝓁}
+parse_u16-returns known =
+  let h = drop-length known.args.s.now in
+  grind_qf
+
+-- ascii_slice_to_string
+pub ascii_slice_to_string-loop-i-preserved : ascii_slice_to_string-loop-i-preserved-goal {𝓁}
+ascii_slice_to_string-loop-i-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  let ha = append_assoc known.loop-i.out [ cond (ltb known.element-bs.value 128) known.element-bs.value 63 ] (ascii_sanitize (drop (known.loop-i.i + 1) known.args.bs.now)) in
+  let hl = length-append known.loop-i.out [ known.if-b-lt128.c ] in
+  grind_qf
+
+pub ascii_slice_to_string-returns : ascii_slice_to_string-returns-goal {𝓁}
+ascii_slice_to_string-returns known =
+  let hd = drop-length known.args.bs.now in
+  let hn = append_nil_r known.loop-i.out in
+  grind_qf
+
+-- push_filter_ascii
+pub push_filter_ascii-loop-i-preserved : push_filter_ascii-loop-i-preserved-goal {𝓁}
+push_filter_ascii-loop-i-preserved known =
+  let h = drop_cons known.args.bs.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  let ha = append_assoc known.loop-i.out [ known.element-bs.value ] (filter_ascii (drop (known.loop-i.i + 1) known.args.bs.now)) in
+  grind_qf
+
+pub push_filter_ascii-returns : push_filter_ascii-returns-goal {𝓁}
+push_filter_ascii-returns known =
+  let hd = drop-length known.args.bs.now in
+  let hn = append_nil_r known.loop-i.out in
+  grind_qf
+
+-- push_decimal
+pub push_decimal-returns : push_decimal-returns-goal {𝓁}
+push_decimal-returns known =
+  let v = known.args.v in
+  let s = known.args.out.old in
+  let h2 = append_snoc2 s (48 + v / 10) (48 + v % 10) in
+  let h3 = append_snoc3 s (48 + v / 100) (48 + (v / 10) % 10) (48 + v % 10) in
+  let h4 = append_snoc4 s (48 + v / 1000) (48 + (v / 100) % 10) (48 + (v / 10) % 10) (48 + v % 10) in
+  let h5 = append_snoc5 s (48 + v / 10000) (48 + (v / 1000) % 10) (48 + (v / 100) % 10) (48 + (v / 10) % 10) (48 + v % 10) in
+  grind_qf
+
+map_append : {A B : Type 0} → (f : A → B) → (xs ys : List A) →
+    map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_append f [] _ = refl
+map_append f (x ∷ xs) ys = ap (λ r. f x ∷ r) (map_append f xs ys)
+
+range_preserve_snoc :
+    (bs : List ℕ) → (xs : List (ℕ × ℕ)) → (a b k : ℕ) →
+    a ≤ b → b ≤ length bs →
+    ((j : ℕ) → j < length xs → elim (get_elem? xs j) [ | None ↦ ⊥ | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs) ]) →
+    k < length (xs ++ [ (a, b) ]) →
+    elim (get_elem? (xs ++ [ (a, b) ]) k) [ | None ↦ ⊥ | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs) ]
+range_preserve_snoc bs [] a b zero h1 h2 hreq hk = (h1, h2)
+range_preserve_snoc bs [] a b (suc j) h1 h2 hreq hk = grind_qf
+range_preserve_snoc bs (x ∷ xs) a b zero h1 h2 hreq hk = hreq 0 grind_qf
+range_preserve_snoc bs (x ∷ xs) a b (suc j) h1 h2 hreq hk =
+  range_preserve_snoc bs xs a b j h1 h2 (λ m hm. hreq (suc m) grind_qf) grind_qf
+
+range_preserve_take :
+    (bs : List ℕ) → (xs : List (ℕ × ℕ)) → (n k : ℕ) →
+    ((j : ℕ) → j < length xs → elim (get_elem? xs j) [ | None ↦ ⊥ | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs) ]) →
+    k < length (take n xs) →
+    elim (get_elem? (take n xs) k) [ | None ↦ ⊥ | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs) ]
+range_preserve_take bs [] n k hreq hk =
+  let h1 = take-nil {A = ℕ × ℕ} n in
+  grind_qf
+range_preserve_take bs (x ∷ xs) zero k hreq hk = grind_qf
+range_preserve_take bs (x ∷ xs) (suc m) zero hreq hk = hreq 0 grind_qf
+range_preserve_take bs (x ∷ xs) (suc m) (suc j) hreq hk =
+  range_preserve_take bs xs m j (λ i hi. hreq (suc i) grind_qf) grind_qf
+
+-- push_norm_seg
+pub push_norm_seg-returns : push_norm_seg-returns-goal {𝓁}
+push_norm_seg-returns known =
+  let f = λ (r : ℕ × ℕ). between known.args.bs.now r.0 r.1 in
+  let hm1 = map_take f (length known.args.stack.old - 1) known.args.stack.old in
+  let hm2 = map_append f known.args.stack.old [ (known.args.seg_start, known.args.seg_end) ] in
+  let hlm = length-map known.args.stack.old f in
+  grind_qf
+
+lt_or_ge : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+lt_or_ge a b =
+  elim (ltb a b) as (λ r. ltb a b ≡ r → (a < b) ⊎ (b ≤ a)) [
+    | true ↦ λ h. inl grind_qf
+    | false ↦ λ h. inr grind_qf
+  ] refl
+
+pub push_norm_seg-returns-clause-unnamed-2 : push_norm_seg-returns-clause-unnamed-2-goal {𝓁}
+push_norm_seg-returns-clause-unnamed-2 known k hk =
+  let hreq = known.requires.unnamed-2 in
+  let hlen_t = length-take_of_le (length known.args.stack.old - 1) known.args.stack.old grind_qf in
+  let hlen_a = length-append known.args.stack.old [ (known.args.seg_start, known.args.seg_end) ] in
+  elim (lt_or_ge k (length known.args.stack.old)) [
+    | inl hlt ↦
+      let h0 = hreq k hlt in
+      let ht = get_elem?_take_lt (length known.args.stack.old - 1) k known.args.stack.old in
+      let ha = get_elem?_append_lt known.args.stack.old [ (known.args.seg_start, known.args.seg_end) ] k hlt in
+      grind_qf
+    | inr hge ↦
+      let ha2 = get_elem?_append_eq known.args.stack.old (known.args.seg_start, known.args.seg_end) in
+      grind_qf
+  ]
+
+-- normalize_bytes
+pub normalize_bytes-loop-i-preserved : normalize_bytes-loop-i-preserved-goal {𝓁}
+normalize_bytes-loop-i-preserved known =
+  let hd = drop_cons known.if-absolute.body.now known.loop-i.i known.element-body.value grind_qf known.element-body.is in
+  let he = between_empty known.if-absolute.body.now (known.loop-i.i + 1) in
+  let hs = between_snoc known.if-absolute.body.now known.loop-i.seg_start known.loop-i.i known.element-body.value grind_qf grind_qf known.element-body.is in
+  grind_qf
+
+pub normalize_bytes-returns-then-sn-eq0 : normalize_bytes-returns-then-sn-eq0-goal {𝓁}
+normalize_bytes-returns-then-sn-eq0 known =
+  let hd = drop-length known.if-absolute.body.now in
+  let hm = length-map known.borrow-push_norm_seg-2.new (λ (r : ℕ × ℕ). between known.if-absolute.body.now r.0 r.1) in
+  grind_qf
+
+pub normalize_bytes-loop-k-preserved : normalize_bytes-loop-k-preserved-goal {𝓁}
+normalize_bytes-loop-k-preserved known =
+  let f = λ (r : ℕ × ℕ). between known.if-absolute.body.now r.0 r.1 in
+  let hdm = drop_map f known.loop-k.k known.borrow-push_norm_seg-2.new in
+  let hdm1 = drop_map f (known.loop-k.k + 1) known.borrow-push_norm_seg-2.new in
+  let hdc = drop_cons known.borrow-push_norm_seg-2.new known.loop-k.k known.element-value.value grind_qf grind_qf in
+  let seg = filter_ascii (between known.if-absolute.body.now known.element-value.value.0 known.element-value.value.1) in
+  let rest = render_segs_go known.absolute.result false (map f (drop (known.loop-k.k + 1) known.borrow-push_norm_seg-2.new)) in
+  let ha1 = append_assoc known.loop-k.out [ 47 ] (seg ++ rest) in
+  let ha2 = append_assoc (known.loop-k.out ++ [ 47 ]) seg rest in
+  let ha3 = append_assoc known.loop-k.out seg rest in
+  grind_qf
+
+pub normalize_bytes-returns : normalize_bytes-returns-goal {𝓁}
+normalize_bytes-returns known =
+  let f = λ (r : ℕ × ℕ). between known.if-absolute.body.now r.0 r.1 in
+  let hdl = drop-length (map f known.borrow-push_norm_seg-2.new) in
+  let hlm = length-map known.borrow-push_norm_seg-2.new f in
+  let hn = append_nil_r known.loop-k.out in
+  let hd_body = drop-length known.if-absolute.body.now in
+  grind_qf
+
+-- parse_url
+pub parse_url-returns-then-bs-ne47 : parse_url-returns-then-bs-ne47-goal {𝓁}
+parse_url-returns-then-bs-ne47 known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  grind_qf
+
+pub parse_url-returns-then-len-eq0 : parse_url-returns-then-len-eq0-goal {𝓁}
+parse_url-returns-then-len-eq0 known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  grind_qf
+
+pub parse_url-returns-then-len-eq0-2 : parse_url-returns-then-len-eq0-2-goal {𝓁}
+parse_url-returns-then-len-eq0-2 known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  grind_qf
+
+pub parse_url-returns-in-None : parse_url-returns-in-None-goal {𝓁}
+parse_url-returns-in-None known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  grind_qf
+
+pub parse_url-returns-then-has_forbidden : parse_url-returns-then-has_forbidden-goal {𝓁}
+parse_url-returns-then-has_forbidden known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  grind_qf
+
+pub parse_url-returns : parse_url-returns-goal {𝓁}
+parse_url-returns known =
+  let h0 = get_or_of_get known.as_bytes-bs.result.now 0 0 known.element-bs.value grind_qf known.element-bs.is in
+  let h1 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result} grind_qf in
+  let h2 = get_elem?-eq-get_or known.as_bytes-bs.result.now 0 {n = known.i.result + 1} grind_qf in
+  let hl_s = length_between known.as_bytes-bs.result.now 0 (known.i.result - 1) grind_qf grind_qf in
+  grind_qf
+
+-- format_url
+pub format_url-returns : format_url-returns-goal {𝓁}
+format_url-returns known =
+  let u = known.args.u.now in
+  let s1 = u.scheme in
+  let p_part : List ℕ = elim u.port [ | Some p ↦ 58 ∷ decimal_bytes p | None ↦ [] ] in
+  let q_part : List ℕ = elim u.query [ | Some q ↦ 63 ∷ q | None ↦ [] ] in
+  let f_part : List ℕ = elim u.fragment [ | Some f ↦ 35 ∷ f | None ↦ [] ] in
+  let h0 = append_snoc3 s1 58 47 47 in
+  let h1 = append_assoc (s1 ++ [ 58, 47, 47 ]) u.host p_part in
+  let h2 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host) p_part (u.path ++ q_part ++ f_part) in
+  let h3 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part) u.path (q_part ++ f_part) in
+  let h4 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part ++ u.path) q_part f_part in
+  let h5 = append_assoc s1 [ 58, 47, 47 ] (u.host ++ p_part ++ u.path ++ q_part ++ f_part) in
+  let h6 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host) [ 58 ] (elim u.port [ | Some p ↦ decimal_bytes p | None ↦ [] ]) in
+  let h7 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part ++ u.path) [ 63 ] (elim u.query [ | Some q ↦ q | None ↦ [] ]) in
+  let h8 = append_assoc (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part ++ u.path ++ q_part) [ 35 ] (elim u.fragment [ | Some f ↦ f | None ↦ [] ]) in
+  let hn1 = append_nil_r (s1 ++ [ 58, 47, 47 ] ++ u.host) in
+  let hn2 = append_nil_r (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part ++ u.path) in
+  let hn3 = append_nil_r (s1 ++ [ 58, 47, 47 ] ++ u.host ++ p_part ++ u.path ++ q_part) in
+  let hn4 = append_nil_r u.path in
+  let hn5 = append_nil_r q_part in
+  let hn6 = append_nil_r u.host in
+  grind_qf
+
+-- parse_query_pairs
+pub parse_query_pairs-loop-i-preserved : parse_query_pairs-loop-i-preserved-goal {𝓁}
+parse_query_pairs-loop-i-preserved known =
+  let hd = drop_cons known.as_bytes-bs.result.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  let he = between_empty known.as_bytes-bs.result.now (known.loop-i.i + 1) in
+  let hs = between_snoc known.as_bytes-bs.result.now known.loop-i.start known.loop-i.i known.element-bs.value grind_qf grind_qf known.element-bs.is in
+  let ha = append_assoc known.loop-i.pairs [ split_pair_spec (between known.as_bytes-bs.result.now known.loop-i.start known.loop-i.i) ] (map split_pair_spec (split_scan 38 [] (drop (known.loop-i.i + 1) known.as_bytes-bs.result.now))) in
+  grind_qf
+
+-- get_query_param
+pub get_query_param-returns-in-Some : get_query_param-returns-in-Some-goal {𝓁}
+get_query_param-returns-in-Some known =
+  let hd = drop_cons known.as_bytes-bs.result.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  grind_qf
+
+pub get_query_param-loop-i-preserved : get_query_param-loop-i-preserved-goal {𝓁}
+get_query_param-loop-i-preserved known =
+  let hd = drop_cons known.as_bytes-bs.result.now known.loop-i.i known.element-bs.value grind_qf known.element-bs.is in
+  let he = between_empty known.as_bytes-bs.result.now (known.loop-i.i + 1) in
+  let hs = between_snoc known.as_bytes-bs.result.now known.loop-i.start known.loop-i.i known.element-bs.value grind_qf grind_qf known.element-bs.is in
+  grind_qf
+
+-- concat_bytes
+pub concat_bytes-loop-i-preserved : concat_bytes-loop-i-preserved-goal {𝓁}
+concat_bytes-loop-i-preserved known =
+  let h = take_snoc known.args.a.now known.loop-i.i known.element-a.value grind_qf known.element-a.is in
+  grind_qf
+
+pub concat_bytes-loop-j-init : concat_bytes-loop-j-init-goal {𝓁}
+concat_bytes-loop-j-init known =
+  let ht = take-length known.args.a.now in
+  let hn = append_nil_r known.args.a.now in
+  grind_qf
+
+pub concat_bytes-loop-j-preserved : concat_bytes-loop-j-preserved-goal {𝓁}
+concat_bytes-loop-j-preserved known =
+  let h = take_snoc known.args.b.now known.loop-j.j known.element-b.value grind_qf known.element-b.is in
+  let ha = append_assoc known.args.a.now (take known.loop-j.j known.args.b.now) [ known.element-b.value ] in
+  grind_qf
+
+pub concat_bytes-returns : concat_bytes-returns-goal {𝓁}
+concat_bytes-returns known =
+  let ht = take-length known.args.b.now in
+  grind_qf

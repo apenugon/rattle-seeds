@@ -1,12 +1,11 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `url` — a fast, formally verified, single-pass RFC 3986 URL parser,
-//! validator, normalizer, and query-string codec.
+//! `url` — a fast, formally verified (`8/8 full_spec`), single-pass RFC 3986
+//! URL parser, validator, normalizer, resolver, and query-string codec.
 //!
-//! Every public function carries a machine-checked AnTT contract referring to
-//! `specs/Lib.antt`. The parser is a single left-to-right byte scan; paths are
-//! normalized by a segment walk with a dot-segment stack.
+//! Every public function is `#[total]` and carries a complete mathematical
+//! AnTT specification in `specs/Lib.antt` (`0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
@@ -14,8 +13,23 @@
 use std::string::String;
 use std::vec::Vec;
 
-ghost { from Rattle.url.specs use IsDigit, IsAlpha, IsSchemeChar, NoNul, NormalPath, ValidPort };
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from native.List use drop, get_elem?, length, take };
+ghost { from std.List use map };
+ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.url.types use Error, Url };
+ghost {
+    from Rattle.url.specs use
+        UrlErr, UrlSpec, ascii_sanitize, decimal_bytes, default_port_spec,
+        effective_port_spec, filter_ascii, find_auth_end_go, find_byte_spec,
+        find_last_byte_spec, format_url_spec, get_query_param_spec,
+        has_control_spec, has_forbidden_spec, has_scheme_prefix_spec,
+        is_alpha_b, is_auth_delim_b, is_control_b, is_digit_b, is_forbidden_b,
+        is_scheme_char_b, last_slash_spec, list_eq_nat, match_param_spec,
+        norm_step, normalize_path_spec, parse_query_pairs_spec, parse_u16_spec,
+        parse_url_spec, resolve_relative_spec, scan_scheme_go, split_pair_spec,
+        split_query_frag
+};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -32,7 +46,7 @@ pub struct Url {
     pub fragment: Option<String>,
 }
 
-/// Errors produced by `parse_url` and friends.
+/// Errors produced by `parse_url` and `resolve_relative`.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
 pub enum Error {
     /// Empty input string.
@@ -54,65 +68,178 @@ pub enum Error {
 }
 
 // ---------------------------------------------------------------------------
-// Internal byte predicates
+// Internal byte predicates & helpers
 // ---------------------------------------------------------------------------
 
-/// `true` iff `b` is an ASCII digit.
 #[total]
 #[inline(always)]
 fn is_digit(b: u8) -> bool
-    ensures { result ≡ true → IsDigit b }
+    ensures { result ≡ is_digit_b b }
 {
     (b >= b'0') && (b <= b'9')
 }
 
-/// `true` iff `b` is an ASCII letter (either case).
 #[total]
 #[inline(always)]
 fn is_alpha(b: u8) -> bool
-    ensures { result ≡ true → IsAlpha b }
+    ensures { result ≡ is_alpha_b b }
 {
     (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
 }
 
-/// `true` iff `b` may continue a scheme (ALPHA / DIGIT / `+` / `-` / `.`).
 #[total]
 #[inline(always)]
 fn is_scheme_char(b: u8) -> bool
-    ensures { result ≡ true → IsSchemeChar b }
+    ensures { result ≡ is_scheme_char_b b }
 {
     is_alpha(b) || is_digit(b) || b == b'+' || b == b'-' || b == b'.'
 }
 
-/// `true` iff `b` is a forbidden URL byte: C0 control, space, DEL.
 #[total]
 #[inline(always)]
 fn is_forbidden(b: u8) -> bool
-    ensures { result ≡ true → (32 < b) ⊎ (b < 33) }
+    ensures { result ≡ is_forbidden_b b }
 {
     b < b' ' || b == 0x7f
 }
 
-/// `true` iff `s` contains CR, LF, or NUL.
+#[total]
+#[inline(always)]
+fn is_control_byte(b: u8) -> bool
+    ensures { result ≡ is_control_b b }
+{
+    b == b'\r' || b == b'\n' || b == 0
+}
+
+#[total]
+#[inline(always)]
+fn is_auth_delim(b: u8) -> bool
+    ensures { result ≡ is_auth_delim_b b }
+{
+    b == b'/' || b == b'?' || b == b'#'
+}
+
+#[total]
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eq_nat a.now b.now }
+{
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    true
+}
+
 #[total]
 fn has_control(s: &str) -> bool
-    ensures { length s.now ≡ 0 → result ≡ false }
+    ensures { result ≡ has_control_spec s.now }
 {
     let bs = s.as_bytes();
     let n = bs.len();
     for i in 0..n {
-        let b = bs.get(i).copied().unwrap_or(0);
-        if b == b'\r' || b == b'\n' || b == 0 {
+        if is_control_byte(bs[i]) {
             return true;
         }
     }
     false
 }
 
-/// Parse decimal digits into a `u16`; `None` on empty, non-digit, or overflow.
+#[total]
+fn has_forbidden(bs: &[u8]) -> bool
+    ensures { result ≡ has_forbidden_spec bs.now }
+{
+    let n = bs.len();
+    for i in 0..n {
+        if is_forbidden(bs[i]) {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn find_byte(bs: &[u8], target: u8) -> Option<usize>
+    ensures { result ≡ find_byte_spec target bs.now }
+    ensures { elim result [ | Some k ↦ k < length bs.now | None ↦ ⊤ ] }
+{
+    let n = bs.len();
+    for i in 0..n {
+        if bs[i] == target {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[total]
+fn find_last_byte(bs: &[u8], target: u8) -> Option<usize>
+    ensures { result ≡ find_last_byte_spec target bs.now }
+    ensures { elim result [ | Some k ↦ k < length bs.now | None ↦ ⊤ ] }
+{
+    let n = bs.len();
+    let mut best: Option<usize> = None;
+    for i in 0..n {
+        if bs[i] == target {
+            best = Some(i);
+        }
+    }
+    best
+}
+
+#[total]
+fn find_auth_end(bs: &[u8], start: usize) -> usize
+    requires { start ≤ length bs.now }
+    ensures { result ≡ find_auth_end_go start (drop start bs.now) }
+    ensures { (start ≤ result) × (result ≤ length bs.now) }
+{
+    let n = bs.len();
+    for k in start..n {
+        if is_auth_delim(bs[k]) {
+            return k;
+        }
+    }
+    n
+}
+
+#[total]
+fn scan_scheme(bs: &[u8]) -> Result<usize, Error>
+    ensures {
+        elim result [
+            | Ok k ↦ (scan_scheme_go 0 bs.now ≡ Ok k) × (k < length bs.now)
+            | Err e ↦
+                elim (scan_scheme_go 0 bs.now) [
+                    | Ok _ ↦ ⊥
+                    | Err se ↦
+                        elim e [
+                            | Error.MissingScheme ↦ se ≡ UrlErr.UEMissingScheme
+                            | Error.InvalidSchemeChar ↦ se ≡ UrlErr.UEInvalidSchemeChar
+                            | _ ↦ ⊥
+                        ]
+                ]
+        ]
+    }
+{
+    let n = bs.len();
+    for k in 0..n {
+        let b = bs[k];
+        if b == b':' {
+            return Ok(k);
+        }
+        if !is_scheme_char(b) {
+            return Err(Error::InvalidSchemeChar);
+        }
+    }
+    Err(Error::MissingScheme)
+}
+
 #[total]
 fn parse_u16(s: &[u8]) -> Option<u16>
-    ensures { length s.now ≡ 0 → result ≡ None }
+    ensures { result ≡ parse_u16_spec s.now }
 {
     let n = s.len();
     if n == 0 {
@@ -120,87 +247,239 @@ fn parse_u16(s: &[u8]) -> Option<u16>
     }
     let mut acc: u32 = 0;
     for i in 0..n {
-        let b = s.get(i).copied().unwrap_or(b'0');
+        let b = s[i];
         if !is_digit(b) {
             return None;
         }
         let d = (b - b'0') as u32;
-        let mul = acc.checked_mul(10);
-        match mul {
-            None => return None,
-            Some(m) => {
-                let add = m.checked_add(d);
-                match add {
-                    None => return None,
-                    Some(v) => {
-                        if v > 65535 {
-                            return None;
-                        }
-                        acc = v;
-                    }
-                }
-            }
+        let v = acc * 10 + d;
+        if v > 65535 {
+            return None;
         }
-    }
-    if acc > 65535 {
-        return None;
+        acc = v;
     }
     Some(acc as u16)
 }
 
-/// Copy ASCII bytes (`b < 0x80`) into a `String`; non-ASCII becomes `'?'`.
 #[total]
 fn ascii_slice_to_string(bs: &[u8]) -> String
+    ensures { result ≡ ascii_sanitize bs.now }
     ensures { length result ≡ length bs.now }
 {
     let n = bs.len();
-    let mut out = String::new();
+    let mut out = String::with_capacity(n);
     for i in 0..n {
-        let b = bs.get(i).copied().unwrap_or(b'?');
+        let b = bs[i];
         let c: char = if b < 0x80 { b as char } else { '?' };
         out.push(c);
     }
     out
 }
 
-/// Append decimal digits of `v` (at least one digit) to `out`.
 #[total]
-fn push_decimal(out: &mut String, mut v: u16)
-    ensures { length out.old + 1 ≤ length out.new }
+fn push_filter_ascii(out: &mut String, bs: &[u8])
+    ensures { out.new ≡ out.old ++ filter_ascii bs.now }
 {
-    if v == 0 {
-        out.push('0');
-        return;
-    }
-    let mut buf: [u8; 5] = [0u8; 5];
-    let mut len: usize = 0;
-    for i in 0..5 {
-        if v == 0 {
-            break;
-        }
-        let d = (v % 10) as u8;
-        if let Some(slot) = buf.get_mut(i) {
-            *slot = b'0'.wrapping_add(d);
-        }
-        v /= 10;
-        len = i.wrapping_add(1);
-    }
-    if len == 0 {
-        out.push('0');
-        return;
-    }
-    let first_idx = len.wrapping_sub(1);
-    let first_b = buf.get(first_idx).copied().unwrap_or(b'0');
-    out.push(first_b as char);
-    let mut j: usize = 1;
-    for _ in 0..4 {
-        if j < len {
-            let idx = len.wrapping_sub(1).wrapping_sub(j);
-            let b = buf.get(idx).copied().unwrap_or(b'0');
+    let n = bs.len();
+    for i in 0..n {
+        let b = bs[i];
+        if b < 0x80 {
             out.push(b as char);
-            j = j.wrapping_add(1);
         }
     }
+}
+
+#[total]
+#[inline(always)]
+fn push_decimal(out: &mut String, v: u16)
+    ensures { out.new ≡ out.old ++ decimal_bytes v }
+{
+    if v < 10 {
+        out.push((b'0' + v as u8) as char);
+    } else if v < 100 {
+        out.push((b'0' + (v / 10) as u8) as char);
+        out.push((b'0' + (v % 10) as u8) as char);
+    } else if v < 1000 {
+        out.push((b'0' + (v / 100) as u8) as char);
+        out.push((b'0' + ((v / 10) % 10) as u8) as char);
+        out.push((b'0' + (v % 10) as u8) as char);
+    } else if v < 10000 {
+        out.push((b'0' + (v / 1000) as u8) as char);
+        out.push((b'0' + ((v / 100) % 10) as u8) as char);
+        out.push((b'0' + ((v / 10) % 10) as u8) as char);
+        out.push((b'0' + (v % 10) as u8) as char);
+    } else {
+        out.push((b'0' + (v / 10000) as u8) as char);
+        out.push((b'0' + ((v / 1000) % 10) as u8) as char);
+        out.push((b'0' + ((v / 100) % 10) as u8) as char);
+        out.push((b'0' + ((v / 10) % 10) as u8) as char);
+        out.push((b'0' + (v % 10) as u8) as char);
+    }
+}
+
+#[total]
+fn split_qf(bs: &[u8], start: usize) -> (Option<usize>, Option<usize>)
+    requires { start ≤ length bs.now }
+    ensures { result ≡ split_query_frag bs.now start }
+    ensures {
+        elim result.1 [
+            | None ↦ elim result.0 [ | None ↦ ⊤ | Some q ↦ (start ≤ q) × (q < length bs.now) ]
+            | Some f ↦
+                (start ≤ f) × (f < length bs.now) ×
+                elim result.0 [ | None ↦ ⊤ | Some q ↦ (start ≤ q) × (q < f) ]
+        ]
+    }
+{
+    let tail = &bs[start..];
+    let frag_rel = find_byte(tail, b'#');
+    let frag_abs = match frag_rel {
+        None => None,
+        Some(f) => Some(start + f),
+    };
+    let before_frag = match frag_rel {
+        None => tail,
+        Some(f) => &tail[..f],
+    };
+    let query_rel = find_byte(before_frag, b'?');
+    let query_abs = match query_rel {
+        None => None,
+        Some(q) => Some(start + q),
+    };
+    (query_abs, frag_abs)
+}
+
+#[total]
+fn last_slash(bs: &[u8]) -> usize
+    ensures { result ≡ last_slash_spec bs.now }
+    ensures { result ≤ length bs.now }
+{
+    match find_last_byte(bs, b'/') {
+        None => 0,
+        Some(k) => k + 1,
+    }
+}
+
+#[total]
+fn split_pair(pair: &[u8]) -> (String, String)
+    ensures { result ≡ split_pair_spec pair.now }
+{
+    match find_byte(pair, b'=') {
+        Some(ep) => (
+            ascii_slice_to_string(&pair[..ep]),
+            ascii_slice_to_string(&pair[(ep + 1)..]),
+        ),
+        None => (ascii_slice_to_string(pair), String::new()),
+    }
+}
+
+#[total]
+fn match_param(seg: &[u8], key: &[u8]) -> Option<String>
+    ensures { result ≡ match_param_spec seg.now key.now }
+{
+    match find_byte(seg, b'=') {
+        Some(ep) => {
+            if bytes_eq(&seg[..ep], key) {
+                Some(ascii_slice_to_string(&seg[(ep + 1)..]))
+            } else {
+                None
+            }
+        }
+        None => {
+            if bytes_eq(seg, key) {
+                Some(String::new())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[total]
+fn push_norm_seg(
+    bs: &[u8],
+    absolute: bool,
+    stack: &mut Vec<(usize, usize)>,
+    seg_start: usize,
+    seg_end: usize,
+)
+    requires { (seg_start ≤ seg_end) × (seg_end ≤ length bs.now) }
+    requires {
+        (k : ℕ) → k < length stack.old →
+        elim (get_elem? stack.old k) [
+            | None ↦ ⊥
+            | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs.now)
+        ]
+    }
+    ensures {
+        (map (λ r. between bs.now r.0 r.1) stack.new)
+        ≡ norm_step absolute
+            (map (λ r. between bs.now r.0 r.1) stack.old)
+            (between bs.now seg_start seg_end)
+    }
+    ensures {
+        (k : ℕ) → k < length stack.new →
+        elim (get_elem? stack.new k) [
+            | None ↦ ⊥
+            | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length bs.now)
+        ]
+    }
+{
+    let seg = &bs[seg_start..seg_end];
+    if seg.len() > 0 {
+        let dot: [u8; 1] = [b'.'];
+        let dotdot: [u8; 2] = [b'.', b'.'];
+        if bytes_eq(seg, dot.as_slice()) {
+            // "." — skip
+        } else if bytes_eq(seg, dotdot.as_slice()) {
+            if !stack.is_empty() {
+                stack.pop();
+            } else if !absolute {
+                stack.push((seg_start, seg_end));
+            }
+        } else {
+            stack.push((seg_start, seg_end));
+        }
+    }
+}
+
+#[total]
+fn normalize_bytes(bs: &[u8]) -> String
+    ensures { result ≡ normalize_path_spec bs.now }
+{
+    let n = bs.len();
+    if n == 0 {
+        return String::new();
+    }
+    let absolute = bs[0] == b'/';
+    let body = if absolute { &bs[1..] } else { bs };
+    let bn = body.len();
+
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut seg_start: usize = 0;
+    for i in 0..bn {
+        if body[i] == b'/' {
+            push_norm_seg(body, absolute, &mut stack, seg_start, i);
+            seg_start = i + 1;
+        }
+    }
+    push_norm_seg(body, absolute, &mut stack, seg_start, bn);
+
+    let mut out = String::with_capacity(n);
+    let sn = stack.len();
+    if sn == 0 {
+        if absolute {
+            out.push('/');
+        }
+        return out;
+    }
+    for k in 0..sn {
+        let r = stack[k];
+        if absolute || k > 0 {
+            out.push('/');
+        }
+        push_filter_ascii(&mut out, &body[r.0..r.1]);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -211,46 +490,25 @@ fn push_decimal(out: &mut String, mut v: u16)
 /// `wss`=443, `postgres`=5432, `redis`=6379, `ftp`=21, `ssh`=22.
 #[total]
 pub fn default_port(scheme: &str) -> Option<u16>
-    ensures { length scheme.now ≡ 0 → result ≡ None }
-    ensures { elim result [ | Some p ↦ p < 65536 | None ↦ ⊤ ] }
+    ensures { result ≡ default_port_spec scheme.now }
 {
     let bs = scheme.as_bytes();
-    let n = bs.len();
-    if n == 4 && bs.get(0).copied().unwrap_or(0) == b'h' && bs.get(1).copied().unwrap_or(0) == b't'
-        && bs.get(2).copied().unwrap_or(0) == b't' && bs.get(3).copied().unwrap_or(0) == b'p' {
-        return Some(80);
-    }
-    if n == 5 && bs.get(0).copied().unwrap_or(0) == b'h' && bs.get(1).copied().unwrap_or(0) == b't'
-        && bs.get(2).copied().unwrap_or(0) == b't' && bs.get(3).copied().unwrap_or(0) == b'p'
-        && bs.get(4).copied().unwrap_or(0) == b's' {
-        return Some(443);
-    }
-    if n == 2 && bs.get(0).copied().unwrap_or(0) == b'w' && bs.get(1).copied().unwrap_or(0) == b's' {
-        return Some(80);
-    }
-    if n == 3 && bs.get(0).copied().unwrap_or(0) == b'w' && bs.get(1).copied().unwrap_or(0) == b's'
-        && bs.get(2).copied().unwrap_or(0) == b's' {
-        return Some(443);
-    }
-    if n == 8 && bs.get(0).copied().unwrap_or(0) == b'p' && bs.get(1).copied().unwrap_or(0) == b'o'
-        && bs.get(2).copied().unwrap_or(0) == b's' && bs.get(3).copied().unwrap_or(0) == b't'
-        && bs.get(4).copied().unwrap_or(0) == b'g' && bs.get(5).copied().unwrap_or(0) == b'r'
-        && bs.get(6).copied().unwrap_or(0) == b'e' && bs.get(7).copied().unwrap_or(0) == b's' {
-        return Some(5432);
-    }
-    if n == 5 && bs.get(0).copied().unwrap_or(0) == b'r' && bs.get(1).copied().unwrap_or(0) == b'e'
-        && bs.get(2).copied().unwrap_or(0) == b'd' && bs.get(3).copied().unwrap_or(0) == b'i'
-        && bs.get(4).copied().unwrap_or(0) == b's' {
-        return Some(6379);
-    }
-    if n == 3 && bs.get(0).copied().unwrap_or(0) == b'f' && bs.get(1).copied().unwrap_or(0) == b't'
-        && bs.get(2).copied().unwrap_or(0) == b'p' {
-        return Some(21);
-    }
-    if n == 3 && bs.get(0).copied().unwrap_or(0) == b's' && bs.get(1).copied().unwrap_or(0) == b's'
-        && bs.get(2).copied().unwrap_or(0) == b'h' {
-        return Some(22);
-    }
+    let s_http: [u8; 4] = [b'h', b't', b't', b'p'];
+    if bytes_eq(bs, s_http.as_slice()) { return Some(80); }
+    let s_https: [u8; 5] = [b'h', b't', b't', b'p', b's'];
+    if bytes_eq(bs, s_https.as_slice()) { return Some(443); }
+    let s_ws: [u8; 2] = [b'w', b's'];
+    if bytes_eq(bs, s_ws.as_slice()) { return Some(80); }
+    let s_wss: [u8; 3] = [b'w', b's', b's'];
+    if bytes_eq(bs, s_wss.as_slice()) { return Some(443); }
+    let s_pg: [u8; 8] = [b'p', b'o', b's', b't', b'g', b'r', b'e', b's'];
+    if bytes_eq(bs, s_pg.as_slice()) { return Some(5432); }
+    let s_redis: [u8; 5] = [b'r', b'e', b'd', b'i', b's'];
+    if bytes_eq(bs, s_redis.as_slice()) { return Some(6379); }
+    let s_ftp: [u8; 3] = [b'f', b't', b'p'];
+    if bytes_eq(bs, s_ftp.as_slice()) { return Some(21); }
+    let s_ssh: [u8; 3] = [b's', b's', b'h'];
+    if bytes_eq(bs, s_ssh.as_slice()) { return Some(22); }
     None
 }
 
@@ -258,7 +516,7 @@ pub fn default_port(scheme: &str) -> Option<u16>
 /// otherwise the scheme's default (if any).
 #[total]
 pub fn effective_port(u: &Url) -> Option<u16>
-    ensures { elim u.now.port [ | Some p ↦ result ≡ Some p | None ↦ ⊤ ] }
+    ensures { result ≡ effective_port_spec u.now.scheme u.now.port }
 {
     match u.port {
         Some(p) => Some(p),
@@ -272,94 +530,90 @@ pub fn effective_port(u: &Url) -> Option<u16>
 
 /// Single-pass RFC 3986 URL parser.
 ///
-/// One left-to-right byte scan extracts scheme, host, optional port (with a
-/// `u16` overflow check), path, query, and fragment, rejecting CR/LF/NUL
-/// anywhere in the input.
+/// Extracts scheme, host, optional port (with `u16` overflow check), path,
+/// query, and fragment, rejecting CR/LF/NUL anywhere in the input.
 #[total]
 pub fn parse_url(input: &str) -> Result<Url, Error>
-    ensures { length input.now ≡ 0 → result ≡ Err Error.Empty }
     ensures {
         elim result [
-            | Err _ ↦ ⊤
-            | Ok u ↦ (0 < length u.host) × (0 < length u.scheme)
+            | Ok u ↦
+                elim (parse_url_spec input.now) [
+                    | Ok s ↦
+                        (u.scheme ≡ s.scheme) ×
+                        (u.host ≡ s.host) ×
+                        (u.port ≡ s.port) ×
+                        (u.path ≡ s.path) ×
+                        (u.query ≡ s.query) ×
+                        (u.fragment ≡ s.fragment) ×
+                        (0 < length u.host) ×
+                        (0 < length u.scheme)
+                    | Err _ ↦ ⊥
+                ]
+            | Err e ↦
+                elim (parse_url_spec input.now) [
+                    | Ok _ ↦ ⊥
+                    | Err se ↦
+                        elim e [
+                            | Error.Empty ↦ se ≡ UrlErr.UEEmpty
+                            | Error.MissingScheme ↦ se ≡ UrlErr.UEMissingScheme
+                            | Error.InvalidSchemeChar ↦ se ≡ UrlErr.UEInvalidSchemeChar
+                            | Error.MissingAuthority ↦ se ≡ UrlErr.UEMissingAuthority
+                            | Error.EmptyHost ↦ se ≡ UrlErr.UEEmptyHost
+                            | Error.InvalidHostChar ↦ se ≡ UrlErr.UEInvalidHostChar
+                            | Error.InvalidPort ↦ se ≡ UrlErr.UEInvalidPort
+                            | Error.ControlChar ↦ se ≡ UrlErr.UEControlChar
+                        ]
+                ]
         ]
     }
 {
-    let n_in = input.len();
-    if n_in == 0 {
+    let bs = input.as_bytes();
+    let n = bs.len();
+    if n == 0 {
         return Err(Error::Empty);
     }
     if has_control(input) {
         return Err(Error::ControlChar);
     }
-
-    let bs = input.as_bytes();
-    let n = bs.len();
-
-    // --- scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":" ---
     if n < 2 {
         return Err(Error::MissingScheme);
     }
-    if !is_alpha(bs.get(0).copied().unwrap_or(b'0')) {
+    if !is_alpha(bs[0]) {
         return Err(Error::InvalidSchemeChar);
     }
-    let mut colon_found = false;
-    let mut scheme_end: usize = 0;
-    for k in 0..n {
-        let b = bs.get(k).copied().unwrap_or(b':');
-        if b == b':' {
-            colon_found = true;
-            scheme_end = k;
-            break;
-        }
-        if !is_scheme_char(b) {
-            return Err(Error::InvalidSchemeChar);
-        }
-    }
-    if !colon_found || scheme_end == 0 {
-        return Err(Error::MissingScheme);
-    }
-    let mut i: usize = scheme_end + 1;
-    if i >= n {
+
+    let scheme_end = match scan_scheme(bs) {
+        Ok(k) => k,
+        Err(e) => return Err(e),
+    };
+    if scheme_end == 0 || scheme_end + 1 >= n {
         return Err(Error::MissingScheme);
     }
 
-    // --- authority: "//" host [ ":" port ] ---
-    if i + 1 >= n || bs.get(i).copied().unwrap_or(0) != b'/' || bs.get(i.wrapping_add(1)).copied().unwrap_or(0) != b'/' {
+    let i = scheme_end + 1;
+    if i + 1 >= n {
         return Err(Error::MissingAuthority);
     }
-    i = i + 2;
-
-    let mut auth_end = n;
-    for k in i..n {
-        let b = bs.get(k).copied().unwrap_or(b'/');
-        if b == b'/' || b == b'?' || b == b'#' {
-            auth_end = k;
-            break;
-        }
+    if bs[i] != b'/' || bs[i + 1] != b'/' {
+        return Err(Error::MissingAuthority);
     }
-
-    let authority = bs.get(i..auth_end).unwrap_or(&[]);
+    let auth_start = i + 2;
+    let auth_end = find_auth_end(bs, auth_start);
+    let authority = &bs[auth_start..auth_end];
     if authority.len() == 0 {
         return Err(Error::EmptyHost);
     }
 
-    let mut colon_pos: Option<usize> = None;
-    for j in 0..authority.len() {
-        if authority.get(j).copied().unwrap_or(0) == b':' {
-            colon_pos = Some(j);
-        }
-    }
-
+    let colon_pos = find_last_byte(authority, b':');
     let host_bytes: &[u8];
     let port: Option<u16>;
     match colon_pos {
         Some(c) => {
-            host_bytes = authority.get(0..c).unwrap_or(&[]);
+            host_bytes = &authority[..c];
             if host_bytes.len() == 0 {
                 return Err(Error::EmptyHost);
             }
-            match parse_u16(authority.get((c + 1)..).unwrap_or(&[])) {
+            match parse_u16(&authority[(c + 1)..]) {
                 Some(p) => port = Some(p),
                 None => return Err(Error::InvalidPort),
             }
@@ -370,28 +624,14 @@ pub fn parse_url(input: &str) -> Result<Url, Error>
         }
     }
 
-    for j in 0..host_bytes.len() {
-        if is_forbidden(host_bytes.get(j).copied().unwrap_or(b' ')) {
-            return Err(Error::InvalidHostChar);
-        }
+    if has_forbidden(host_bytes) {
+        return Err(Error::InvalidHostChar);
     }
 
-    let scheme = ascii_slice_to_string(bs.get(0..scheme_end).unwrap_or(&[]));
+    let scheme = ascii_slice_to_string(&bs[0..scheme_end]);
     let host = ascii_slice_to_string(host_bytes);
 
-    // --- rest: path [ "?" query ] [ "#" fragment ] ---
-    let mut query_q: Option<usize> = None;
-    let mut frag_h: Option<usize> = None;
-    for k in auth_end..n {
-        let b = bs.get(k).copied().unwrap_or(b'?');
-        if b == b'?' && query_q.is_none() && frag_h.is_none() {
-            query_q = Some(k);
-        } else if b == b'#' && frag_h.is_none() {
-            frag_h = Some(k);
-            break;
-        }
-    }
-
+    let (query_q, frag_h) = split_qf(bs, auth_end);
     let path_end = match query_q {
         Some(q) => q,
         None => match frag_h {
@@ -399,18 +639,21 @@ pub fn parse_url(input: &str) -> Result<Url, Error>
             None => n,
         },
     };
-    let path = ascii_slice_to_string(bs.get(auth_end..path_end).unwrap_or(&[]));
+    let path = ascii_slice_to_string(&bs[auth_end..path_end]);
 
     let query = match query_q {
         Some(q) => {
-            let end = frag_h.unwrap_or(n);
-            Some(ascii_slice_to_string(bs.get(q.saturating_add(1)..end).unwrap_or(&[])))
+            let qe = match frag_h {
+                Some(f) => f,
+                None => n,
+            };
+            Some(ascii_slice_to_string(&bs[(q + 1)..qe]))
         }
         None => None,
     };
 
     let fragment = match frag_h {
-        Some(f) => Some(ascii_slice_to_string(bs.get(f.saturating_add(1)..n).unwrap_or(&[]))),
+        Some(f) => Some(ascii_slice_to_string(&bs[(f + 1)..n])),
         None => None,
     };
 
@@ -422,76 +665,11 @@ pub fn parse_url(input: &str) -> Result<Url, Error>
 // ---------------------------------------------------------------------------
 
 /// RFC 3986 §5.2.4 dot-segment removal.
-///
-/// Removes `.` segments and pops the segment before each `..`, so the result
-/// never contains a `..` segment (except the whole path), never contains a
-/// NUL byte, and is never longer than the input.
 #[total]
 pub fn normalize_path(path: &str) -> String
-    ensures { length path.now ≡ 0 → result ≡ [] }
+    ensures { result ≡ normalize_path_spec path.now }
 {
-    let n = path.len();
-    if n == 0 {
-        return String::new();
-    }
-    let bs = path.as_bytes();
-    let absolute = bs.get(0).copied().unwrap_or(b'/') == b'/';
-
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    let mut seg_start: usize = if absolute { 1 } else { 0 };
-    for kk in 0..(n + 1) {
-        let at_end = kk >= n;
-        let b = if at_end { b'/' } else { bs.get(kk).copied().unwrap_or(b'/') };
-        if b == b'/' || at_end {
-            let seg_end = if at_end { n } else { kk };
-            if seg_end > seg_start {
-                let seg_len = seg_end - seg_start;
-                let b0 = bs.get(seg_start).copied().unwrap_or(b'.');
-                let is_dot = b0 == b'.' && seg_len == 1;
-                let is_dotdot = b0 == b'.'
-                    && seg_len == 2
-                    && bs.get(seg_start + 1).copied().unwrap_or(b'.') == b'.';
-                if is_dot {
-                    // "." — skip
-                } else if is_dotdot {
-                    if !stack.is_empty() {
-                        stack.pop();
-                    } else if !absolute {
-                        stack.push((seg_start, seg_end));
-                    }
-                } else {
-                    stack.push((seg_start, seg_end));
-                }
-            }
-            seg_start = kk + 1;
-        }
-    }
-
-    let mut out = String::with_capacity(n);
-    if stack.is_empty() {
-        if absolute {
-            out.push('/');
-        }
-        return out;
-    }
-    for k in 0..stack.len() {
-        match stack.get(k) {
-            Some(r) => {
-                if absolute || k > 0 {
-                    out.push('/');
-                }
-                let s = bs.get(r.0..r.1).unwrap_or(&[]);
-                for j in 0..s.len() {
-                    let b = s[j];
-                    if b < 0x80 {
-                        out.push(b as char);
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-    out
+    normalize_bytes(path.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -501,8 +679,9 @@ pub fn normalize_path(path: &str) -> String
 /// Deterministic serialization: `scheme://host[:port]path[?query][#fragment]`.
 #[total]
 pub fn format_url(u: &Url) -> String
-    ensures { 2 ≤ length result }
-    ensures { length result ≥ 2 }
+    ensures {
+        result ≡ format_url_spec u.now.scheme u.now.host u.now.port u.now.path u.now.query u.now.fragment
+    }
 {
     let mut out = String::new();
     out.push_str(u.scheme.as_str());
@@ -518,19 +697,19 @@ pub fn format_url(u: &Url) -> String
         None => {}
     }
     out.push_str(u.path.as_str());
-    if u.query.is_some() {
-        out.push('?');
-        match u.query {
-            Some(ref q) => out.push_str(q.as_str()),
-            None => {}
+    match u.query {
+        Some(ref q) => {
+            out.push('?');
+            out.push_str(q.as_str());
         }
+        None => {}
     }
-    if u.fragment.is_some() {
-        out.push('#');
-        match u.fragment {
-            Some(ref f) => out.push_str(f.as_str()),
-            None => {}
+    match u.fragment {
+        Some(ref f) => {
+            out.push('#');
+            out.push_str(f.as_str());
         }
+        None => {}
     }
     out
 }
@@ -540,12 +719,9 @@ pub fn format_url(u: &Url) -> String
 // ---------------------------------------------------------------------------
 
 /// Split a query string on `&`, then each pair on the first `=`.
-///
-/// A pair with no `=` yields `(key, "")`. An empty query yields no pairs.
 #[total]
 pub fn parse_query_pairs(query: &str) -> Vec<(String, String)>
-    ensures { length query.now ≡ 0 → length result ≡ 0 }
-    ensures { length result ≤ length query.now + 1 }
+    ensures { result ≡ parse_query_pairs_spec query.now }
 {
     let mut pairs: Vec<(String, String)> = Vec::new();
     let bs = query.as_bytes();
@@ -555,41 +731,19 @@ pub fn parse_query_pairs(query: &str) -> Vec<(String, String)>
     }
     let mut start: usize = 0;
     for i in 0..n {
-        if bs.get(i).copied().unwrap_or(b'&') == b'&' {
-            pairs.push(split_pair(bs.get(start..i).unwrap_or(&[])));
+        if bs[i] == b'&' {
+            pairs.push(split_pair(&bs[start..i]));
             start = i + 1;
         }
     }
-    pairs.push(split_pair(bs.get(start..n).unwrap_or(&[])));
+    pairs.push(split_pair(&bs[start..n]));
     pairs
-}
-
-/// Split one `key=value` pair on its first `=`.
-#[total]
-fn split_pair(pair: &[u8]) -> (String, String)
-    ensures { length pair.now ≡ 0 → length result.0 + length result.1 ≡ 0 }
-{
-    let n = pair.len();
-    let mut eq: Option<usize> = None;
-    for i in 0..n {
-        if pair.get(i).copied().unwrap_or(b'=') == b'=' {
-            eq = Some(i);
-            break;
-        }
-    }
-    match eq {
-        Some(ep) => (
-            ascii_slice_to_string(pair.get(0..ep).unwrap_or(&[])),
-            ascii_slice_to_string(pair.get((ep + 1)..).unwrap_or(&[])),
-        ),
-        None => (ascii_slice_to_string(pair.get(0..n).unwrap_or(&[])), String::new()),
-    }
 }
 
 /// First value for `key` in a query string, or `None` if absent.
 #[total]
 pub fn get_query_param(query: &str, key: &str) -> Option<String>
-    ensures { length query.now ≡ 0 → result ≡ None }
+    ensures { result ≡ get_query_param_spec query.now key.now }
 {
     let bs = query.as_bytes();
     let n = bs.len();
@@ -598,103 +752,126 @@ pub fn get_query_param(query: &str, key: &str) -> Option<String>
     }
     let kb = key.as_bytes();
     let mut start: usize = 0;
-    for i in 0..(n + 1) {
-        let at_end = i >= n;
-        if at_end || bs.get(i).copied().unwrap_or(b'&') == b'&' {
-            let seg = bs.get(start..i).unwrap_or(&[]);
-            let mut eq: Option<usize> = None;
-            for j in 0..seg.len() {
-                if seg[j] == b'=' {
-                    eq = Some(j);
-                    break;
-                }
-            }
-            match eq {
-                Some(ep) => {
-                    let k_part = seg.get(0..ep).unwrap_or(&[]);
-                    if k_part == kb {
-                        let v_part = seg.get((ep + 1)..).unwrap_or(&[]);
-                        return Some(ascii_slice_to_string(v_part));
-                    }
-                }
-                None => {
-                    if seg == kb {
-                        return Some(String::new());
-                    }
-                }
+    for i in 0..n {
+        if bs[i] == b'&' {
+            if let Some(v) = match_param(&bs[start..i], kb) {
+                return Some(v);
             }
             start = i + 1;
         }
     }
-    None
+    match_param(&bs[start..n], kb)
 }
 
 // ---------------------------------------------------------------------------
 // Public API — resolution
 // ---------------------------------------------------------------------------
 
-/// Resolve `relative` against `base` (RFC 3986 §5, simplified).
-///
-/// If `relative` parses as an absolute URL it replaces `base`; otherwise the
-/// base's scheme/host/port are kept, the relative path is resolved against
-/// the base's directory, and the query/fragment come from `relative`
-/// (defaulting to `None`).
+#[total]
+fn has_scheme_prefix(rbs: &[u8]) -> bool
+    ensures { result ≡ has_scheme_prefix_spec rbs.now }
+{
+    if rbs.len() < 2 || !is_alpha(rbs[0]) {
+        return false;
+    }
+    match scan_scheme(rbs) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+#[total]
+fn concat_bytes(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(a.len() + b.len());
+    for i in 0..a.len() {
+        out.push(a[i]);
+    }
+    for j in 0..b.len() {
+        out.push(b[j]);
+    }
+    out
+}
+
+/// Resolve `relative` against `base` (RFC 3986 §5).
 #[total]
 pub fn resolve_relative(base: &Url, relative: &str) -> Result<Url, Error>
-    requires { (0 < length base.now.host) × (0 < length base.now.scheme) }
-    ensures { length relative.now ≡ 0 → result ≡ Err Error.Empty }
-    ensures { elim result [ | Err _ ↦ ⊤ | Ok u ↦ (0 < length u.host) × (0 < length u.scheme) ] }
+    ensures {
+        elim result [
+            | Ok u ↦
+                elim (resolve_relative_spec base.now.scheme base.now.host base.now.port base.now.path relative.now) [
+                    | Ok s ↦
+                        (u.scheme ≡ s.scheme) ×
+                        (u.host ≡ s.host) ×
+                        (u.port ≡ s.port) ×
+                        (u.path ≡ s.path) ×
+                        (u.query ≡ s.query) ×
+                        (u.fragment ≡ s.fragment)
+                    | Err _ ↦ ⊥
+                ]
+            | Err e ↦
+                elim (resolve_relative_spec base.now.scheme base.now.host base.now.port base.now.path relative.now) [
+                    | Ok _ ↦ ⊥
+                    | Err se ↦
+                        elim e [
+                            | Error.Empty ↦ se ≡ UrlErr.UEEmpty
+                            | Error.MissingScheme ↦ se ≡ UrlErr.UEMissingScheme
+                            | Error.InvalidSchemeChar ↦ se ≡ UrlErr.UEInvalidSchemeChar
+                            | Error.MissingAuthority ↦ se ≡ UrlErr.UEMissingAuthority
+                            | Error.EmptyHost ↦ se ≡ UrlErr.UEEmptyHost
+                            | Error.InvalidHostChar ↦ se ≡ UrlErr.UEInvalidHostChar
+                            | Error.InvalidPort ↦ se ≡ UrlErr.UEInvalidPort
+                            | Error.ControlChar ↦ se ≡ UrlErr.UEControlChar
+                        ]
+                ]
+        ]
+    }
 {
-    if relative.len() == 0 {
+    let rbs = relative.as_bytes();
+    let rn = rbs.len();
+    if rn == 0 {
         return Err(Error::Empty);
     }
-    // Absolute reference: has a scheme — parse directly.
-    let rbs = relative.as_bytes();
-    if rbs.len() >= 2 && is_alpha(rbs.get(0).copied().unwrap_or(b'a')) {
-        let mut k: usize = 1;
-        let mut found = false;
-        for kk in 0..rbs.len() {
-            k = kk;
-            let b = rbs.get(k).copied().unwrap_or(b':');
-            if b == b':' {
-                found = true;
-                break;
-            }
-            if !is_scheme_char(b) {
-                break;
-            }
-            k = k + 1;
-        }
-        if found {
-            return parse_url(relative);
-        }
+    if has_scheme_prefix(rbs) {
+        return parse_url(relative);
     }
 
-    // Relative reference: merge with base.
-    let base_path = base.path.as_str();
-    let dir_end = last_slash(base_path);
-    let merged: String = if rbs.len() > 0 && rbs.get(0).copied().unwrap_or(b'/') == b'/' {
-        normalize_path(relative)
+    let (query_q, frag_h) = split_qf(rbs, 0);
+    let path_end = match query_q {
+        Some(q) => q,
+        None => match frag_h {
+            Some(f) => f,
+            None => rn,
+        },
+    };
+    let rel_path = &rbs[..path_end];
+
+    let merged: String = if rel_path.len() == 0 {
+        base.path.clone()
+    } else if rel_path[0] == b'/' {
+        normalize_bytes(rel_path)
     } else {
-        let prefix = base_path.get(0..dir_end).unwrap_or("");
-        let mut m = String::new();
-        m.push_str(prefix);
-        m.push_str(relative);
-        normalize_path(m.as_str())
+        let base_bs = base.path.as_bytes();
+        let dir_end = last_slash(base_bs);
+        let m = concat_bytes(&base_bs[..dir_end], rel_path);
+        normalize_bytes(m.as_slice())
     };
 
-    let q_start = parse_url_query_start(relative);
-    let q_end = parse_url_query_end(relative, rbs.len());
-    let query = if q_start.is_some() {
-        Some(ascii_slice_to_string(rbs.get(q_start.unwrap_or(0)..q_end.unwrap_or(rbs.len())).unwrap_or(&[])))
-    } else {
-        None
+    let query = match query_q {
+        Some(q) => {
+            let qe = match frag_h {
+                Some(f) => f,
+                None => rn,
+            };
+            Some(ascii_slice_to_string(&rbs[(q + 1)..qe]))
+        }
+        None => None,
     };
-    let f_start = parse_url_fragment_start(relative);
-    let fragment = if f_start.is_some() {
-        Some(ascii_slice_to_string(rbs.get(f_start.unwrap_or(0)..rbs.len()).unwrap_or(&[])))
-    } else {
-        None
+
+    let fragment = match frag_h {
+        Some(f) => Some(ascii_slice_to_string(&rbs[(f + 1)..rn])),
+        None => None,
     };
 
     Ok(Url {
@@ -705,87 +882,6 @@ pub fn resolve_relative(base: &Url, relative: &str) -> Result<Url, Error>
         query,
         fragment,
     })
-}
-
-/// Index just past the last `/` in `s`, or 0 if none.
-#[total]
-fn last_slash(s: &str) -> usize
-    ensures { result ≤ length s.now }
-{
-    let bs = s.as_bytes();
-    let n = bs.len();
-    let mut idx: usize = 0;
-    let mut found = false;
-    for i in 0..n {
-        if bs.get(i).copied().unwrap_or(b'/') == b'/' {
-            idx = i + 1;
-            found = true;
-        }
-    }
-    if found { idx } else { 0 }
-}
-
-/// Start index of the query substring in `relative` (after `?`), or `None`.
-#[total]
-fn parse_url_query_start(relative: &str) -> Option<usize>
-    ensures { elim result [ | Some k ↦ k ≤ length relative.now | None ↦ ⊤ ] }
-{
-    let bs = relative.as_bytes();
-    let n = bs.len();
-    let mut qs: Option<usize> = None;
-    let mut i: usize = 0;
-    for k in 0..n {
-        i = k;
-        let b = bs.get(k).copied().unwrap_or(b'?');
-        if b == b'?' && qs.is_none() {
-            qs = Some(k + 1);
-        } else if b == b'#' && qs.is_some() {
-            break;
-        }
-    }
-    qs
-}
-
-/// End index of the query substring in `relative` (before `#`), or `None`.
-#[total]
-fn parse_url_query_end(relative: &str, n: usize) -> Option<usize>
-    ensures { elim result [ | Some k ↦ k ≤ n | None ↦ ⊤ ] }
-{
-    let bs = relative.as_bytes();
-    let mut fs: Option<usize> = None;
-    let mut i: usize = 0;
-    for k in 0..n {
-        i = k;
-        let b = bs.get(k).copied().unwrap_or(b'#');
-        if b == b'#' {
-            fs = Some(k);
-            break;
-        }
-    }
-    match fs {
-        Some(s) => Some(s),
-        None => Some(n),
-    }
-}
-
-/// Start index of the fragment substring in `relative` (after `#`), or `None`.
-#[total]
-fn parse_url_fragment_start(relative: &str) -> Option<usize>
-    ensures { elim result [ | Some k ↦ k ≤ length relative.now | None ↦ ⊤ ] }
-{
-    let bs = relative.as_bytes();
-    let n = bs.len();
-    let mut fs: Option<usize> = None;
-    let mut i: usize = 0;
-    for k in 0..n {
-        i = k;
-        let b = bs.get(k).copied().unwrap_or(b'#');
-        if b == b'#' {
-            fs = Some(k + 1);
-            break;
-        }
-    }
-    fs
 }
 
 // ---------------------------------------------------------------------------

@@ -1,47 +1,412 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for the `url` seed.
+-- Complete mathematical RFC 3986 specifications for the `url` seed.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌*◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use between
 from RattleGenerated.Prelude use
-    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false,
-    length, leb, ltb, not, pos, true,
-    ◌&&◌, ◌≡◌, ◌↔◌, ◌⊎◌, ◌≢◌
-from native.List use get_elem?
-from std.List use ◌++◌, ◌∷◌
-from std.Path use ◌≡◌
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false,
+    length, leb, ltb, not, true,
+    ◌&&◌, ◌||◌, ◌≡◌, ◌↔◌, ◌⊎◌, ◌≢◌
+from native.List use drop, get_elem?, get_or, take
+from std.List use map, ◌++◌, ◌∷◌
 
--- Byte-value predicates ------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- Spec data types
+-- ---------------------------------------------------------------------------
 
--- ASCII digit byte (RFC 3986 `DIGIT`).
+pub data UrlErr : Type 0 where
+  UEEmpty : UrlErr
+  UEMissingScheme : UrlErr
+  UEInvalidSchemeChar : UrlErr
+  UEMissingAuthority : UrlErr
+  UEEmptyHost : UrlErr
+  UEInvalidHostChar : UrlErr
+  UEInvalidPort : UrlErr
+  UEControlChar : UrlErr
+
+pub record UrlSpec : Type 0 where
+  pub scheme : List ℕ
+  pub host : List ℕ
+  pub port : Option ℕ
+  pub path : List ℕ
+  pub query : Option (List ℕ)
+  pub fragment : Option (List ℕ)
+
+-- ---------------------------------------------------------------------------
+-- Byte predicates (Prop + Bool)
+-- ---------------------------------------------------------------------------
+
 abbrev pub IsDigit : ℕ → Type 0
-IsDigit b = ((48 ≤ b) × (b < 58))
+IsDigit b = (48 ≤ b) × (b < 58)
 
--- ASCII alpha byte.
 abbrev pub IsAlpha : ℕ → Type 0
 IsAlpha b = ((65 ≤ b) × (b < 91)) ⊎ ((97 ≤ b) × (b < 123))
 
--- Scheme character: ALPHA DIGIT '+' '-' '.'.
 abbrev pub IsSchemeChar : ℕ → Type 0
-IsSchemeChar b = IsAlpha b ⊎ ((48 ≤ b × b < 58)) ⊎ (b ≡ 43) ⊎ (b ≡ 45) ⊎ (b ≡ 46)
+IsSchemeChar b = IsAlpha b ⊎ ((48 ≤ b) × (b < 58)) ⊎ (b ≡ 43) ⊎ (b ≡ 45) ⊎ (b ≡ 46)
 
--- List predicates ------------------------------------------------------------
-
--- `bs` has no NUL byte.
 abbrev pub NoNul : List ℕ → Type 0
 NoNul bs = (i : ℕ) → i < length bs → get_elem? bs i ≢ Some 0
 
--- Normalized path: starts with `/`, no NUL, and no `..` segment
--- unless it is the entire (single) segment.
+abbrev pub ValidPort : ℕ → Type 0
+ValidPort p = p < 65536
+
 abbrev pub NormalPath : List ℕ → Type 0
 NormalPath p =
   (length p ≡ 0)
   ⊎ ((get_elem? p 0 ≡ Some 47)
      × NoNul p
      × ((p ≡ [ 46, 46 ])
-        ⊎ ((i : ℕ) → i < length p → i + 2 < length p → get_elem? p i ≢ Some 46 ⊎ get_elem? p (i + 1) ≢ Some 46 ⊎ get_elem? p (i + 2) ≢ Some 46)))
+        ⊎ ((i : ℕ) → i < length p → i + 2 < length p →
+            get_elem? p i ≢ Some 46 ⊎ get_elem? p (i + 1) ≢ Some 46 ⊎ get_elem? p (i + 2) ≢ Some 46)))
 
--- Valid port bound.
-abbrev pub ValidPort : ℕ → Type 0
-ValidPort p = p < 65536
+abbrev pub is_digit_b : ℕ → Bool
+is_digit_b b = leb 48 b && ltb b 58
+
+abbrev pub is_alpha_b : ℕ → Bool
+is_alpha_b b = (leb 65 b && ltb b 91) || (leb 97 b && ltb b 123)
+
+abbrev pub is_scheme_char_b : ℕ → Bool
+is_scheme_char_b b = is_alpha_b b || is_digit_b b || eqb b 43 || eqb b 45 || eqb b 46
+
+abbrev pub is_forbidden_b : ℕ → Bool
+is_forbidden_b b = ltb b 32 || eqb b 127
+
+abbrev pub is_control_b : ℕ → Bool
+is_control_b b = eqb b 13 || eqb b 10 || eqb b 0
+
+abbrev pub is_auth_delim_b : ℕ → Bool
+is_auth_delim_b b = eqb b 47 || eqb b 63 || eqb b 35
+
+-- ---------------------------------------------------------------------------
+-- Pure list helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub list_eq_nat : List ℕ → List ℕ → Bool
+list_eq_nat [] [] = true
+list_eq_nat [] (_ ∷ _) = false
+list_eq_nat (_ ∷ _) [] = false
+list_eq_nat (a ∷ xs) (b ∷ ys) = eqb a b && list_eq_nat xs ys
+
+abbrev pub ascii_sanitize : List ℕ → List ℕ
+ascii_sanitize [] = []
+ascii_sanitize (b ∷ bs) = cond (ltb b 128) b 63 ∷ ascii_sanitize bs
+
+abbrev pub filter_ascii : List ℕ → List ℕ
+filter_ascii [] = []
+filter_ascii (b ∷ bs) = cond (ltb b 128) (b ∷ filter_ascii bs) (filter_ascii bs)
+
+abbrev pub has_control_spec : List ℕ → Bool
+has_control_spec [] = false
+has_control_spec (b ∷ bs) = is_control_b b || has_control_spec bs
+
+abbrev pub has_forbidden_spec : List ℕ → Bool
+has_forbidden_spec [] = false
+has_forbidden_spec (b ∷ bs) = is_forbidden_b b || has_forbidden_spec bs
+
+-- Exact decimal digits of a `u16` (`v < 65536`).
+abbrev pub decimal_bytes : ℕ → List ℕ
+decimal_bytes v =
+  cond (ltb v 10) [ 48 + v ]
+    (cond (ltb v 100) [ 48 + v / 10, 48 + v % 10 ]
+      (cond (ltb v 1000) [ 48 + v / 100, 48 + (v / 10) % 10, 48 + v % 10 ]
+        (cond (ltb v 10000)
+          [ 48 + v / 1000, 48 + (v / 100) % 10, 48 + (v / 10) % 10, 48 + v % 10 ]
+          [ 48 + v / 10000, 48 + (v / 1000) % 10, 48 + (v / 100) % 10, 48 + (v / 10) % 10, 48 + v % 10 ])))
+
+-- Parse ASCII decimal `u16` from byte list.
+abbrev pub parse_u16_go : ℕ → List ℕ → Option ℕ
+parse_u16_go acc [] = Some acc
+parse_u16_go acc (b ∷ rest) =
+  cond (is_digit_b b)
+    (let next = acc * 10 + (b - 48) in
+     cond (leb next 65535) (parse_u16_go next rest) None)
+    None
+
+abbrev pub parse_u16_spec : List ℕ → Option ℕ
+parse_u16_spec [] = None
+parse_u16_spec (b ∷ rest) = parse_u16_go 0 (b ∷ rest)
+
+-- First index of `target` in `bs` (offset by `idx`).
+abbrev pub find_byte_go : ℕ → ℕ → List ℕ → Option ℕ
+find_byte_go _ _ [] = None
+find_byte_go target idx (b ∷ rest) =
+  cond (eqb b target) (Some idx) (find_byte_go target (idx + 1) rest)
+
+abbrev pub find_byte_spec : ℕ → List ℕ → Option ℕ
+find_byte_spec target bs = find_byte_go target 0 bs
+
+-- Last index of `target` in `bs`, carrying `best`.
+abbrev pub find_last_byte_go : ℕ → ℕ → Option ℕ → List ℕ → Option ℕ
+find_last_byte_go _ _ best [] = best
+find_last_byte_go target idx best (b ∷ rest) =
+  find_last_byte_go target (idx + 1) (cond (eqb b target) (Some idx) best) rest
+
+abbrev pub find_last_byte_spec : ℕ → List ℕ → Option ℕ
+find_last_byte_spec target bs = find_last_byte_go target 0 None bs
+
+-- First index in `bs` of `/`, `?`, or `#` (or `idx + length bs`).
+abbrev pub find_auth_end_go : ℕ → List ℕ → ℕ
+find_auth_end_go idx [] = idx
+find_auth_end_go idx (b ∷ rest) =
+  cond (is_auth_delim_b b) idx (find_auth_end_go (idx + 1) rest)
+
+-- First index in `bs` of `?` or `#` (or `idx + length bs`).
+abbrev pub find_qf_start_go : ℕ → List ℕ → ℕ
+find_qf_start_go idx [] = idx
+find_qf_start_go idx (b ∷ rest) =
+  cond (eqb b 63 || eqb b 35) idx (find_qf_start_go (idx + 1) rest)
+
+-- Scan scheme bytes until `:` (`58`).
+abbrev pub scan_scheme_go : ℕ → List ℕ → Result ℕ UrlErr
+scan_scheme_go _ [] = Err UrlErr.UEMissingScheme
+scan_scheme_go idx (b ∷ rest) =
+  cond (eqb b 58) (Ok idx)
+    (cond (is_scheme_char_b b) (scan_scheme_go (idx + 1) rest)
+      (Err UrlErr.UEInvalidSchemeChar))
+
+-- Index just past the last `/` (`47`), or `0` if none.
+abbrev pub last_slash_spec : List ℕ → ℕ
+last_slash_spec bs =
+  elim (find_last_byte_spec 47 bs) [
+    | None ↦ 0
+    | Some k ↦ k + 1
+  ]
+
+-- Split `bs` on delimiter byte `delim`, carrying current segment `cur`.
+abbrev pub split_scan : ℕ → List ℕ → List ℕ → List (List ℕ)
+split_scan _ cur [] = [ cur ]
+split_scan delim cur (b ∷ rest) =
+  cond (eqb b delim) (cur ∷ split_scan delim [] rest)
+    (split_scan delim (cur ++ [ b ]) rest)
+
+-- ---------------------------------------------------------------------------
+-- 1. default_port & 2. effective_port
+-- ---------------------------------------------------------------------------
+
+abbrev pub default_port_spec : List ℕ → Option ℕ
+default_port_spec s =
+  cond (list_eq_nat s [ 104, 116, 116, 112 ]) (Some 80)
+    (cond (list_eq_nat s [ 104, 116, 116, 112, 115 ]) (Some 443)
+      (cond (list_eq_nat s [ 119, 115 ]) (Some 80)
+        (cond (list_eq_nat s [ 119, 115, 115 ]) (Some 443)
+          (cond (list_eq_nat s [ 112, 111, 115, 116, 103, 114, 101, 115 ]) (Some 5432)
+            (cond (list_eq_nat s [ 114, 101, 100, 105, 115 ]) (Some 6379)
+              (cond (list_eq_nat s [ 102, 116, 112 ]) (Some 21)
+                (cond (list_eq_nat s [ 115, 115, 104 ]) (Some 22)
+                  None)))))))
+
+abbrev pub effective_port_spec : List ℕ → Option ℕ → Option ℕ
+effective_port_spec scheme port =
+  elim port [
+    | Some p ↦ Some p
+    | None ↦ default_port_spec scheme
+  ]
+
+-- ---------------------------------------------------------------------------
+-- 3. parse_url
+-- ---------------------------------------------------------------------------
+
+abbrev pub split_query_frag : List ℕ → ℕ → (Option ℕ × Option ℕ)
+split_query_frag bs start =
+  let tail = drop start bs in
+  let frag_rel = find_byte_spec 35 tail in
+  let frag_abs : Option ℕ = elim frag_rel [ | None ↦ None | Some f ↦ Some (start + f) ] in
+  let before_frag : List ℕ = elim frag_rel [ | None ↦ tail | Some f ↦ take f tail ] in
+  let query_rel = find_byte_spec 63 before_frag in
+  let query_abs : Option ℕ = elim query_rel [ | None ↦ None | Some q ↦ Some (start + q) ] in
+  (query_abs, frag_abs)
+
+abbrev pub parse_url_spec : List ℕ → Result UrlSpec UrlErr
+parse_url_spec bs =
+  let n = length bs in
+  cond (eqb n 0) (Err UrlErr.UEEmpty)
+    (cond (has_control_spec bs) (Err UrlErr.UEControlChar)
+      (cond (ltb n 2) (Err UrlErr.UEMissingScheme)
+        (cond (not (is_alpha_b (get_or bs 0 0))) (Err UrlErr.UEInvalidSchemeChar)
+          (elim (scan_scheme_go 0 bs) [
+            | Err e ↦ Err e
+            | Ok scheme_end ↦
+              cond (eqb scheme_end 0 || leb n (scheme_end + 1)) (Err UrlErr.UEMissingScheme)
+                (let i = scheme_end + 1 in
+                 cond (leb n (i + 1) || not (eqb (get_or bs i 0) 47) || not (eqb (get_or bs (i + 1) 0) 47))
+                   (Err UrlErr.UEMissingAuthority)
+                   (let auth_start = i + 2 in
+                    let auth_end = find_auth_end_go auth_start (drop auth_start bs) in
+                    let authority = between bs auth_start auth_end in
+                    cond (eqb (length authority) 0) (Err UrlErr.UEEmptyHost)
+                      (let split_hp : Result (List ℕ × Option ℕ) UrlErr =
+                         elim (find_last_byte_spec 58 authority) [
+                           | None ↦ Ok (authority, None)
+                           | Some c ↦
+                             let hb = take c authority in
+                             cond (eqb (length hb) 0) (Err UrlErr.UEEmptyHost)
+                               (elim (parse_u16_spec (drop (c + 1) authority)) [
+                                 | None ↦ Err UrlErr.UEInvalidPort
+                                 | Some p ↦ Ok (hb, Some p)
+                               ])
+                         ] in
+                       elim split_hp [
+                         | Err e ↦ Err e
+                         | Ok hp ↦
+                           let host_bytes = hp.0 in
+                           let port = hp.1 in
+                           cond (has_forbidden_spec host_bytes) (Err UrlErr.UEInvalidHostChar)
+                             (let qf = split_query_frag bs auth_end in
+                              let query_q = qf.0 in
+                              let frag_h = qf.1 in
+                              let path_end : ℕ = elim query_q [
+                                | Some q ↦ q
+                                | None ↦ elim frag_h [ | Some f ↦ f | None ↦ n ]
+                              ] in
+                              let q_str : Option (List ℕ) = elim query_q [
+                                | None ↦ None
+                                | Some q ↦
+                                  let qe : ℕ = elim frag_h [ | Some f ↦ f | None ↦ n ] in
+                                  Some (ascii_sanitize (between bs (q + 1) qe))
+                              ] in
+                              let f_str : Option (List ℕ) = elim frag_h [
+                                | None ↦ None
+                                | Some f ↦ Some (ascii_sanitize (between bs (f + 1) n))
+                              ] in
+                              Ok (record {
+                                scheme = ascii_sanitize (between bs 0 scheme_end);
+                                host = ascii_sanitize host_bytes;
+                                port = port;
+                                path = ascii_sanitize (between bs auth_end path_end);
+                                query = q_str;
+                                fragment = f_str;
+                              }))
+                       ])))
+          ]))))
+
+-- ---------------------------------------------------------------------------
+-- 4. normalize_path (RFC 3986 §5.2.4 dot-segment removal)
+-- ---------------------------------------------------------------------------
+
+abbrev pub norm_step : Bool → List (List ℕ) → List ℕ → List (List ℕ)
+norm_step abs st seg =
+  cond (eqb (length seg) 0) st
+    (cond (list_eq_nat seg [ 46 ]) st
+      (cond (list_eq_nat seg [ 46, 46 ])
+        (cond (ltb 0 (length st)) (take (length st - 1) st)
+          (cond abs st (st ++ [ seg ])))
+        (st ++ [ seg ])))
+
+abbrev pub fold_norm : Bool → List (List ℕ) → List (List ℕ) → List (List ℕ)
+fold_norm _ st [] = st
+fold_norm abs st (s ∷ rest) = fold_norm abs (norm_step abs st s) rest
+
+abbrev pub render_segs_go : Bool → Bool → List (List ℕ) → List ℕ
+render_segs_go _ _ [] = []
+render_segs_go abs is_first (s ∷ rest) =
+  (cond (abs || not is_first) [ 47 ] []) ++ filter_ascii s ++ render_segs_go abs false rest
+
+abbrev pub render_norm : Bool → List (List ℕ) → List ℕ
+render_norm abs [] = cond abs [ 47 ] []
+render_norm abs (s ∷ rest) = render_segs_go abs true (s ∷ rest)
+
+abbrev pub normalize_path_spec : List ℕ → List ℕ
+normalize_path_spec [] = []
+normalize_path_spec (b ∷ rest) =
+  let abs = eqb b 47 in
+  let body = cond abs rest (b ∷ rest) in
+  render_norm abs (fold_norm abs [] (split_scan 47 [] body))
+
+-- ---------------------------------------------------------------------------
+-- 5. format_url
+-- ---------------------------------------------------------------------------
+
+abbrev pub format_url_spec :
+    List ℕ → List ℕ → Option ℕ → List ℕ → Option (List ℕ) → Option (List ℕ) → List ℕ
+format_url_spec scheme host port path query fragment =
+  scheme
+  ++ [ 58, 47, 47 ]
+  ++ host
+  ++ (elim port [ | Some p ↦ 58 ∷ decimal_bytes p | None ↦ [] ])
+  ++ path
+  ++ (elim query [ | Some q ↦ 63 ∷ q | None ↦ [] ])
+  ++ (elim fragment [ | Some f ↦ 35 ∷ f | None ↦ [] ])
+
+-- ---------------------------------------------------------------------------
+-- 6. parse_query_pairs & 7. get_query_param
+-- ---------------------------------------------------------------------------
+
+abbrev pub split_pair_spec : List ℕ → (List ℕ × List ℕ)
+split_pair_spec pair =
+  elim (find_byte_spec 61 pair) [
+    | Some ep ↦ (ascii_sanitize (take ep pair), ascii_sanitize (drop (ep + 1) pair))
+    | None ↦ (ascii_sanitize pair, [])
+  ]
+
+abbrev pub parse_query_pairs_spec : List ℕ → List (List ℕ × List ℕ)
+parse_query_pairs_spec [] = []
+parse_query_pairs_spec (b ∷ rest) = map split_pair_spec (split_scan 38 [] (b ∷ rest))
+
+abbrev pub match_param_spec : List ℕ → List ℕ → Option (List ℕ)
+match_param_spec seg key =
+  elim (find_byte_spec 61 seg) [
+    | Some ep ↦ cond (list_eq_nat (take ep seg) key) (Some (ascii_sanitize (drop (ep + 1) seg))) None
+    | None ↦ cond (list_eq_nat seg key) (Some []) None
+  ]
+
+abbrev pub find_param_spec : List ℕ → List (List ℕ) → Option (List ℕ)
+find_param_spec _ [] = None
+find_param_spec key (s ∷ rest) =
+  elim (match_param_spec s key) [
+    | Some v ↦ Some v
+    | None ↦ find_param_spec key rest
+  ]
+
+abbrev pub get_query_param_spec : List ℕ → List ℕ → Option (List ℕ)
+get_query_param_spec [] _ = None
+get_query_param_spec (b ∷ rest) key = find_param_spec key (split_scan 38 [] (b ∷ rest))
+
+-- ---------------------------------------------------------------------------
+-- 8. resolve_relative
+-- ---------------------------------------------------------------------------
+
+abbrev pub has_scheme_prefix_spec : List ℕ → Bool
+has_scheme_prefix_spec bs =
+  cond (ltb (length bs) 2) false
+    (cond (not (is_alpha_b (get_or bs 0 0))) false
+      (elim (scan_scheme_go 0 bs) [ | Ok _ ↦ true | Err _ ↦ false ]))
+
+abbrev pub resolve_relative_spec :
+    List ℕ → List ℕ → Option ℕ → List ℕ → List ℕ → Result UrlSpec UrlErr
+resolve_relative_spec base_scheme base_host base_port base_path rel =
+  cond (eqb (length rel) 0) (Err UrlErr.UEEmpty)
+    (cond (has_scheme_prefix_spec rel) (parse_url_spec rel)
+      (let qf = split_query_frag rel 0 in
+       let query_q = qf.0 in
+       let frag_h = qf.1 in
+       let path_end : ℕ = elim query_q [
+         | Some q ↦ q
+         | None ↦ elim frag_h [ | Some f ↦ f | None ↦ length rel ]
+       ] in
+       let rel_path = take path_end rel in
+       let merged =
+         cond (eqb (length rel_path) 0) base_path
+           (cond (eqb (get_or rel_path 0 0) 47)
+             (normalize_path_spec rel_path)
+             (normalize_path_spec (take (last_slash_spec base_path) base_path ++ rel_path))) in
+       let q_str : Option (List ℕ) = elim query_q [
+         | None ↦ None
+         | Some q ↦
+           let qe : ℕ = elim frag_h [ | Some f ↦ f | None ↦ length rel ] in
+           Some (ascii_sanitize (between rel (q + 1) qe))
+       ] in
+       let f_str : Option (List ℕ) = elim frag_h [
+         | None ↦ None
+         | Some f ↦ Some (ascii_sanitize (between rel (f + 1) (length rel)))
+       ] in
+       Ok (record {
+         scheme = base_scheme;
+         host = base_host;
+         port = base_port;
+         path = merged;
+         query = q_str;
+         fragment = f_str;
+       })))

@@ -1,34 +1,137 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, ◌≥◌, ◌+◌, Some, None
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.url.specs use
+    ascii_sanitize, filter_ascii, find_auth_end_go, find_byte_go,
+    find_byte_spec, find_last_byte_go, find_last_byte_spec, find_param_spec,
+    fold_norm, has_control_spec, has_forbidden_spec, list_eq_nat,
+    parse_u16_go, parse_u16_spec, render_segs_go, scan_scheme_go,
+    split_pair_spec, split_scan
+from RattleGenerated.Prelude use
+    None, Some, ThisTarget, [], eqb, true, ⊤, ◌≡◌
+from native.List use drop, get_elem?, length, take
+from std.List use map, ◌++◌
+
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
-from Rattle.url.crate.given use ascii_slice_to_string-given, push_decimal-given, last_slash-given, parse_url_query_start-given, parse_query_pairs-given
-from native.List use length
+from Rattle.url.crate.given use
+    ascii_slice_to_string-given, bytes_eq-given, concat_bytes-given,
+    find_auth_end-given, find_byte-given, find_last_byte-given,
+    get_query_param-given, has_control-given, has_forbidden-given,
+    normalize_bytes-given, parse_query_pairs-given, parse_u16-given,
+    push_filter_ascii-given, scan_scheme-given
+
+abbrev pub bytes_eq : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-i = λ now.
+    list_eq_nat (drop now.i now.a.now) (drop now.i now.b.now)
+    ≡ list_eq_nat now.a.now now.b.now;
+}
+
+abbrev pub has_control : has_control-given {𝓁, _}
+has_control = record {
+  loop-i = λ now.
+    has_control_spec (drop now.i now.s.now) ≡ has_control_spec now.s.now;
+}
+
+abbrev pub has_forbidden : has_forbidden-given {𝓁, _}
+has_forbidden = record {
+  loop-i = λ now.
+    has_forbidden_spec (drop now.i now.bs.now) ≡ has_forbidden_spec now.bs.now;
+}
+
+abbrev pub find_byte : find_byte-given {𝓁, _}
+find_byte = record {
+  loop-i = λ now.
+    find_byte_go now.target now.i (drop now.i now.bs.now)
+    ≡ find_byte_spec now.target now.bs.now;
+}
+
+abbrev pub find_last_byte : find_last_byte-given {𝓁, _}
+find_last_byte = record {
+  loop-i = λ now.
+    (find_last_byte_go now.target now.i now.best (drop now.i now.bs.now)
+     ≡ find_last_byte_spec now.target now.bs.now)
+    × elim now.best [ | Some k ↦ k < length now.bs.now | None ↦ ⊤ ];
+}
+
+abbrev pub find_auth_end : find_auth_end-given {𝓁, _}
+find_auth_end = record {
+  loop-k = λ now.
+    find_auth_end_go now.k (drop now.k now.bs.now)
+    ≡ find_auth_end_go now.start (drop now.start now.bs.now);
+}
+
+abbrev pub scan_scheme : scan_scheme-given {𝓁, _}
+scan_scheme = record {
+  loop-k = λ now.
+    scan_scheme_go now.k (drop now.k now.bs.now)
+    ≡ scan_scheme_go 0 now.bs.now;
+}
+
+abbrev pub parse_u16 : parse_u16-given {𝓁, _}
+parse_u16 = record {
+  loop-i = λ now.
+    (now.acc ≤ 65535)
+    × (parse_u16_go now.acc (drop now.i now.s.now) ≡ parse_u16_spec now.s.now);
+}
 
 abbrev pub ascii_slice_to_string : ascii_slice_to_string-given {𝓁, _}
 ascii_slice_to_string = record {
-  loop-i = λ now. length now.out ≡ now.i;
+  loop-i = λ now.
+    (length now.out ≡ now.i)
+    × (now.out ++ ascii_sanitize (drop now.i now.bs.now) ≡ ascii_sanitize now.bs.now);
+}
+
+abbrev pub push_filter_ascii : push_filter_ascii-given {𝓁, _}
+push_filter_ascii = record {
+  loop-i = λ now.
+    now.out.old ++ filter_ascii (drop now.i now.bs.now)
+    ≡ now.args.out.old ++ filter_ascii now.bs.now;
+}
+
+abbrev pub normalize_bytes : normalize_bytes-given {𝓁, _}
+normalize_bytes = record {
+  loop-i = λ now.
+    (now.seg_start ≤ now.i)
+    × ((k : ℕ) → k < length now.stack →
+        elim (get_elem? now.stack k) [
+          | None ↦ ⊥
+          | Some r ↦ (r.0 ≤ r.1) × (r.1 ≤ length now.body.now)
+        ])
+    × (fold_norm now.absolute
+         (map (λ r. between now.body.now r.0 r.1) now.stack)
+         (split_scan 47 (between now.body.now now.seg_start now.i) (drop now.i now.body.now))
+       ≡ fold_norm now.absolute [] (split_scan 47 [] now.body.now));
+  loop-k = λ now.
+    now.out
+    ++ render_segs_go now.absolute (eqb now.k 0)
+         (drop now.k (map (λ r. between now.body.now r.0 r.1) now.stack))
+    ≡ render_segs_go now.absolute true (map (λ r. between now.body.now r.0 r.1) now.stack);
 }
 
 abbrev pub parse_query_pairs : parse_query_pairs-given {𝓁, _}
 parse_query_pairs = record {
-  loop-i = λ now. length now.pairs ≤ now.i;
+  loop-i = λ now.
+    (now.start ≤ now.i)
+    × (now.pairs
+       ++ map split_pair_spec
+            (split_scan 38 (between now.bs.now now.start now.i) (drop now.i now.bs.now))
+       ≡ map split_pair_spec (split_scan 38 [] now.bs.now));
 }
 
-abbrev pub last_slash : last_slash-given {𝓁, _}
-last_slash = record {
-  loop-i = λ now. now.idx ≤ now.i;
+abbrev pub get_query_param : get_query_param-given {𝓁, _}
+get_query_param = record {
+  loop-i = λ now.
+    (now.start ≤ now.i)
+    × (find_param_spec now.kb.now
+         (split_scan 38 (between now.bs.now now.start now.i) (drop now.i now.bs.now))
+       ≡ find_param_spec now.kb.now (split_scan 38 [] now.bs.now));
 }
 
-abbrev pub parse_url_query_start : parse_url_query_start-given {𝓁, _}
-parse_url_query_start = record {
-  loop-k = λ now. elim now.qs [ | Some k ↦ k ≤ length now.relative.now | None ↦ ⊤ ];
-}
-
-abbrev pub push_decimal : push_decimal-given {𝓁, _}
-push_decimal = record {
-  loop-i = λ now. length now.out.old ≡ length now.args.out.old;
-  loop-j = λ now. length now.out.old ≥ length now.args.out.old + 1;
+abbrev pub concat_bytes : concat_bytes-given {𝓁, _}
+concat_bytes = record {
+  loop-i = λ now. now.out ≡ take now.i now.a.now;
+  loop-j = λ now. now.out ≡ now.a.now ++ take now.j now.b.now;
 }
