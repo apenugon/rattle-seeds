@@ -1,4 +1,906 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌⊎◌
+
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Numbers.Simd use all_set, none_set, test_bit-bitmask
+from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.core.specs.Numbers.Simd use all as simd_all, any as simd_any, bitmask, bools, get_or, replicate
+from Rattle.utf8.crate.needs use
+  is_ascii-returns-then-len-eq0-goal,
+  is_ascii-returns-then-any-goal,
+  is_ascii-loop-c-preserved-goal,
+  is_ascii-returns-then-any-2-goal,
+  is_ascii-loop-c-2-preserved-goal,
+  is_ascii-returns-then-input-ge128-goal,
+  is_ascii-returns-goal,
+  valid_utf8_prefix_len-returns-then-len-eq0-goal,
+  valid_utf8_prefix_len-returns-then-i-len-goal,
+  valid_utf8_prefix_len-loop-iter-preserved-goal,
+  valid_utf8_prefix_len-loop-iter-preserved-2-goal,
+  valid_utf8_prefix_len-returns-then-len-lt2-goal,
+  valid_utf8_prefix_len-returns-then-b1-ne128-goal,
+  valid_utf8_prefix_len-returns-then-len-lt3-goal,
+  valid_utf8_prefix_len-returns-then-b2-ne128-goal,
+  valid_utf8_prefix_len-returns-then-not-b1_ok-goal,
+  valid_utf8_prefix_len-returns-then-len-lt4-goal,
+  valid_utf8_prefix_len-returns-then-b3-ne128-goal,
+  valid_utf8_prefix_len-returns-then-not-b1_ok-2-goal,
+  valid_utf8_prefix_len-returns-else-b0-ge240-goal,
+  valid_utf8_prefix_len-loop-iter-preserved-3-goal,
+  valid_utf8_prefix_len-returns-goal,
+  is_valid_utf8-returns-then-is_ascii-goal,
+  count_chars-returns-then-len-eq0-goal,
+  count_chars-loop-c-init-goal,
+  count_chars-loop-c-preserved-goal,
+  count_chars-loop-c-2-preserved-goal,
+  count_chars-loop-p-preserved-goal,
+  count_chars-returns-goal
+from Rattle.utf8.specs use
+  byte_at, is_cont_byte, utf8_valid_2, utf8_valid_3, utf8_valid_4,
+  is_ascii_list, valid_utf8_prefix, is_valid_utf8_spec, count_chars_spec
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+  bit_and-div-two-pow, bit_or-div-two-pow, eq_of_test_bit-eq,
+  test_bit, test_bit_def, test_bit-bit_and, test_bit-bit_or,
+  test_bit-div-two-pow, test_bit-mul-two-pow, test_bit_of_lt-two-pow, test_bit-two-pow, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, length-zip_with, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ── Control-Flow & Bitwise Byte Lemmas ───────────────────────────────────────
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt {P} a b f g = split_lt_go {P = P} a b (ltb a b) refl f g
+
+byte_bitor_lt256 : (a b : ℕ) → (a < 256) → (b < 256) → bit_or a b < 256
+byte_bitor_lt256 a b ha hb =
+  let hd = bit_or-div-two-pow 8 a b in
+  grind_qf
+
+-- For bytes `< 256`: `bit_or a b < 128 ↔ a < 128 ∧ b < 128`.
+byte_bitor_hi_bit : (a b : ℕ) → (a < 256) → (b < 256)
+  → (bit_or a b / 128 ≡ bit_or (a / 128) (b / 128))
+    × (bit_or a b < 128 → (a < 128) × (b < 128))
+    × (128 ≤ bit_or a b → (128 ≤ a) ⊎ (128 ≤ b))
+byte_bitor_hi_bit a b ha hb =
+  let hd = bit_or-div-two-pow 7 a b in
+  -- a / 128 in {0, 1}, b / 128 in {0, 1}; bit_or 0 0 = 0, bit_or 0 1 = 1, bit_or 1 0 = 1, bit_or 1 1 = 1!
+  let h0 : (bit_or a b / 128 ≡ 0) → (a < 128) × (b < 128) = λ hz.
+    split_lt a 128
+      (λ ha1. split_lt b 128 (λ hb1. (ha1, hb1)) (λ hb2. grind_qf))
+      (λ ha2. split_lt b 128 (λ hb1. grind_qf) (λ hb2. grind_qf))
+  in
+  let h1 : (128 ≤ bit_or a b) → (128 ≤ a) ⊎ (128 ≤ b) = λ hge.
+    split_lt a 128
+      (λ ha1. split_lt b 128 (λ hb1. grind_qf) (λ hb2. inr hb2))
+      (λ ha2. inl ha2)
+  in
+  (grind_qf, λ hlt. h0 (grind_qf), h1)
+
+-- For bytes `< 256`: `(b & 0x80) == 0 ↔ b < 128`.
+byte_and80_zero : (b : ℕ) → (b < 256) → (bit_and b 128 ≡ 0 → b < 128) × (b < 128 → bit_and b 128 ≡ 0)
+byte_and80_zero b hb =
+  let hd = bit_and-div-two-pow 7 b 128 in
+  ( λ hz. split_lt b 128 (λ h. h) (λ hge. grind_qf)
+  , λ hlt. eq_of_test_bit-eq (bit_and b 128) 0 (λ i.
+      let ha = test_bit-bit_and b 128 i in
+      let hz = zero-test_bit i in
+      let h128 = test_bit-two-pow 7 i in
+      split_lt i 7 (λ h. grind_qf) (λ hge. let hb0 = test_bit_of_lt-two-pow 7 b i (grind_qf) hge in grind_qf))
+  )
+
+-- For bytes `< 256`: `(b & 0xC0) == 0x80 ↔ is_cont_byte b` (`128 ≤ b ∧ b ≤ 191`).
+byte_andc0_eq80 : (b : ℕ) → (b < 256) → eqb (bit_and b 192) 128 ≡ is_cont_byte b
+byte_andc0_eq80 b hb =
+  let heq : bit_and b 192 ≡ (b / 64) * 64 = eq_of_test_bit-eq (bit_and b 192) ((b / 64) * 64) (λ i.
+    let ha = test_bit-bit_and b 192 i in
+    let hm1 = test_bit-mul-two-pow 6 3 i in
+    let hm2 = test_bit-mul-two-pow 6 (b / 64) i in
+    split_lt i 6 (λ h. grind_qf) (λ hge6.
+      let hdiv = test_bit-div-two-pow 6 b (i - 6) in
+      split_lt i 8 (λ hlt8.
+        let t6 = test_bit_def 3 0 in
+        let t7 = test_bit_def 3 1 in
+        split_lt i 7 (λ h6. grind_qf) (λ h7. grind_qf))
+      (λ hge8.
+        let hb0 = test_bit_of_lt-two-pow 8 b i (grind_qf) hge8 in
+        grind_qf)))
+  in
+  split_lt b 64 (λ h. grind_qf)
+    (λ h1. split_lt b 128 (λ h. grind_qf)
+      (λ h2. split_lt b 192 (λ h. grind_qf) (λ h3. grind_qf)))
+
+-- ── List & Slice Lemmas ──────────────────────────────────────────────────────
+
+take_zero : (xs : List ℕ) → take 0 xs ≡ []
+take_zero [] = grind_qf
+take_zero (x ∷ xs) = grind_qf
+
+take_all_eq : (xs : List ℕ) → (n : ℕ) → (n ≡ length xs) → take n xs ≡ xs
+take_all_eq [] zero h = grind_qf
+take_all_eq [] (suc n) h = grind_qf
+take_all_eq (x ∷ xs) zero h = grind_qf
+take_all_eq (x ∷ xs) (suc n) h =
+  let ih = take_all_eq xs n (grind_qf) in
+  grind_qf
+
+take_chunk_add : (xs : List ℕ) → (n m : ℕ)
+  → take (n + m) xs ≡ take n xs ++ take m (drop n xs)
+take_chunk_add [] zero m = grind_qf
+take_chunk_add [] (suc n) m =
+  let ih = take_chunk_add [] n m in
+  grind_qf
+take_chunk_add (x ∷ xs) zero m = grind_qf
+take_chunk_add (x ∷ xs) (suc n) m =
+  let ih = take_chunk_add xs n m in
+  grind_qf
+
+take_succ_at : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → take (n + 1) xs ≡ take n xs ++ (b ∷ [])
+take_succ_at [] n b h = grind_qf
+take_succ_at (x ∷ xs) zero b h = grind_qf
+take_succ_at (x ∷ xs) (suc n) b h =
+  let ih = take_succ_at xs n b (grind_qf) in
+  grind_qf
+
+drop_add : (m n : ℕ) → (xs : List ℕ) → drop m (drop n xs) ≡ drop (n + m) xs
+drop_add m zero xs = grind_qf
+drop_add m (suc n) [] = grind_qf
+drop_add m (suc n) (x ∷ xs) =
+  let ih = drop_add m n xs in
+  grind_qf
+
+drop_all_nil : (xs : List ℕ) → (n : ℕ) → (length xs ≤ n) → drop n xs ≡ []
+drop_all_nil [] n h = grind_qf
+drop_all_nil (x ∷ xs) zero h = grind_qf
+drop_all_nil (x ∷ xs) (suc n) h = drop_all_nil xs n (grind_qf)
+
+drop_at_cons : (xs : List ℕ) → (n b : ℕ) → (get_elem? xs n ≡ some b)
+  → drop n xs ≡ b ∷ drop (n + 1) xs
+drop_at_cons [] n b h = grind_qf
+drop_at_cons (x ∷ xs) zero b h = grind_qf
+drop_at_cons (x ∷ xs) (suc n) b h =
+  let ih = drop_at_cons xs n b (grind_qf) in
+  grind_qf
+
+get_elem_drop : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → get_elem? (drop n xs) k ≡ get_elem? xs (n + k)
+get_elem_drop zero xs k = grind_qf
+get_elem_drop (suc n) [] k = grind_qf
+get_elem_drop (suc n) (x ∷ xs) k =
+  let ih = get_elem_drop n xs k in
+  grind_qf
+
+get_elem_take : (n : ℕ) → (xs : List ℕ) → (k : ℕ) → (k < n) → get_elem? (take n xs) k ≡ get_elem? xs k
+get_elem_take zero xs k hk = grind_qf
+get_elem_take (suc n) [] k hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) zero hk = grind_qf
+get_elem_take (suc n) (x ∷ xs) (suc k) hk = get_elem_take n xs k (grind_qf)
+
+len_take : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+len_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+take_take_eq : (n : ℕ) → (xs : List ℕ) → (n ≤ length xs) → take n (take n xs) ≡ take n xs
+take_take_eq n xs h =
+  let lt = len_take n xs h in
+  take_all_eq (take n xs) n (grind_qf)
+
+elem_of_lt : (xs : List ℕ) → (i : ℕ) → (i < length xs) → get_elem? xs i ≡ some (get_or xs i 0)
+elem_of_lt [] i h = grind_qf
+elem_of_lt (x ∷ xs) zero h = grind_qf
+elem_of_lt (x ∷ xs) (suc i) h = elem_of_lt xs i (grind_qf)
+
+get_or_of_elem_bool : (ms : List Bool) → (i : ℕ) → (v : Bool)
+  → (get_elem? ms i ≡ some v) → get_or ms i false ≡ v
+get_or_of_elem_bool [] i v h = grind_qf
+get_or_of_elem_bool (m ∷ ms) zero v h = grind_qf
+get_or_of_elem_bool (m ∷ ms) (suc i) v h = get_or_of_elem_bool ms i v (grind_qf)
+
+get_elem_zip_with_eq : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B)
+  → (k : ℕ) → (a : A) → (b : B)
+  → (get_elem? xs k ≡ some a) → (get_elem? ys k ≡ some b)
+  → get_elem? (zip_with f xs ys) k ≡ some (f a b)
+unfolding zip_with
+get_elem_zip_with_eq f [] ys k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) [] k a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) zero a b hx hy = grind_qf
+get_elem_zip_with_eq f (x ∷ xs) (y ∷ ys) (suc k) a b hx hy =
+  get_elem_zip_with_eq f xs ys k a b (grind_qf) (grind_qf)
+
+get_elem_map : {A B : Type 0} → (f : A → B) → (xs : List A) → (k : ℕ) → (a : A)
+  → (get_elem? xs k ≡ some a) → get_elem? (map f xs) k ≡ some (f a)
+get_elem_map f [] k a h = grind_qf
+get_elem_map f (x ∷ xs) zero a h = grind_qf
+get_elem_map f (x ∷ xs) (suc k) a h = get_elem_map f xs k a (grind_qf)
+
+get_elem_replicate : (n x k : ℕ) → (k < n) → get_elem? (replicate n x) k ≡ some x
+get_elem_replicate n x k hk =
+  let h = at_replicate n k x hk in
+  grind_qf
+
+-- ── `is_ascii` Characterization & SIMD Lemmas ────────────────────────────────
+
+is_ascii_of_all_lt : (xs : List ℕ) → ((i : ℕ) → i < length xs → byte_at xs i < 128) → is_ascii_list xs ≡ true
+unfolding is_ascii_list
+is_ascii_of_all_lt [] h = grind_qf
+is_ascii_of_all_lt (x ∷ xs) h =
+  let h0 = h 0 (grind_qf) in
+  let ih = is_ascii_of_all_lt xs (λ i hi. h (suc i) (grind_qf)) in
+  grind_qf
+
+is_ascii_false_of_ge : (xs : List ℕ) → (i : ℕ) → (i < length xs) → (128 ≤ byte_at xs i) → is_ascii_list xs ≡ false
+unfolding is_ascii_list
+is_ascii_false_of_ge [] i hi hge = grind_qf
+is_ascii_false_of_ge (x ∷ xs) zero hi hge = grind_qf
+is_ascii_false_of_ge (x ∷ xs) (suc i) hi hge =
+  let ih = is_ascii_false_of_ge xs i (grind_qf) hge in
+  grind_qf
+
+any_exists_true : (ms : List Bool) → (simd_any ms ≡ true) → (k : ℕ) × (k < length ms) × (get_elem? ms k ≡ some true)
+any_exists_true [] h = grind_qf
+any_exists_true (true ∷ ms) h = (0, grind_qf, grind_qf)
+any_exists_true (false ∷ ms) h =
+  let r = any_exists_true ms (grind_qf) in
+  (suc r.0, grind_qf, grind_qf)
+
+-- Extract exact lane values for `is_ascii` 256-byte OR-tree.
+pub is_ascii-returns-then-len-eq0 : is_ascii-returns-then-len-eq0-goal {𝓁}
+unfolding is_ascii_list
+is_ascii-returns-then-len-eq0 known =
+  let h = take_all_eq known.args.input.now 0 (grind_qf) in
+  let t = take_zero known.args.input.now in
+  grind_qf
+
+pub is_ascii-returns-then-any : is_ascii-returns-then-any-goal {𝓁}
+is_ascii-returns-then-any known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let lge = length-zip_with leb known.splat-hi.result known.bitor-combined.result in
+  let w = any_exists_true (bools known.simd_ge.result) (grind_qf) in
+  let k = w.0 in
+  let hk : k < 32 = grind_qf in
+  let d1 = drop_add 32 pos inp in let d2 = drop_add 32 (pos + 32) inp in
+  let d3 = drop_add 32 (pos + 64) inp in let d4 = drop_add 32 (pos + 96) inp in
+  let d5 = drop_add 32 (pos + 128) inp in let d6 = drop_add 32 (pos + 160) inp in let d7 = drop_add 32 (pos + 192) inp in
+  let ld0 = len_drop pos inp in let ld1 = len_drop (pos + 32) inp in let ld2 = len_drop (pos + 64) inp in let ld3 = len_drop (pos + 96) inp in
+  let ld4 = len_drop (pos + 128) inp in let ld5 = len_drop (pos + 160) inp in let ld6 = len_drop (pos + 192) inp in let ld7 = len_drop (pos + 224) inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in let t1 = take_take_eq 32 (drop (pos + 32) inp) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) inp) (grind_qf) in let t3 = take_take_eq 32 (drop (pos + 96) inp) (grind_qf) in
+  let t4 = take_take_eq 32 (drop (pos + 128) inp) (grind_qf) in let t5 = take_take_eq 32 (drop (pos + 160) inp) (grind_qf) in
+  let t6 = take_take_eq 32 (drop (pos + 192) inp) (grind_qf) in let t7 = take_take_eq 32 (drop (pos + 224) inp) (grind_qf) in
+  let x0 = get_or known.from_slice.result k 0 in let x1 = get_or known.from_slice-2.result k 0 in
+  let x2 = get_or known.from_slice-3.result k 0 in let x3 = get_or known.from_slice-4.result k 0 in
+  let x4 = get_or known.from_slice-5.result k 0 in let x5 = get_or known.from_slice-6.result k 0 in
+  let x6 = get_or known.from_slice-7.result k 0 in let x7 = get_or known.from_slice-8.result k 0 in
+  let e0 = elem_of_lt known.from_slice.result k (grind_qf) in let e1 = elem_of_lt known.from_slice-2.result k (grind_qf) in
+  let e2 = elem_of_lt known.from_slice-3.result k (grind_qf) in let e3 = elem_of_lt known.from_slice-4.result k (grind_qf) in
+  let e4 = elem_of_lt known.from_slice-5.result k (grind_qf) in let e5 = elem_of_lt known.from_slice-6.result k (grind_qf) in
+  let e6 = elem_of_lt known.from_slice-7.result k (grind_qf) in let e7 = elem_of_lt known.from_slice-8.result k (grind_qf) in
+  let ea = get_elem_zip_with_eq bit_or known.from_slice.result known.from_slice-2.result k x0 x1 e0 e1 in
+  let eb = get_elem_zip_with_eq bit_or known.from_slice-3.result known.from_slice-4.result k x2 x3 e2 e3 in
+  let ed = get_elem_zip_with_eq bit_or known.from_slice-5.result known.from_slice-6.result k x4 x5 e4 e5 in
+  let ee = get_elem_zip_with_eq bit_or known.from_slice-7.result known.from_slice-8.result k x6 x7 e6 e7 in
+  let eab = get_elem_zip_with_eq bit_or known.bitor-a.result known.bitor-b.result k (bit_or x0 x1) (bit_or x2 x3) (grind_qf) (grind_qf) in
+  let ede = get_elem_zip_with_eq bit_or known.bitor-d.result known.bitor-e.result k (bit_or x4 x5) (bit_or x6 x7) (grind_qf) (grind_qf) in
+  let ecomb = get_elem_zip_with_eq bit_or known.bitor.result known.bitor-2.result k (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7)) (grind_qf) (grind_qf) in
+  let r128 = get_elem_replicate 32 128 k hk in
+  let ege = get_elem_zip_with_eq leb known.splat-hi.result known.bitor-combined.result k 128 (bit_or (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7))) (grind_qf) (grind_qf) in
+  let r0 = known.from_slice.range-lanes k hk in let r1 = known.from_slice-2.range-lanes k hk in
+  let r2 = known.from_slice-3.range-lanes k hk in let r3 = known.from_slice-4.range-lanes k hk in
+  let r4 = known.from_slice-5.range-lanes k hk in let r5 = known.from_slice-6.range-lanes k hk in
+  let r6 = known.from_slice-7.range-lanes k hk in let r7 = known.from_slice-8.range-lanes k hk in
+  let ra = known.bitor-a.range-lanes k hk in let rb = known.bitor-b.range-lanes k hk in
+  let rd = known.bitor-d.range-lanes k hk in let re = known.bitor-e.range-lanes k hk in
+  let rab = known.bitor.range-lanes k hk in let rde = known.bitor-2.range-lanes k hk in
+  let lt01 = byte_bitor_lt256 x0 x1 r0 r1 in let lt23 = byte_bitor_lt256 x2 x3 r2 r3 in
+  let lt45 = byte_bitor_lt256 x4 x5 r4 r5 in let lt67 = byte_bitor_lt256 x6 x7 r6 r7 in
+  let ltab = byte_bitor_lt256 (bit_or x0 x1) (bit_or x2 x3) lt01 lt23 in
+  let ltde = byte_bitor_lt256 (bit_or x4 x5) (bit_or x6 x7) lt45 lt67 in
+  let c_top = (byte_bitor_hi_bit (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7)) ltab ltde).2 (grind_qf) in
+  let mk_false : (off x : ℕ) → (off + 32 ≤ length inp) → (get_elem? (take 32 (drop off inp)) k ≡ some x) → (128 ≤ x) → false ≡ is_ascii_list inp = λ off x hoff hx hge.
+    let gt = get_elem_take 32 (drop off inp) k hk in
+    let gd = get_elem_drop off inp k in
+    let hf = is_ascii_false_of_ge inp (off + k) (grind_qf) (grind_qf) in
+    grind_qf
+  in
+  elim c_top [
+    | inl h_ab ↦
+        elim ((byte_bitor_hi_bit (bit_or x0 x1) (bit_or x2 x3) (grind_qf) (grind_qf)).2 h_ab) [
+          | inl h_a ↦ elim ((byte_bitor_hi_bit x0 x1 (grind_qf) (grind_qf)).2 h_a) [
+              | inl h0 ↦ mk_false pos x0 (grind_qf) (grind_qf) h0
+              | inr h1 ↦ mk_false (pos + 32) x1 (grind_qf) (grind_qf) h1 ]
+          | inr h_b ↦ elim ((byte_bitor_hi_bit x2 x3 (grind_qf) (grind_qf)).2 h_b) [
+              | inl h2 ↦ mk_false (pos + 64) x2 (grind_qf) (grind_qf) h2
+              | inr h3 ↦ mk_false (pos + 96) x3 (grind_qf) (grind_qf) h3 ] ]
+    | inr h_de ↦
+        elim ((byte_bitor_hi_bit (bit_or x4 x5) (bit_or x6 x7) (grind_qf) (grind_qf)).2 h_de) [
+          | inl h_d ↦ elim ((byte_bitor_hi_bit x4 x5 (grind_qf) (grind_qf)).2 h_d) [
+              | inl h4 ↦ mk_false (pos + 128) x4 (grind_qf) (grind_qf) h4
+              | inr h5 ↦ mk_false (pos + 160) x5 (grind_qf) (grind_qf) h5 ]
+          | inr h_e ↦ elim ((byte_bitor_hi_bit x6 x7 (grind_qf) (grind_qf)).2 h_e) [
+              | inl h6 ↦ mk_false (pos + 192) x6 (grind_qf) (grind_qf) h6
+              | inr h7 ↦ mk_false (pos + 224) x7 (grind_qf) (grind_qf) h7 ] ]
+  ]
+
+pub is_ascii-loop-c-preserved : is_ascii-loop-c-preserved-goal {𝓁}
+is_ascii-loop-c-preserved known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let d1 = drop_add 32 pos inp in let d2 = drop_add 32 (pos + 32) inp in
+  let d3 = drop_add 32 (pos + 64) inp in let d4 = drop_add 32 (pos + 96) inp in
+  let d5 = drop_add 32 (pos + 128) inp in let d6 = drop_add 32 (pos + 160) inp in let d7 = drop_add 32 (pos + 192) inp in
+  let ld0 = len_drop pos inp in let ld1 = len_drop (pos + 32) inp in let ld2 = len_drop (pos + 64) inp in let ld3 = len_drop (pos + 96) inp in
+  let ld4 = len_drop (pos + 128) inp in let ld5 = len_drop (pos + 160) inp in let ld6 = len_drop (pos + 192) inp in let ld7 = len_drop (pos + 224) inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in let t1 = take_take_eq 32 (drop (pos + 32) inp) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) inp) (grind_qf) in let t3 = take_take_eq 32 (drop (pos + 96) inp) (grind_qf) in
+  let t4 = take_take_eq 32 (drop (pos + 128) inp) (grind_qf) in let t5 = take_take_eq 32 (drop (pos + 160) inp) (grind_qf) in
+  let t6 = take_take_eq 32 (drop (pos + 192) inp) (grind_qf) in let t7 = take_take_eq 32 (drop (pos + 224) inp) (grind_qf) in
+  let hall : (k : ℕ) → k < 32 →
+      (byte_at inp (pos + k) < 128) × (byte_at inp (pos + 32 + k) < 128)
+      × (byte_at inp (pos + 64 + k) < 128) × (byte_at inp (pos + 96 + k) < 128)
+      × (byte_at inp (pos + 128 + k) < 128) × (byte_at inp (pos + 160 + k) < 128)
+      × (byte_at inp (pos + 192 + k) < 128) × (byte_at inp (pos + 224 + k) < 128) = λ k hk.
+    let x0 = get_or known.from_slice.result k 0 in let x1 = get_or known.from_slice-2.result k 0 in
+    let x2 = get_or known.from_slice-3.result k 0 in let x3 = get_or known.from_slice-4.result k 0 in
+    let x4 = get_or known.from_slice-5.result k 0 in let x5 = get_or known.from_slice-6.result k 0 in
+    let x6 = get_or known.from_slice-7.result k 0 in let x7 = get_or known.from_slice-8.result k 0 in
+    let e0 = elem_of_lt known.from_slice.result k (grind_qf) in let e1 = elem_of_lt known.from_slice-2.result k (grind_qf) in
+    let e2 = elem_of_lt known.from_slice-3.result k (grind_qf) in let e3 = elem_of_lt known.from_slice-4.result k (grind_qf) in
+    let e4 = elem_of_lt known.from_slice-5.result k (grind_qf) in let e5 = elem_of_lt known.from_slice-6.result k (grind_qf) in
+    let e6 = elem_of_lt known.from_slice-7.result k (grind_qf) in let e7 = elem_of_lt known.from_slice-8.result k (grind_qf) in
+    let ea = get_elem_zip_with_eq bit_or known.from_slice.result known.from_slice-2.result k x0 x1 e0 e1 in
+    let eb = get_elem_zip_with_eq bit_or known.from_slice-3.result known.from_slice-4.result k x2 x3 e2 e3 in
+    let ed = get_elem_zip_with_eq bit_or known.from_slice-5.result known.from_slice-6.result k x4 x5 e4 e5 in
+    let ee = get_elem_zip_with_eq bit_or known.from_slice-7.result known.from_slice-8.result k x6 x7 e6 e7 in
+    let eab = get_elem_zip_with_eq bit_or known.bitor-a.result known.bitor-b.result k (bit_or x0 x1) (bit_or x2 x3) (grind_qf) (grind_qf) in
+    let ede = get_elem_zip_with_eq bit_or known.bitor-d.result known.bitor-e.result k (bit_or x4 x5) (bit_or x6 x7) (grind_qf) (grind_qf) in
+    let ecomb = get_elem_zip_with_eq bit_or known.bitor.result known.bitor-2.result k (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7)) (grind_qf) (grind_qf) in
+    let r128 = get_elem_replicate 32 128 k hk in
+    let ege = get_elem_zip_with_eq leb known.splat-hi.result known.bitor-combined.result k 128 (bit_or (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7))) (grind_qf) (grind_qf) in
+    let hn = none_set (bools known.simd_ge.result) k (grind_qf) in
+    let hgo = get_or_of_elem_bool (bools known.simd_ge.result) k (leb 128 (bit_or (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7)))) (grind_qf) in
+    let r0 = known.from_slice.range-lanes k hk in let r1 = known.from_slice-2.range-lanes k hk in
+    let r2 = known.from_slice-3.range-lanes k hk in let r3 = known.from_slice-4.range-lanes k hk in
+    let r4 = known.from_slice-5.range-lanes k hk in let r5 = known.from_slice-6.range-lanes k hk in
+    let r6 = known.from_slice-7.range-lanes k hk in let r7 = known.from_slice-8.range-lanes k hk in
+    let ra = known.bitor-a.range-lanes k hk in let rb = known.bitor-b.range-lanes k hk in
+    let rd = known.bitor-d.range-lanes k hk in let re = known.bitor-e.range-lanes k hk in
+    let rab = known.bitor.range-lanes k hk in let rde = known.bitor-2.range-lanes k hk in
+    let lt01 = byte_bitor_lt256 x0 x1 r0 r1 in let lt23 = byte_bitor_lt256 x2 x3 r2 r3 in
+    let lt45 = byte_bitor_lt256 x4 x5 r4 r5 in let lt67 = byte_bitor_lt256 x6 x7 r6 r7 in
+    let ltab = byte_bitor_lt256 (bit_or x0 x1) (bit_or x2 x3) lt01 lt23 in
+    let ltde = byte_bitor_lt256 (bit_or x4 x5) (bit_or x6 x7) lt45 lt67 in
+    let htop = (byte_bitor_hi_bit (bit_or (bit_or x0 x1) (bit_or x2 x3)) (bit_or (bit_or x4 x5) (bit_or x6 x7)) ltab ltde).1 (grind_qf) in
+    let hab = (byte_bitor_hi_bit (bit_or x0 x1) (bit_or x2 x3) lt01 lt23).1 htop.0 in
+    let hde = (byte_bitor_hi_bit (bit_or x4 x5) (bit_or x6 x7) lt45 lt67).1 htop.1 in
+    let ha = (byte_bitor_hi_bit x0 x1 r0 r1).1 hab.0 in
+    let hb = (byte_bitor_hi_bit x2 x3 r2 r3).1 hab.1 in
+    let hd = (byte_bitor_hi_bit x4 x5 r4 r5).1 hde.0 in
+    let he = (byte_bitor_hi_bit x6 x7 r6 r7).1 hde.1 in
+    let g0 = get_elem_take 32 (drop pos inp) k hk in let dg0 = get_elem_drop pos inp k in
+    let g1 = get_elem_take 32 (drop (pos + 32) inp) k hk in let dg1 = get_elem_drop (pos + 32) inp k in
+    let g2 = get_elem_take 32 (drop (pos + 64) inp) k hk in let dg2 = get_elem_drop (pos + 64) inp k in
+    let g3 = get_elem_take 32 (drop (pos + 96) inp) k hk in let dg3 = get_elem_drop (pos + 96) inp k in
+    let g4 = get_elem_take 32 (drop (pos + 128) inp) k hk in let dg4 = get_elem_drop (pos + 128) inp k in
+    let g5 = get_elem_take 32 (drop (pos + 160) inp) k hk in let dg5 = get_elem_drop (pos + 160) inp k in
+    let g6 = get_elem_take 32 (drop (pos + 192) inp) k hk in let dg6 = get_elem_drop (pos + 192) inp k in
+    let g7 = get_elem_take 32 (drop (pos + 224) inp) k hk in let dg7 = get_elem_drop (pos + 224) inp k in
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+  in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c.invariant j (grind_qf))
+    (λ hge. split_lt j (pos + 32) (λ h0. let r = (hall (j - pos) (grind_qf)).0 in grind_qf)
+      (λ h0g. split_lt j (pos + 64) (λ h1. let r = (hall (j - (pos + 32)) (grind_qf)).1 in grind_qf)
+        (λ h1g. split_lt j (pos + 96) (λ h2. let r = (hall (j - (pos + 64)) (grind_qf)).2 in grind_qf)
+          (λ h2g. split_lt j (pos + 128) (λ h3. let r = (hall (j - (pos + 96)) (grind_qf)).3 in grind_qf)
+            (λ h3g. split_lt j (pos + 160) (λ h4. let r = (hall (j - (pos + 128)) (grind_qf)).4 in grind_qf)
+              (λ h4g. split_lt j (pos + 192) (λ h5. let r = (hall (j - (pos + 160)) (grind_qf)).5 in grind_qf)
+                (λ h5g. split_lt j (pos + 224) (λ h6. let r = (hall (j - (pos + 192)) (grind_qf)).6 in grind_qf)
+                  (λ h6g. let r = (hall (j - (pos + 224)) (grind_qf)).7 in grind_qf))))))))
+
+pub is_ascii-returns-then-any-2 : is_ascii-returns-then-any-2-goal {𝓁}
+is_ascii-returns-then-any-2 known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let lge = length-zip_with leb known.splat-hi.result known.from_slice-v.result in
+  let w = any_exists_true (bools known.simd_ge-2.result) (grind_qf) in
+  let k = w.0 in
+  let hk : k < 32 = grind_qf in
+  let ld = len_drop pos inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in
+  let x = get_or known.from_slice-v.result k 0 in
+  let ex = elem_of_lt known.from_slice-v.result k (grind_qf) in
+  let r128 = get_elem_replicate 32 128 k hk in
+  let ege = get_elem_zip_with_eq leb known.splat-hi.result known.from_slice-v.result k 128 x (grind_qf) ex in
+  let gt = get_elem_take 32 (drop pos inp) k hk in
+  let gd = get_elem_drop pos inp k in
+  let hf = is_ascii_false_of_ge inp (pos + k) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub is_ascii-loop-c-2-preserved : is_ascii-loop-c-2-preserved-goal {𝓁}
+is_ascii-loop-c-2-preserved known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in
+  λ j hj. split_lt j pos
+    (λ hlt. known.loop-c-2.invariant j (grind_qf))
+    (λ hge.
+      let k = j - pos in
+      let hk : k < 32 = grind_qf in
+      let x = get_or known.from_slice-v.result k 0 in
+      let ex = elem_of_lt known.from_slice-v.result k (grind_qf) in
+      let r128 = get_elem_replicate 32 128 k hk in
+      let ege = get_elem_zip_with_eq leb known.splat-hi.result known.from_slice-v.result k 128 x (grind_qf) ex in
+      let hn = none_set (bools known.simd_ge-2.result) k (grind_qf) in
+      let hgo = get_or_of_elem_bool (bools known.simd_ge-2.result) k (leb 128 x) (grind_qf) in
+      let gt = get_elem_take 32 (drop pos inp) k hk in
+      let gd = get_elem_drop pos inp k in
+      grind_qf)
+
+pub is_ascii-returns-then-input-ge128 : is_ascii-returns-then-input-ge128-goal {𝓁}
+is_ascii-returns-then-input-ge128 known =
+  let hf = is_ascii_false_of_ge known.args.input.now known.loop-p.p (grind_qf) (grind_qf) in
+  grind_qf
+
+pub is_ascii-returns : is_ascii-returns-goal {𝓁}
+is_ascii-returns known =
+  let h = is_ascii_of_all_lt known.args.input.now (λ i hi. known.loop-p.invariant i (grind_qf)) in
+  grind_qf
+
+-- ── `valid_utf8_prefix` Structural Step Lemmas ───────────────────────────────
+
+valid_utf8_prefix_step1 : (b0 : ℕ) → (rest : List ℕ) → (b0 < 128)
+  → valid_utf8_prefix (b0 ∷ rest) ≡ 1 + valid_utf8_prefix rest
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step1 b0 [] h = grind_qf
+valid_utf8_prefix_step1 b0 (b1 ∷ []) h = grind_qf
+valid_utf8_prefix_step1 b0 (b1 ∷ b2 ∷ []) h = grind_qf
+valid_utf8_prefix_step1 b0 (b1 ∷ b2 ∷ b3 ∷ tl) h = grind_qf
+
+valid_utf8_prefix_step2_ok : (b0 b1 : ℕ) → (rest : List ℕ) → (utf8_valid_2 b0 b1 ≡ true)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ rest) ≡ 2 + valid_utf8_prefix rest
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step2_ok b0 b1 [] h = grind_qf
+valid_utf8_prefix_step2_ok b0 b1 (b2 ∷ []) h = grind_qf
+valid_utf8_prefix_step2_ok b0 b1 (b2 ∷ b3 ∷ tl) h = grind_qf
+
+valid_utf8_prefix_step2_fail : (b0 b1 : ℕ) → (rest : List ℕ) → (194 ≤ b0) → (b0 ≤ 223) → (is_cont_byte b1 ≡ false)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ rest) ≡ 0
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step2_fail b0 b1 [] h1 h2 hc = grind_qf
+valid_utf8_prefix_step2_fail b0 b1 (b2 ∷ []) h1 h2 hc = grind_qf
+valid_utf8_prefix_step2_fail b0 b1 (b2 ∷ b3 ∷ tl) h1 h2 hc = grind_qf
+
+valid_utf8_prefix_step3_ok : (b0 b1 b2 : ℕ) → (rest : List ℕ) → (utf8_valid_3 b0 b1 b2 ≡ true)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ rest) ≡ 3 + valid_utf8_prefix rest
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step3_ok b0 b1 b2 [] h = grind_qf
+valid_utf8_prefix_step3_ok b0 b1 b2 (b3 ∷ tl) h = grind_qf
+
+valid_utf8_prefix_step3_fail : (b0 b1 b2 : ℕ) → (rest : List ℕ) → (224 ≤ b0) → (b0 ≤ 239) → (utf8_valid_3 b0 b1 b2 ≡ false)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ rest) ≡ 0
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step3_fail b0 b1 b2 [] h1 h2 hf = grind_qf
+valid_utf8_prefix_step3_fail b0 b1 b2 (b3 ∷ tl) h1 h2 hf = grind_qf
+
+valid_utf8_prefix_step4_ok : (b0 b1 b2 b3 : ℕ) → (rest : List ℕ) → (utf8_valid_4 b0 b1 b2 b3 ≡ true)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) ≡ 4 + valid_utf8_prefix rest
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step4_ok b0 b1 b2 b3 rest h = grind_qf
+
+valid_utf8_prefix_step4_fail : (b0 b1 b2 b3 : ℕ) → (rest : List ℕ) → (240 ≤ b0) → (b0 ≤ 244) → (utf8_valid_4 b0 b1 b2 b3 ≡ false)
+  → valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) ≡ 0
+unfolding valid_utf8_prefix
+valid_utf8_prefix_step4_fail b0 b1 b2 b3 rest h1 h2 hf = grind_qf
+
+valid_utf8_prefix_bad_lead : (b0 : ℕ) → (rest : List ℕ)
+  → (128 ≤ b0) → ((b0 < 194) ⊎ (245 ≤ b0))
+  → valid_utf8_prefix (b0 ∷ rest) ≡ 0
+unfolding valid_utf8_prefix
+valid_utf8_prefix_bad_lead b0 [] h1 h2 = grind_qf
+valid_utf8_prefix_bad_lead b0 (b1 ∷ []) h1 h2 = grind_qf
+valid_utf8_prefix_bad_lead b0 (b1 ∷ b2 ∷ []) h1 h2 = grind_qf
+valid_utf8_prefix_bad_lead b0 (b1 ∷ b2 ∷ b3 ∷ tl) h1 h2 = grind_qf
+
+-- Skipping `n` consecutive ASCII bytes advances `valid_utf8_prefix` by `n`!
+valid_utf8_prefix_skip_ascii : (xs : List ℕ) → (off n : ℕ) → (off + n ≤ length xs)
+  → ((k : ℕ) → k < n → byte_at xs (off + k) < 128)
+  → valid_utf8_prefix (drop off xs) ≡ n + valid_utf8_prefix (drop (off + n) xs)
+valid_utf8_prefix_skip_ascii xs off zero hlen hascii = grind_qf
+valid_utf8_prefix_skip_ascii xs off (suc n) hlen hascii =
+  let b = get_or xs off 0 in
+  let eb = elem_of_lt xs off (grind_qf) in
+  let hd = drop_at_cons xs off b eb in
+  let h0 = hascii 0 (grind_qf) in
+  let hs = valid_utf8_prefix_step1 b (drop (off + 1) xs) (grind_qf) in
+  let ih = valid_utf8_prefix_skip_ascii xs (off + 1) n (grind_qf) (λ k hk. let h = hascii (suc k) (grind_qf) in grind_qf) in
+  grind_qf
+
+valid_utf8_of_ascii : (xs : List ℕ) → (is_ascii_list xs ≡ true) → valid_utf8_prefix xs ≡ length xs
+unfolding is_ascii_list valid_utf8_prefix
+valid_utf8_of_ascii [] h = grind_qf
+valid_utf8_of_ascii (b ∷ rest) h =
+  let hs = valid_utf8_prefix_step1 b rest (grind_qf) in
+  let ih = valid_utf8_of_ascii rest (grind_qf) in
+  grind_qf
+
+-- ── `valid_utf8_prefix_len` & `is_valid_utf8` Proofs ─────────────────────────
+
+pub valid_utf8_prefix_len-returns-then-len-eq0 : valid_utf8_prefix_len-returns-then-len-eq0-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns-then-len-eq0 known =
+  let h = take_all_eq known.args.input.now 0 (grind_qf) in
+  let t = take_zero known.args.input.now in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-i-len : valid_utf8_prefix_len-returns-then-i-len-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns-then-i-len known =
+  let hd = drop_all_nil known.args.input.now known.loop-iter.i (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-loop-iter-preserved : valid_utf8_prefix_len-loop-iter-preserved-goal {𝓁}
+valid_utf8_prefix_len-loop-iter-preserved known =
+  let inp = known.args.input.now in
+  let i = known.loop-iter.i in
+  let d1 = drop_add 32 i inp in let d2 = drop_add 32 (i + 32) inp in let d3 = drop_add 32 (i + 64) inp in
+  let ld0 = len_drop i inp in let ld1 = len_drop (i + 32) inp in let ld2 = len_drop (i + 64) inp in let ld3 = len_drop (i + 96) inp in
+  let t0 = take_take_eq 32 (drop i inp) (grind_qf) in let t1 = take_take_eq 32 (drop (i + 32) inp) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (i + 64) inp) (grind_qf) in let t3 = take_take_eq 32 (drop (i + 96) inp) (grind_qf) in
+  let hall : (k : ℕ) → k < 32 →
+      (byte_at inp (i + k) < 128) × (byte_at inp (i + 32 + k) < 128)
+      × (byte_at inp (i + 64 + k) < 128) × (byte_at inp (i + 96 + k) < 128) = λ k hk.
+    let x0 = get_or known.from_slice.result k 0 in
+    let x1 = get_or known.from_slice-then-len-ge128.result k 0 in
+    let x2 = get_or known.from_slice-then-len-ge128-2.result k 0 in
+    let x3 = get_or known.from_slice-then-len-ge128-3.result k 0 in
+    let e0 = elem_of_lt known.from_slice.result k (grind_qf) in
+    let e1 = elem_of_lt known.from_slice-then-len-ge128.result k (grind_qf) in
+    let e2 = elem_of_lt known.from_slice-then-len-ge128-2.result k (grind_qf) in
+    let e3 = elem_of_lt known.from_slice-then-len-ge128-3.result k (grind_qf) in
+    let eo1 = get_elem_zip_with_eq bit_or known.from_slice.result known.from_slice-then-len-ge128.result k x0 x1 e0 e1 in
+    let eo2 = get_elem_zip_with_eq bit_or known.bitor.result known.from_slice-then-len-ge128-2.result k (bit_or x0 x1) x2 (grind_qf) e2 in
+    let eo3 = get_elem_zip_with_eq bit_or known.bitor-then-len-ge128.result known.from_slice-then-len-ge128-3.result k (bit_or (bit_or x0 x1) x2) x3 (grind_qf) e3 in
+    let r80 = get_elem_replicate 32 128 k hk in
+    let r00 = get_elem_replicate 32 0 k hk in
+    let eand = get_elem_zip_with_eq bit_and known.bitor-then-len-ge128-2.result known.splat-hi.result k (bit_or (bit_or (bit_or x0 x1) x2) x3) 128 (grind_qf) (grind_qf) in
+    let eeq = get_elem_zip_with_eq eqb known.bitand-any_hi.result known.splat-zero.result k (bit_and (bit_or (bit_or (bit_or x0 x1) x2) x3) 128) 0 (grind_qf) (grind_qf) in
+    let leq = length-zip_with eqb known.bitand-any_hi.result known.splat-zero.result in
+    let ha = all_set (bools known.simd_eq.result) k (grind_qf) (grind_qf) in
+    let hgo = get_or_of_elem_bool (bools known.simd_eq.result) k (eqb (bit_and (bit_or (bit_or (bit_or x0 x1) x2) x3) 128) 0) (grind_qf) in
+    let r0 = known.from_slice.range-lanes k hk in let r1 = known.from_slice-then-len-ge128.range-lanes k hk in
+    let r2 = known.from_slice-then-len-ge128-2.range-lanes k hk in let r3 = known.from_slice-then-len-ge128-3.range-lanes k hk in
+    let ro1 = known.bitor.range-lanes k hk in let ro2 = known.bitor-then-len-ge128.range-lanes k hk in let ro3 = known.bitor-then-len-ge128-2.range-lanes k hk in
+    let lt01 = byte_bitor_lt256 x0 x1 r0 r1 in
+    let lt012 = byte_bitor_lt256 (bit_or x0 x1) x2 lt01 r2 in
+    let lt0123 = byte_bitor_lt256 (bit_or (bit_or x0 x1) x2) x3 lt012 r3 in
+    let hlt_all = (byte_and80_zero (bit_or (bit_or (bit_or x0 x1) x2) x3) lt0123).0 (grind_qf) in
+    let h3 = (byte_bitor_hi_bit (bit_or (bit_or x0 x1) x2) x3 lt012 r3).1 hlt_all in
+    let h2 = (byte_bitor_hi_bit (bit_or x0 x1) x2 lt01 r2).1 h3.0 in
+    let h1 = (byte_bitor_hi_bit x0 x1 r0 r1).1 h2.0 in
+    let g0 = get_elem_take 32 (drop i inp) k hk in let dg0 = get_elem_drop i inp k in
+    let g1 = get_elem_take 32 (drop (i + 32) inp) k hk in let dg1 = get_elem_drop (i + 32) inp k in
+    let g2 = get_elem_take 32 (drop (i + 64) inp) k hk in let dg2 = get_elem_drop (i + 64) inp k in
+    let g3 = get_elem_take 32 (drop (i + 96) inp) k hk in let dg3 = get_elem_drop (i + 96) inp k in
+    (grind_qf, grind_qf, grind_qf, grind_qf)
+  in
+  let hskip = valid_utf8_prefix_skip_ascii inp i 128 (grind_qf) (λ k hk.
+    split_lt k 32 (λ h0. let r = (hall k h0).0 in grind_qf)
+      (λ h0g. split_lt k 64 (λ h1. let r = (hall (k - 32) (grind_qf)).1 in grind_qf)
+        (λ h1g. split_lt k 96 (λ h2. let r = (hall (k - 64) (grind_qf)).2 in grind_qf)
+          (λ h2g. let r = (hall (k - 96) (grind_qf)).3 in grind_qf))))
+  in
+  (grind_qf, grind_qf, grind_qf)
+
+pub valid_utf8_prefix_len-loop-iter-preserved-2 : valid_utf8_prefix_len-loop-iter-preserved-2-goal {𝓁}
+valid_utf8_prefix_len-loop-iter-preserved-2 known =
+  let inp = known.args.input.now in
+  let i = known.loop-iter.i in
+  let ld = len_drop i inp in
+  let t0 = take_take_eq 32 (drop i inp) (grind_qf) in
+  let hskip = valid_utf8_prefix_skip_ascii inp i 32 (grind_qf) (λ k hk.
+    let x = get_or known.from_slice-v.result k 0 in
+    let ex = elem_of_lt known.from_slice-v.result k (grind_qf) in
+    let rx = known.from_slice-v.range-lanes k hk in
+    let r80 = get_elem_replicate 32 128 k hk in
+    let r00 = get_elem_replicate 32 0 k hk in
+    let eand = get_elem_zip_with_eq bit_and known.from_slice-v.result known.splat-hi.result k x 128 ex (grind_qf) in
+    let eeq = get_elem_zip_with_eq eqb known.bitand.result known.splat-zero.result k (bit_and x 128) 0 (grind_qf) (grind_qf) in
+    let leq = length-zip_with eqb known.bitand.result known.splat-zero.result in
+    let ha = all_set (bools known.simd_eq-then-len-ge32.result) k (grind_qf) (grind_qf) in
+    let hgo = get_or_of_elem_bool (bools known.simd_eq-then-len-ge32.result) k (eqb (bit_and x 128) 0) (grind_qf) in
+    let hlt = (byte_and80_zero x (grind_qf)).0 (grind_qf) in
+    let gt = get_elem_take 32 (drop i inp) k hk in
+    let gd = get_elem_drop i inp k in
+    grind_qf)
+  in
+  (grind_qf, grind_qf, grind_qf)
+
+pub valid_utf8_prefix_len-returns-then-len-lt2 : valid_utf8_prefix_len-returns-then-len-lt2-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns-then-len-lt2 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_all_nil known.args.input.now (known.loop-iter.i + 1) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-b1-ne128 : valid_utf8_prefix_len-returns-then-b1-ne128-goal {𝓁}
+valid_utf8_prefix_len-returns-then-b1-ne128 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-iter.i + 1) known.element-input-2.value (grind_qf) in
+  let hc = byte_andc0_eq80 known.element-input-2.value (grind_qf) in
+  let hf = valid_utf8_prefix_step2_fail known.element-input.value known.element-input-2.value (drop (known.loop-iter.i + 2) known.args.input.now) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-len-lt3 : valid_utf8_prefix_len-returns-then-len-lt3-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns-then-len-lt3 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let l1 = len_drop (known.loop-iter.i + 1) known.args.input.now in
+  elim (drop (known.loop-iter.i + 1) known.args.input.now) [
+    | [] ↦ grind_qf
+    | b1 ∷ r2 ↦
+        elim r2 [
+          | [] ↦ grind_qf
+          | b2 ∷ tl ↦ grind_qf
+        ]
+  ]
+
+pub valid_utf8_prefix_len-returns-then-b2-ne128 : valid_utf8_prefix_len-returns-then-b2-ne128-goal {𝓁}
+valid_utf8_prefix_len-returns-then-b2-ne128 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-iter.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-iter.i + 2) known.element-input-3.value (grind_qf) in
+  let hc = byte_andc0_eq80 known.element-input-3.value (grind_qf) in
+  let hf = valid_utf8_prefix_step3_fail known.element-input.value known.element-input-2.value known.element-input-3.value (drop (known.loop-iter.i + 3) known.args.input.now) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-not-b1_ok : valid_utf8_prefix_len-returns-then-not-b1_ok-goal {𝓁}
+valid_utf8_prefix_len-returns-then-not-b1_ok known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-iter.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-iter.i + 2) known.element-input-3.value (grind_qf) in
+  let hc1 = byte_andc0_eq80 known.element-input-2.value (grind_qf) in
+  let hc2 = byte_andc0_eq80 known.element-input-3.value (grind_qf) in
+  let hf = valid_utf8_prefix_step3_fail known.element-input.value known.element-input-2.value known.element-input-3.value (drop (known.loop-iter.i + 3) known.args.input.now) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-len-lt4 : valid_utf8_prefix_len-returns-then-len-lt4-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns-then-len-lt4 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let l1 = len_drop (known.loop-iter.i + 1) known.args.input.now in
+  elim (drop (known.loop-iter.i + 1) known.args.input.now) [
+    | [] ↦ grind_qf
+    | b1 ∷ r2 ↦
+        elim r2 [
+          | [] ↦ grind_qf
+          | b2 ∷ r3 ↦
+              elim r3 [
+                | [] ↦ grind_qf
+                | b3 ∷ tl ↦ grind_qf
+              ]
+        ]
+  ]
+
+pub valid_utf8_prefix_len-returns-then-b3-ne128 : valid_utf8_prefix_len-returns-then-b3-ne128-goal {𝓁}
+valid_utf8_prefix_len-returns-then-b3-ne128 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-iter.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-iter.i + 2) known.element-input-3.value (grind_qf) in
+  let d3 = drop_at_cons known.args.input.now (known.loop-iter.i + 3) known.element-input-4.value (grind_qf) in
+  let hc2 = byte_andc0_eq80 known.element-input-3.value (grind_qf) in
+  let hc3 = byte_andc0_eq80 known.element-input-4.value (grind_qf) in
+  let hf = valid_utf8_prefix_step4_fail known.element-input.value known.element-input-2.value known.element-input-3.value known.element-input-4.value (drop (known.loop-iter.i + 4) known.args.input.now) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-then-not-b1_ok-2 : valid_utf8_prefix_len-returns-then-not-b1_ok-2-goal {𝓁}
+valid_utf8_prefix_len-returns-then-not-b1_ok-2 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let d1 = drop_at_cons known.args.input.now (known.loop-iter.i + 1) known.element-input-2.value (grind_qf) in
+  let d2 = drop_at_cons known.args.input.now (known.loop-iter.i + 2) known.element-input-3.value (grind_qf) in
+  let d3 = drop_at_cons known.args.input.now (known.loop-iter.i + 3) known.element-input-4.value (grind_qf) in
+  let hc1 = byte_andc0_eq80 known.element-input-2.value (grind_qf) in
+  let hc2 = byte_andc0_eq80 known.element-input-3.value (grind_qf) in
+  let hc3 = byte_andc0_eq80 known.element-input-4.value (grind_qf) in
+  let hf = valid_utf8_prefix_step4_fail known.element-input.value known.element-input-2.value known.element-input-3.value known.element-input-4.value (drop (known.loop-iter.i + 4) known.args.input.now) (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub valid_utf8_prefix_len-returns-else-b0-ge240 : valid_utf8_prefix_len-returns-else-b0-ge240-goal {𝓁}
+valid_utf8_prefix_len-returns-else-b0-ge240 known =
+  let d0 = drop_at_cons known.args.input.now known.loop-iter.i known.element-input.value (grind_qf) in
+  let hbad : (known.element-input.value < 194) ⊎ (245 ≤ known.element-input.value) =
+    split_lt known.element-input.value 194 (λ h. inl h) (λ hge. inr (grind_qf))
+  in
+  let hf = valid_utf8_prefix_bad_lead known.element-input.value (drop (known.loop-iter.i + 1) known.args.input.now) (grind_qf) hbad in
+  grind_qf
+
+pub valid_utf8_prefix_len-loop-iter-preserved-3 : valid_utf8_prefix_len-loop-iter-preserved-3-goal {𝓁}
+valid_utf8_prefix_len-loop-iter-preserved-3 known =
+  let inp = known.args.input.now in
+  let i = known.loop-iter.i in
+  let b0 = known.element-input.value in
+  let d0 = drop_at_cons inp i b0 (grind_qf) in
+  elim known.if-b0-lt128.branch [
+    | inl w1 ↦
+        let hs = valid_utf8_prefix_step1 b0 (drop (i + 1) inp) (grind_qf) in
+        (grind_qf, grind_qf, grind_qf)
+    | inr wn1 ↦
+        elim wn1.after-if-b0-ge194.branch [
+          | inl w2 ↦
+              let d1 = drop_at_cons inp (i + 1) w2.element-input-2.value (grind_qf) in
+              let hc = byte_andc0_eq80 w2.element-input-2.value (grind_qf) in
+              let hs = valid_utf8_prefix_step2_ok b0 w2.element-input-2.value (drop (i + 2) inp) (grind_qf) in
+              (grind_qf, grind_qf, grind_qf)
+          | inr wn2 ↦
+              elim wn2.after-if-b0-ge224.branch [
+                | inl w3 ↦
+                    let d1 = drop_at_cons inp (i + 1) w3.element-input-2.value (grind_qf) in
+                    let d2 = drop_at_cons inp (i + 2) w3.element-input-3.value (grind_qf) in
+                    let hc1 = byte_andc0_eq80 w3.element-input-2.value (grind_qf) in
+                    let hc2 = byte_andc0_eq80 w3.element-input-3.value (grind_qf) in
+                    let hs = valid_utf8_prefix_step3_ok b0 w3.element-input-2.value w3.element-input-3.value (drop (i + 3) inp) (grind_qf) in
+                    (grind_qf, grind_qf, grind_qf)
+                | inr wn3 ↦
+                    let d1 = drop_at_cons inp (i + 1) wn3.element-input-2.value (grind_qf) in
+                    let d2 = drop_at_cons inp (i + 2) wn3.element-input-3.value (grind_qf) in
+                    let d3 = drop_at_cons inp (i + 3) wn3.element-input-4.value (grind_qf) in
+                    let hc1 = byte_andc0_eq80 wn3.element-input-2.value (grind_qf) in
+                    let hc2 = byte_andc0_eq80 wn3.element-input-3.value (grind_qf) in
+                    let hc3 = byte_andc0_eq80 wn3.element-input-4.value (grind_qf) in
+                    let hs = valid_utf8_prefix_step4_ok b0 wn3.element-input-2.value wn3.element-input-3.value wn3.element-input-4.value (drop (i + 4) inp) (grind_qf) in
+                    (grind_qf, grind_qf, grind_qf)
+              ]
+        ]
+  ]
+
+pub valid_utf8_prefix_len-returns : valid_utf8_prefix_len-returns-goal {𝓁}
+unfolding valid_utf8_prefix
+valid_utf8_prefix_len-returns known =
+  let hd = drop_all_nil known.args.input.now known.loop-iter.i (grind_qf) in
+  grind_qf
+
+pub is_valid_utf8-returns-then-is_ascii : is_valid_utf8-returns-then-is_ascii-goal {𝓁}
+is_valid_utf8-returns-then-is_ascii known =
+  let h = valid_utf8_of_ascii known.args.input.now (grind_qf) in
+  grind_qf
+
+-- ── `count_chars` Proofs ─────────────────────────────────────────────────────
+
+count_chars_append : (xs ys : List ℕ)
+  → count_chars_spec (xs ++ ys) ≡ count_chars_spec xs + count_chars_spec ys
+unfolding count_chars_spec
+count_chars_append [] ys = grind_qf
+count_chars_append (x ∷ xs) ys =
+  let ih = count_chars_append xs ys in
+  grind_qf
+
+count_chars_take_step : (xs : List ℕ) → (n : ℕ) → (n < length xs)
+  → count_chars_spec (take (n + 1) xs) ≡ count_chars_spec (take n xs) + cond (is_cont_byte (byte_at xs n)) 0 1
+unfolding count_chars_spec
+count_chars_take_step xs n hn =
+  let b = get_or xs n 0 in
+  let eb = elem_of_lt xs n hn in
+  let ht = take_succ_at xs n b eb in
+  let ha = count_chars_append (take n xs) (b ∷ []) in
+  grind_qf
+
+count_ones_eq_chars_go : (chunk : List ℕ) → (mask : List Bool) → (m w : ℕ)
+  → (w ≤ length chunk) → (m ≡ bitmask mask)
+  → ((i : ℕ) → i < w → get_or mask i false ≡ not (is_cont_byte (byte_at chunk i)))
+  → count_ones w m ≡ count_chars_spec (take w chunk)
+unfolding count_chars_spec
+count_ones_eq_chars_go chunk mask m zero hw hm hlane =
+  let t0 = take_zero chunk in
+  grind_qf
+count_ones_eq_chars_go chunk mask m (suc w) hw hm hlane =
+  let ih = count_ones_eq_chars_go chunk mask m w (grind_qf) hm (λ i hi. hlane i (grind_qf)) in
+  let hstep = count_chars_take_step chunk w (grind_qf) in
+  let htb = test_bit_def m w in
+  let hbm = test_bit-bitmask mask w in
+  let hl = hlane w (grind_qf) in
+  grind_qf
+
+chunk32_popcnt_chars : (inp chunk mc0 c80 masked : List ℕ) → (mask : List Bool) → (off m : ℕ)
+  → (off + 32 ≤ length inp) → (chunk ≡ take 32 (drop off inp))
+  → ((i : ℕ) → i < 32 → get_or chunk i 0 < 256)
+  → (mc0 ≡ replicate 32 192) → (c80 ≡ replicate 32 128)
+  → (masked ≡ zip_with bit_and chunk mc0)
+  → (mask ≡ map not (zip_with eqb masked c80))
+  → (m ≡ bitmask mask)
+  → count_ones 32 m ≡ count_chars_spec (take 32 (drop off inp))
+chunk32_popcnt_chars inp chunk mc0 c80 masked mask off m hoff hch hcr hmc hc80 hmd hmask hm =
+  let lt = len_take 32 (drop off inp) (let ld = len_drop off inp in grind_qf) in
+  let hl : (i : ℕ) → i < 32 → get_or mask i false ≡ not (is_cont_byte (byte_at chunk i)) = λ i hi.
+    let b = get_or chunk i 0 in
+    let eb = elem_of_lt chunk i (grind_qf) in
+    let hb = hcr i hi in
+    let rc0 = get_elem_replicate 32 192 i hi in
+    let r80 = get_elem_replicate 32 128 i hi in
+    let eand = get_elem_zip_with_eq bit_and chunk mc0 i b 192 eb (grind_qf) in
+    let eeq = get_elem_zip_with_eq eqb masked c80 i (bit_and b 192) 128 (grind_qf) (grind_qf) in
+    let ene = get_elem_map not (zip_with eqb masked c80) i (eqb (bit_and b 192) 128) eeq in
+    let go = get_or_of_elem_bool mask i (not (eqb (bit_and b 192) 128)) (grind_qf) in
+    let hc = byte_andc0_eq80 b hb in
+    grind_qf
+  in
+  let hco = count_ones_eq_chars_go chunk mask m 32 (grind_qf) hm hl in
+  let hall = take_all_eq chunk 32 (grind_qf) in
+  grind_qf
+
+pub count_chars-returns-then-len-eq0 : count_chars-returns-then-len-eq0-goal {𝓁}
+unfolding count_chars_spec
+count_chars-returns-then-len-eq0 known =
+  let h = take_all_eq known.args.input.now 0 (grind_qf) in
+  let t = take_zero known.args.input.now in
+  grind_qf
+
+pub count_chars-loop-c-init : count_chars-loop-c-init-goal {𝓁}
+unfolding count_chars_spec
+count_chars-loop-c-init known =
+  let t0 = take_zero known.args.input.now in
+  grind_qf
+
+pub count_chars-loop-c-preserved : count_chars-loop-c-preserved-goal {𝓁}
+count_chars-loop-c-preserved known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let d1 = drop_add 32 pos inp in let d2 = drop_add 32 (pos + 32) inp in let d3 = drop_add 32 (pos + 64) inp in
+  let ld0 = len_drop pos inp in let ld1 = len_drop (pos + 32) inp in let ld2 = len_drop (pos + 64) inp in let ld3 = len_drop (pos + 96) inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in let t1 = take_take_eq 32 (drop (pos + 32) inp) (grind_qf) in
+  let t2 = take_take_eq 32 (drop (pos + 64) inp) (grind_qf) in let t3 = take_take_eq 32 (drop (pos + 96) inp) (grind_qf) in
+  let p0 = chunk32_popcnt_chars inp known.from_slice.result known.splat-mask_c0.result known.splat-cont_80.result known.bitand.result (bools known.simd_ne.result) pos known.to_bitmask.result (grind_qf) (grind_qf) (λ i hi. known.from_slice.range-lanes i hi) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p1 = chunk32_popcnt_chars inp known.from_slice-2.result known.splat-mask_c0.result known.splat-cont_80.result known.bitand-2.result (bools known.simd_ne-2.result) (pos + 32) known.to_bitmask-2.result (grind_qf) (grind_qf) (λ i hi. known.from_slice-2.range-lanes i hi) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p2 = chunk32_popcnt_chars inp known.from_slice-3.result known.splat-mask_c0.result known.splat-cont_80.result known.bitand-3.result (bools known.simd_ne-3.result) (pos + 64) known.to_bitmask-3.result (grind_qf) (grind_qf) (λ i hi. known.from_slice-3.range-lanes i hi) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let p3 = chunk32_popcnt_chars inp known.from_slice-4.result known.splat-mask_c0.result known.splat-cont_80.result known.bitand-4.result (bools known.simd_ne-4.result) (pos + 96) known.to_bitmask-4.result (grind_qf) (grind_qf) (λ i hi. known.from_slice-4.range-lanes i hi) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let c0 = take_chunk_add inp pos 32 in let c1 = take_chunk_add inp (pos + 32) 32 in
+  let c2 = take_chunk_add inp (pos + 64) 32 in let c3 = take_chunk_add inp (pos + 96) 32 in
+  let a0 = count_chars_append (take pos inp) (take 32 (drop pos inp)) in
+  let a1 = count_chars_append (take (pos + 32) inp) (take 32 (drop (pos + 32) inp)) in
+  let a2 = count_chars_append (take (pos + 64) inp) (take 32 (drop (pos + 64) inp)) in
+  let a3 = count_chars_append (take (pos + 96) inp) (take 32 (drop (pos + 96) inp)) in
+  (grind_qf, grind_qf)
+
+pub count_chars-loop-c-2-preserved : count_chars-loop-c-2-preserved-goal {𝓁}
+count_chars-loop-c-2-preserved known =
+  let inp = known.args.input.now in
+  let pos = known.pos.result in
+  let ld = len_drop pos inp in
+  let t0 = take_take_eq 32 (drop pos inp) (grind_qf) in
+  let p0 = chunk32_popcnt_chars inp known.from_slice-5.result known.splat-mask_c0.result known.splat-cont_80.result known.bitand-5.result (bools known.simd_ne-5.result) pos known.to_bitmask-5.result (grind_qf) (grind_qf) (λ i hi. known.from_slice-5.range-lanes i hi) (grind_qf) (grind_qf) (grind_qf) (grind_qf) (grind_qf) in
+  let c0 = take_chunk_add inp pos 32 in
+  let a0 = count_chars_append (take pos inp) (take 32 (drop pos inp)) in
+  (grind_qf, grind_qf)
+
+pub count_chars-loop-p-preserved : count_chars-loop-p-preserved-goal {𝓁}
+count_chars-loop-p-preserved known =
+  let hs = count_chars_take_step known.args.input.now known.loop-p.p (grind_qf) in
+  let hc = byte_andc0_eq80 known.element-input.value (grind_qf) in
+  (grind_qf, grind_qf)
+
+pub count_chars-returns : count_chars-returns-goal {𝓁}
+count_chars-returns known =
+  let hall = take_all_eq known.args.input.now known.loop-p.p (grind_qf) in
+  grind_qf

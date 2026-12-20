@@ -1,12 +1,79 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+-- Complete RFC 3629 UTF-8 & ASCII mathematical specification for `utf8` v0.2.0:
+--   1. Exact ASCII predicate (`is_ascii_list`)
+--   2. Exact RFC 3629 1/2/3/4-byte scalar sequence rules (rejecting overlongs, UTF-16 surrogates
+--      U+D800..=U+DFFF, codepoints > U+10FFFF, and truncated sequences)
+--   3. Exact longest valid UTF-8 prefix (`valid_utf8_prefix`) and full validity (`is_valid_utf8_spec`)
+--   4. Exact Unicode scalar / non-continuation byte count (`count_chars_spec`)
 
--- A valid UTF-8 byte sequence length is always >= its Unicode scalar value count.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
 abbrev pub CharCountBound : ℕ → ℕ → Type 0
-CharCountBound chars bytes = chars ≤ bytes
+CharCountBound c len = c ≤ len
 
--- Valid UTF-8 prefix length is always bounded by total input length.
 abbrev pub ValidPrefixBound : ℕ → ℕ → Type 0
-ValidPrefixBound prefix_len total_len = prefix_len ≤ total_len
+ValidPrefixBound p len = p ≤ len
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at xs i = elim (get_elem? xs i) [ | none ↦ 0 | some b ↦ b ]
+
+-- UTF-8 continuation byte: 0x80..=0xBF (`(b & 0xC0) == 0x80`).
+abbrev pub is_cont_byte : ℕ → Bool
+is_cont_byte b = leb 128 b && leb b 191
+
+-- RFC 3629 valid 2-byte sequence: C2..=DF, 80..=BF.
+abbrev pub utf8_valid_2 : ℕ → ℕ → Bool
+utf8_valid_2 b0 b1 = leb 194 b0 && leb b0 223 && is_cont_byte b1
+
+-- RFC 3629 valid 3-byte sequence: E0 A0..=BF, E1..=EC/EE..=EF 80..=BF, ED 80..=9F, + cont b2.
+abbrev pub utf8_valid_3 : ℕ → ℕ → ℕ → Bool
+utf8_valid_3 b0 b1 b2 =
+  leb 224 b0 && leb b0 239 && is_cont_byte b2
+    && cond (eqb b0 224) (leb 160 b1 && leb b1 191)
+         (cond (eqb b0 237) (leb 128 b1 && leb b1 159) (is_cont_byte b1))
+
+-- RFC 3629 valid 4-byte sequence: F0 90..=BF, F1..=F3 80..=BF, F4 80..=8F, + cont b2, b3.
+abbrev pub utf8_valid_4 : ℕ → ℕ → ℕ → ℕ → Bool
+utf8_valid_4 b0 b1 b2 b3 =
+  leb 240 b0 && leb b0 244 && is_cont_byte b2 && is_cont_byte b3
+    && cond (eqb b0 240) (leb 144 b1 && leb b1 191)
+         (cond (eqb b0 244) (leb 128 b1 && leb b1 143) (is_cont_byte b1))
+
+-- Exact ASCII predicate: every byte is < 0x80.
+unfoldable pub is_ascii_list : List ℕ → Bool
+is_ascii_list [] = true
+is_ascii_list (b ∷ rest) = ltb b 128 && is_ascii_list rest
+
+-- Exact longest valid RFC 3629 UTF-8 prefix length.
+unfoldable pub valid_utf8_prefix : List ℕ → ℕ
+valid_utf8_prefix [] = 0
+valid_utf8_prefix (b0 ∷ []) = cond (ltb b0 128) 1 0
+valid_utf8_prefix (b0 ∷ b1 ∷ []) =
+  cond (ltb b0 128) (1 + valid_utf8_prefix (b1 ∷ []))
+    (cond (utf8_valid_2 b0 b1) 2 0)
+valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ []) =
+  cond (ltb b0 128) (1 + valid_utf8_prefix (b1 ∷ b2 ∷ []))
+    (cond (utf8_valid_2 b0 b1) (2 + valid_utf8_prefix (b2 ∷ []))
+      (cond (utf8_valid_3 b0 b1 b2) 3 0))
+valid_utf8_prefix (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) =
+  cond (ltb b0 128) (1 + valid_utf8_prefix (b1 ∷ b2 ∷ b3 ∷ rest))
+    (cond (utf8_valid_2 b0 b1) (2 + valid_utf8_prefix (b2 ∷ b3 ∷ rest))
+      (cond (utf8_valid_3 b0 b1 b2) (3 + valid_utf8_prefix (b3 ∷ rest))
+        (cond (utf8_valid_4 b0 b1 b2 b3) (4 + valid_utf8_prefix rest) 0)))
+
+-- Exact full RFC 3629 UTF-8 validity predicate.
+abbrev pub is_valid_utf8_spec : List ℕ → Bool
+is_valid_utf8_spec xs = eqb (valid_utf8_prefix xs) (length xs)
+
+-- Exact Unicode scalar value / non-continuation byte count.
+unfoldable pub count_chars_spec : List ℕ → ℕ
+count_chars_spec [] = 0
+count_chars_spec (b ∷ rest) = cond (is_cont_byte b) 0 1 + count_chars_spec rest
