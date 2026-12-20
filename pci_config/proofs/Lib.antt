@@ -3,4 +3,136 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.pci_config.crate.needs use
+    walk_capabilities-loop-z-init-goal,
+    walk_capabilities-loop-z-preserved-goal,
+    walk_capabilities-loop-step-init-goal,
+    walk_capabilities-loop-step-preserved-goal,
+    walk_capabilities-returns-then-ptr-eq0-goal,
+    walk_capabilities-returns-then-ptr-gt252-goal,
+    walk_capabilities-returns-then-deref-ne0-goal,
+    walk_capabilities-returns-then-ptr-ne0-goal,
+    walk_capabilities-returns-goal
+from Rattle.pci_config.specs use
+    idx, cap_pack, repeat_zero,
+    walk_caps_tag_go, walk_caps_list_go, walk_caps_tag_spec, walk_caps_list_spec
+from Rattle.pci_config.types use PciCap
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, set
+from std.Bool use cond, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+repeat_zero_len : (n : ℕ) → length (repeat_zero n) ≡ n
+unfolding repeat_zero
+repeat_zero_len zero = refl
+repeat_zero_len (suc n) = grind only (repeat_zero_len n)
+
+repeat_zero_snoc : (n : ℕ) → repeat_zero n ++ (0 ∷ []) ≡ repeat_zero (n + 1)
+unfolding repeat_zero
+repeat_zero_snoc zero = refl
+repeat_zero_snoc (suc n) =
+  let ih = repeat_zero_snoc n in
+  grind only ih
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ xs) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+len_snoc_cap : (cs : List PciCap) (c : PciCap) → length (cs ++ (c ∷ [])) ≡ length cs + 1
+len_snoc_cap [] _ = refl
+len_snoc_cap (_ ∷ cs) c = grind only (len_snoc_cap cs c)
+
+get_elem_snoc_lt_cap : (cs : List PciCap) (c : PciCap) (k : ℕ) → k < length cs → get_elem? (cs ++ (c ∷ [])) k ≡ get_elem? cs k
+get_elem_snoc_lt_cap [] _ _ h = absurd (grind only h)
+get_elem_snoc_lt_cap (_ ∷ _) _ zero _ = refl
+get_elem_snoc_lt_cap (_ ∷ cs) c (suc k) h = get_elem_snoc_lt_cap cs c k (grind only h)
+
+get_elem_snoc_eq_cap : (cs : List PciCap) (c : PciCap) → get_elem? (cs ++ (c ∷ [])) (length cs) ≡ some c
+get_elem_snoc_eq_cap [] _ = refl
+get_elem_snoc_eq_cap (_ ∷ cs) c = get_elem_snoc_eq_cap cs c
+
+drop_head_elem : (xs : List ℕ) (n v : ℕ) (rest : List ℕ)
+  → drop n xs ≡ v ∷ rest
+  → (get_elem? xs n ≡ some v) × (drop (n + 1) xs ≡ rest)
+drop_head_elem [] zero _ _ h = absurd (grind only h)
+drop_head_elem [] (suc _) _ _ h = absurd (grind only h)
+drop_head_elem (x ∷ xs) zero v rest h = grind only h
+drop_head_elem (x ∷ xs) (suc n) v rest h =
+  let ih = drop_head_elem xs n v rest h in
+  grind only ih
+
+tag_go_zero : (cfg visited : List ℕ) (ptr : ℕ)
+  → walk_caps_tag_go cfg visited ptr 0 ≡ cond (eqb ptr 0) 0 4
+unfolding walk_caps_tag_go
+tag_go_zero _ _ _ = refl
+
+tag_go_step : (cfg visited : List ℕ) (ptr rem : ℕ)
+  → 0 < rem
+  → walk_caps_tag_go cfg visited ptr rem ≡
+      cond (eqb ptr 0) 0
+        (cond (ltb ptr 64 || ltb 252 ptr) 3
+          (let slot = ptr / 4 in
+           cond (eqb (idx visited slot) 0)
+             (let nxt = idx cfg (ptr + 1) - (idx cfg (ptr + 1) % 4) in
+              walk_caps_tag_go cfg (set visited slot 1) nxt (rem - 1))
+             4))
+unfolding walk_caps_tag_go
+tag_go_step _ _ _ zero h = absurd (grind only h)
+tag_go_step _ _ _ (suc _) _ = grind
+
+list_go_zero : (cfg visited : List ℕ) (ptr : ℕ)
+  → walk_caps_list_go cfg visited ptr 0 ≡ []
+unfolding walk_caps_list_go
+list_go_zero _ _ _ = refl
+
+list_go_step : (cfg visited : List ℕ) (ptr rem : ℕ)
+  → 0 < rem
+  → walk_caps_list_go cfg visited ptr rem ≡
+      cond (eqb ptr 0) []
+        (cond (ltb ptr 64 || ltb 252 ptr) []
+          (let slot = ptr / 4 in
+           cond (eqb (idx visited slot) 0)
+             (let id = idx cfg ptr in
+              let nxt = idx cfg (ptr + 1) - (idx cfg (ptr + 1) % 4) in
+              cap_pack id ptr nxt ∷ walk_caps_list_go cfg (set visited slot 1) nxt (rem - 1))
+             []))
+unfolding walk_caps_list_go
+list_go_step _ _ _ zero h = absurd (grind only h)
+list_go_step _ _ _ (suc _) _ = grind
+
+pub walk_capabilities-loop-z-init : walk_capabilities-loop-z-init-goal {𝓁}
+unfolding repeat_zero
+walk_capabilities-loop-z-init known = grind
+
+pub walk_capabilities-loop-z-preserved : walk_capabilities-loop-z-preserved-goal {𝓁}
+walk_capabilities-loop-z-preserved known = grind (repeat_zero_snoc)
+
+pub walk_capabilities-loop-step-init : walk_capabilities-loop-step-init-goal {𝓁}
+walk_capabilities-loop-step-init known = grind (repeat_zero_len)
+
+pub walk_capabilities-loop-step-preserved : walk_capabilities-loop-step-preserved-goal {𝓁}
+walk_capabilities-loop-step-preserved known =
+  grind (len_set, len_snoc_cap, get_elem_snoc_lt_cap, get_elem_snoc_eq_cap, drop_head_elem, tag_go_step, list_go_step)
+
+pub walk_capabilities-returns-then-ptr-eq0 : walk_capabilities-returns-then-ptr-eq0-goal {𝓁}
+walk_capabilities-returns-then-ptr-eq0 known =
+  grind (tag_go_step, list_go_step)
+
+pub walk_capabilities-returns-then-ptr-gt252 : walk_capabilities-returns-then-ptr-gt252-goal {𝓁}
+walk_capabilities-returns-then-ptr-gt252 known = grind (tag_go_step)
+
+pub walk_capabilities-returns-then-deref-ne0 : walk_capabilities-returns-then-deref-ne0-goal {𝓁}
+walk_capabilities-returns-then-deref-ne0 known = grind (tag_go_step)
+
+pub walk_capabilities-returns-then-ptr-ne0 : walk_capabilities-returns-then-ptr-ne0-goal {𝓁}
+walk_capabilities-returns-then-ptr-ne0 known = grind (tag_go_zero)
+
+pub walk_capabilities-returns : walk_capabilities-returns-goal {𝓁}
+walk_capabilities-returns known =
+  grind (tag_go_zero, list_go_zero)

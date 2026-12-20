@@ -1,7 +1,19 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+-- Complete mathematical specification of PCI / PCIe configuration space:
+--   - ECAM byte offset calculation (`ecam_offset_spec`)
+--   - Type 0/1 64-byte header decoding (`le16_spec`, `header_err_spec`, field specs)
+--   - 32-bit I/O & MMIO BAR decoding (`bar32_is_io_spec`, `bar32_base_spec`, `bar32_size_spec`, `bar32_prefetch_spec`)
+--   - 64-bit MMIO BAR decoding (`bar64_base_spec`, `bar64_size_spec`, `bar64_prefetch_spec`)
+--   - Cycle-safe bounded capability list walk (`walk_caps_err_spec`, `walk_caps_list_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 abbrev pub ValidEcamOffset : ℕ → Type 0
@@ -9,3 +21,102 @@ ValidEcamOffset off = (off < 256 * 1024 * 1024) × (off % 4 ≡ 0)
 
 abbrev pub MaxPciCaps : ℕ
 MaxPciCaps = 48
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub le16_spec : List ℕ → ℕ → ℕ
+le16_spec bs off = idx bs off + idx bs (off + 1) * 256
+
+abbrev pub ecam_offset_spec : ℕ → ℕ → ℕ → ℕ → Option ℕ
+ecam_offset_spec bus device function reg_offset =
+  cond (ltb device 32 && ltb function 8 && ltb reg_offset 4096 && eqb (reg_offset % 4) 0)
+    (some (bus * 1048576 + device * 32768 + function * 4096 + reg_offset))
+    none
+
+-- 0 = Ok, 1 = BufferTooShort, 2 = DeviceNotPresent
+abbrev pub header_tag_spec : List ℕ → ℕ
+header_tag_spec cfg =
+  cond (ltb (length cfg) 64) 1
+    (cond (eqb (le16_spec cfg 0) 65535) 2 0)
+
+abbrev pub bar32_is_io_spec : ℕ → Bool
+bar32_is_io_spec raw = eqb (raw % 2) 1
+
+abbrev pub bar32_base_spec : ℕ → ℕ
+bar32_base_spec raw =
+  cond (bar32_is_io_spec raw)
+    (raw - raw % 4)
+    (raw - raw % 16)
+
+abbrev pub bar32_size_spec : ℕ → ℕ → ℕ
+bar32_size_spec raw size_mask =
+  let masked = cond (bar32_is_io_spec raw) (size_mask - size_mask % 4) (size_mask - size_mask % 16) in
+  cond (eqb masked 0) 0 (2 ^ 32 - masked)
+
+abbrev pub bar32_prefetch_spec : ℕ → Bool
+bar32_prefetch_spec raw =
+  cond (bar32_is_io_spec raw) false (eqb ((raw / 8) % 2) 1)
+
+abbrev pub bar64_base_spec : ℕ → ℕ → ℕ
+bar64_base_spec raw_lo raw_hi =
+  raw_hi * 2 ^ 32 + (raw_lo - raw_lo % 16)
+
+abbrev pub bar64_size_spec : ℕ → ℕ → ℕ
+bar64_size_spec mask_lo mask_hi =
+  let m = mask_hi * 2 ^ 32 + (mask_lo - mask_lo % 16) in
+  cond (eqb m 0) 0 (2 ^ 64 - m)
+
+abbrev pub bar64_prefetch_spec : ℕ → Bool
+bar64_prefetch_spec raw_lo = eqb ((raw_lo / 8) % 2) 1
+
+abbrev pub cap_pack : ℕ → ℕ → ℕ → ℕ
+cap_pack id off nxt = id * 65536 + off * 256 + nxt
+
+unfoldable pub repeat_zero : ℕ → List ℕ
+repeat_zero zero = []
+repeat_zero (suc n) = 0 ∷ repeat_zero n
+
+abbrev pub zeros64 : List ℕ
+zeros64 = repeat_zero 64
+
+-- Capability walk status tag: 0 = Ok, 3 = InvalidCapabilityOffset, 4 = CapabilityCycle
+unfoldable pub walk_caps_tag_go : List ℕ → List ℕ → ℕ → ℕ → ℕ
+walk_caps_tag_go _ _ ptr zero = cond (eqb ptr 0) 0 4
+walk_caps_tag_go cfg visited ptr (suc rem) =
+  cond (eqb ptr 0) 0
+    (cond (ltb ptr 64 || ltb 252 ptr) 3
+      (let slot = ptr / 4 in
+       cond (eqb (idx visited slot) 0)
+         (let nxt = idx cfg (ptr + 1) - (idx cfg (ptr + 1) % 4) in
+          walk_caps_tag_go cfg (set visited slot 1) nxt rem)
+         4))
+
+-- Exact sequence of packed capabilities (id * 65536 + offset * 256 + next) on Ok path
+unfoldable pub walk_caps_list_go : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+walk_caps_list_go _ _ _ zero = []
+walk_caps_list_go cfg visited ptr (suc rem) =
+  cond (eqb ptr 0) []
+    (cond (ltb ptr 64 || ltb 252 ptr) []
+      (let slot = ptr / 4 in
+       cond (eqb (idx visited slot) 0)
+         (let id = idx cfg ptr in
+          let nxt = idx cfg (ptr + 1) - (idx cfg (ptr + 1) % 4) in
+          cap_pack id ptr nxt ∷ walk_caps_list_go cfg (set visited slot 1) nxt rem)
+         []))
+
+-- Top-level capability walk status tag: 0 = Ok, 1 = BufferTooShort, 3 = InvalidCapabilityOffset, 4 = CapabilityCycle
+abbrev pub walk_caps_tag_spec : List ℕ → ℕ
+walk_caps_tag_spec cfg =
+  cond (ltb (length cfg) 256) 1
+    (cond (eqb ((le16_spec cfg 6 / 16) % 2) 0) 0
+      (let ptr = idx cfg 52 - (idx cfg 52 % 4) in
+       walk_caps_tag_go cfg zeros64 ptr 48))
+
+-- Top-level capability walk packed list
+abbrev pub walk_caps_list_spec : List ℕ → List ℕ
+walk_caps_list_spec cfg =
+  cond (ltb (length cfg) 256) []
+    (cond (eqb ((le16_spec cfg 6 / 16) % 2) 0) []
+      (let ptr = idx cfg 52 - (idx cfg 52 % 4) in
+       walk_caps_list_go cfg zeros64 ptr 48))

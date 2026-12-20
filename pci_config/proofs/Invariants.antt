@@ -1,0 +1,33 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.pci_config.crate.given use walk_capabilities-given
+from Rattle.pci_config.specs use
+    idx, cap_pack, repeat_zero,
+    walk_caps_tag_go, walk_caps_list_go, walk_caps_tag_spec, walk_caps_list_spec
+from native.List use drop, get_elem?, length
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub walk_capabilities : walk_capabilities-given {𝓁, _}
+walk_capabilities = record {
+  loop-z = λ now.
+    (now.z ≤ 64)
+    × (now.visited ≡ repeat_zero now.z);
+  loop-z-measure = λ now. 64 - now.z;
+  loop-step = λ now.
+    (now.step ≤ 48)
+    × (length now.visited ≡ 64)
+    × (length now.caps ≡ now.step)
+    × (walk_caps_tag_go now.cfg.now now.visited now.ptr (48 - now.step) ≡ walk_caps_tag_spec now.cfg.now)
+    × (drop now.step (walk_caps_list_spec now.cfg.now) ≡ walk_caps_list_go now.cfg.now now.visited now.ptr (48 - now.step))
+    × (length (walk_caps_list_spec now.cfg.now) ≡ now.step + length (walk_caps_list_go now.cfg.now now.visited now.ptr (48 - now.step)))
+    × ((k : ℕ) → k < now.step →
+        (elim (get_elem? now.caps k) [ | none ↦ 0 | some c ↦ cap_pack c.id c.offset c.next ])
+          ≡ idx (walk_caps_list_spec now.cfg.now) k);
+  loop-step-measure = λ now. 48 - now.step;
+}
