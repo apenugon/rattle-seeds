@@ -1,0 +1,326 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified ZeroMQ Z85 (RFC 32) and Adobe Ascii85 binary-to-ASCII codecs
+//! with strict u32 overflow rejection (`100% full_spec`, `0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.base85.specs use z85_char_spec, z85_val_spec, z85_u32_spec, z85_dec_u32_spec, z85_encode_spec, z85_decode_spec, a85_u32_spec, a85_dec_u32_spec, a85_encode_spec, a85_decode_spec, be32_spec };
+
+/// Encode a single base-85 digit (`0..85`) into its ZeroMQ Z85 ASCII byte.
+#[total]
+#[inline(always)]
+pub fn z85_encode_digit(d: u8) -> u8
+    requires { d < 85 }
+    ensures { result ≡ z85_char_spec d }
+{
+    if d < 10 {
+        b'0' + d
+    } else if d < 36 {
+        b'a' + (d - 10)
+    } else if d < 62 {
+        b'A' + (d - 36)
+    } else {
+        match d {
+            62 => b'.', 63 => b'-', 64 => b':', 65 => b'+', 66 => b'=',
+            67 => b'^', 68 => b'!', 69 => b'/', 70 => b'*', 71 => b'?',
+            72 => b'&', 73 => b'<', 74 => b'>', 75 => b'(', 76 => b')',
+            77 => b'[', 78 => b']', 79 => b'{', 80 => b'}', 81 => b'@',
+            82 => b'%', 83 => b'$', _ => b'#',
+        }
+    }
+}
+
+/// Decode a ZeroMQ Z85 ASCII byte into its base-85 digit (`0..85`), or `None` if invalid.
+#[total]
+#[inline(always)]
+pub fn z85_decode_char(b: u8) -> Option<u8>
+    ensures { result ≡ z85_val_spec b }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'z' {
+        Some(10 + (b - b'a'))
+    } else if b >= b'A' && b <= b'Z' {
+        Some(36 + (b - b'A'))
+    } else {
+        match b {
+            b'.' => Some(62), b'-' => Some(63), b':' => Some(64), b'+' => Some(65),
+            b'=' => Some(66), b'^' => Some(67), b'!' => Some(68), b'/' => Some(69),
+            b'*' => Some(70), b'?' => Some(71), b'&' => Some(72), b'<' => Some(73),
+            b'>' => Some(74), b'(' => Some(75), b')' => Some(76), b'[' => Some(77),
+            b']' => Some(78), b'{' => Some(79), b'}' => Some(80), b'@' => Some(81),
+            b'%' => Some(82), b'$' => Some(83), b'#' => Some(84), _ => None,
+        }
+    }
+}
+
+/// Encode a single 32-bit big-endian word into 5 ZeroMQ Z85 ASCII bytes.
+#[total]
+#[inline(always)]
+pub fn z85_encode_u32(v: u32) -> [u8; 5]
+    ensures { result ≡ z85_u32_spec v }
+{
+    let n = v as u64;
+    let d0 = ((n / 52_200_625) % 85) as u8;
+    let d1 = ((n / 614_125) % 85) as u8;
+    let d2 = ((n / 7_225) % 85) as u8;
+    let d3 = ((n / 85) % 85) as u8;
+    let d4 = (n % 85) as u8;
+    [
+        z85_encode_digit(d0),
+        z85_encode_digit(d1),
+        z85_encode_digit(d2),
+        z85_encode_digit(d3),
+        z85_encode_digit(d4),
+    ]
+}
+
+/// Decode 5 ZeroMQ Z85 ASCII bytes into a 32-bit word (`None` on invalid char or `>= 2^32` overflow).
+#[total]
+#[inline(always)]
+pub fn z85_decode_u32(c0: u8, c1: u8, c2: u8, c3: u8, c4: u8) -> Option<u32>
+    ensures { result ≡ z85_dec_u32_spec c0 c1 c2 c3 c4 }
+{
+    let d0 = match z85_decode_char(c0) { Some(v) => v as u64, None => return None };
+    let d1 = match z85_decode_char(c1) { Some(v) => v as u64, None => return None };
+    let d2 = match z85_decode_char(c2) { Some(v) => v as u64, None => return None };
+    let d3 = match z85_decode_char(c3) { Some(v) => v as u64, None => return None };
+    let d4 = match z85_decode_char(c4) { Some(v) => v as u64, None => return None };
+    let acc = d0 * 52_200_625 + d1 * 614_125 + d2 * 7_225 + d3 * 85 + d4;
+    if acc >= 4_294_967_296 {
+        None
+    } else {
+        Some(acc as u32)
+    }
+}
+
+#[total]
+#[inline(always)]
+fn read_be32(bs: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length bs.now }
+    ensures { result ≡ be32_spec bs.now off }
+{
+    (bs[off] as u32) * 16_777_216
+        + (bs[off + 1] as u32) * 65_536
+        + (bs[off + 2] as u32) * 256
+        + (bs[off + 3] as u32)
+}
+
+/// Encode bytes with ZeroMQ Z85 (RFC 32). Returns `None` iff `data.len() % 4 != 0`.
+#[total]
+#[inline]
+pub fn z85_encode(data: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ z85_encode_spec data.now }
+{
+    let n = data.len();
+    if (n % 4) != 0 {
+        return None;
+    }
+    let blocks = n / 4;
+    let mut out: Vec<u8> = Vec::with_capacity(blocks * 5);
+    let mut i: usize = 0;
+    while i < blocks {
+        let w = read_be32(data, i * 4);
+        let enc = z85_encode_u32(w);
+        out.push(enc[0]);
+        out.push(enc[1]);
+        out.push(enc[2]);
+        out.push(enc[3]);
+        out.push(enc[4]);
+        i = i + 1;
+    }
+    Some(out)
+}
+
+/// Decode ZeroMQ Z85 bytes (RFC 32). Returns `None` on non-multiple-of-5 length, invalid char, or overflow.
+#[total]
+#[inline]
+pub fn z85_decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ z85_decode_spec input.now }
+{
+    let n = input.len();
+    if (n % 5) != 0 {
+        return None;
+    }
+    let blocks = n / 5;
+    let mut out: Vec<u8> = Vec::with_capacity(blocks * 4);
+    let mut i: usize = 0;
+    while i < blocks {
+        let off = i * 5;
+        let v = match z85_decode_u32(input[off], input[off + 1], input[off + 2], input[off + 3], input[off + 4]) {
+            Some(x) => x,
+            None => return None,
+        };
+        out.push(((v / 16_777_216) % 256) as u8);
+        out.push(((v / 65_536) % 256) as u8);
+        out.push(((v / 256) % 256) as u8);
+        out.push((v % 256) as u8);
+        i = i + 1;
+    }
+    Some(out)
+}
+
+/// Encode a single 32-bit big-endian word into 5 Adobe Ascii85 bytes (`!`..=`u`).
+#[total]
+#[inline(always)]
+pub fn ascii85_encode_u32(v: u32) -> [u8; 5]
+    ensures { result ≡ a85_u32_spec v }
+{
+    let n = v as u64;
+    [
+        33 + ((n / 52_200_625) % 85) as u8,
+        33 + ((n / 614_125) % 85) as u8,
+        33 + ((n / 7_225) % 85) as u8,
+        33 + ((n / 85) % 85) as u8,
+        33 + (n % 85) as u8,
+    ]
+}
+
+/// Decode 5 Adobe Ascii85 bytes (`!`..=`u`) into a 32-bit word (`None` on invalid char or overflow).
+#[total]
+#[inline(always)]
+pub fn ascii85_decode_u32(c0: u8, c1: u8, c2: u8, c3: u8, c4: u8) -> Option<u32>
+    ensures { result ≡ a85_dec_u32_spec c0 c1 c2 c3 c4 }
+{
+    if c0 < 33 || c0 > 117 || c1 < 33 || c1 > 117 || c2 < 33 || c2 > 117 || c3 < 33 || c3 > 117 || c4 < 33 || c4 > 117 {
+        return None;
+    }
+    let acc = ((c0 - 33) as u64) * 52_200_625
+        + ((c1 - 33) as u64) * 614_125
+        + ((c2 - 33) as u64) * 7_225
+        + ((c3 - 33) as u64) * 85
+        + ((c4 - 33) as u64);
+    if acc >= 4_294_967_296 {
+        None
+    } else {
+        Some(acc as u32)
+    }
+}
+
+/// Encode arbitrary-length bytes into Adobe Ascii85 (uncompressed, no `z` shorthand).
+#[total]
+#[inline]
+pub fn ascii85_encode(data: &[u8]) -> Vec<u8>
+    ensures { result ≡ a85_encode_spec data.now }
+{
+    let n = data.len();
+    let full = n / 4;
+    let rem = n % 4;
+    let mut out: Vec<u8> = Vec::with_capacity(full * 5 + 4);
+    let mut i: usize = 0;
+    while i < full {
+        let w = read_be32(data, i * 4);
+        let enc = ascii85_encode_u32(w);
+        out.push(enc[0]);
+        out.push(enc[1]);
+        out.push(enc[2]);
+        out.push(enc[3]);
+        out.push(enc[4]);
+        i = i + 1;
+    }
+    if rem > 0 {
+        let off = full * 4;
+        let b0 = data[off] as u64;
+        let b1 = if rem > 1 { data[off + 1] as u64 } else { 0 };
+        let b2 = if rem > 2 { data[off + 2] as u64 } else { 0 };
+        let v = b0 * 16_777_216 + b1 * 65_536 + b2 * 256;
+        out.push(33 + ((v / 52_200_625) % 85) as u8);
+        out.push(33 + ((v / 614_125) % 85) as u8);
+        if rem >= 2 {
+            out.push(33 + ((v / 7_225) % 85) as u8);
+        }
+        if rem >= 3 {
+            out.push(33 + ((v / 85) % 85) as u8);
+        }
+    }
+    out
+}
+
+/// Decode arbitrary-length Adobe Ascii85 bytes (`None` on `len % 5 == 1`, invalid char, or overflow).
+#[total]
+#[inline]
+pub fn ascii85_decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ a85_decode_spec input.now }
+{
+    let n = input.len();
+    let full = n / 5;
+    let rem = n % 5;
+    if rem == 1 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(full * 4 + 3);
+    let mut i: usize = 0;
+    while i < full {
+        let off = i * 5;
+        let v = match ascii85_decode_u32(input[off], input[off + 1], input[off + 2], input[off + 3], input[off + 4]) {
+            Some(x) => x,
+            None => return None,
+        };
+        out.push(((v / 16_777_216) % 256) as u8);
+        out.push(((v / 65_536) % 256) as u8);
+        out.push(((v / 256) % 256) as u8);
+        out.push((v % 256) as u8);
+        i = i + 1;
+    }
+    if rem > 0 {
+        let off = full * 5;
+        let c0 = input[off];
+        let c1 = input[off + 1];
+        let c2 = if rem > 2 { input[off + 2] } else { 117 };
+        let c3 = if rem > 3 { input[off + 3] } else { 117 };
+        let v = match ascii85_decode_u32(c0, c1, c2, c3, 117) {
+            Some(x) => x,
+            None => return None,
+        };
+        out.push(((v / 16_777_216) % 256) as u8);
+        if rem >= 3 {
+            out.push(((v / 65_536) % 256) as u8);
+        }
+        if rem >= 4 {
+            out.push(((v / 256) % 256) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[test]
+pub fn test_z85_rfc32_official_vector() {
+    // Official ZeroMQ RFC 32 test vector: 0x864FD26FB559F75B -> "HelloWorld"
+    let raw: [u8; 8] = [0x86, 0x4F, 0xD2, 0x6F, 0xB5, 0x59, 0xF7, 0x5B];
+    let enc = z85_encode(&raw).unwrap();
+    assert_eq!(enc.as_slice(), b"HelloWorld");
+    let dec = z85_decode(enc.as_slice()).unwrap();
+    assert_eq!(dec.as_slice(), raw.as_slice());
+
+    // Invalid lengths & overflow ("#####" = 85^5 - 1 >= 2^32) rejected
+    assert_eq!(z85_encode(b"abc"), None);
+    assert_eq!(z85_decode(b"HelloW"), None);
+    assert_eq!(z85_decode(b"#####"), None);
+    assert_eq!(z85_decode(b"Hell "), None);
+}
+
+#[test]
+pub fn test_ascii85_vectors_and_partial_tails() {
+    // Standard Ascii85 vectors
+    let m = ascii85_encode(b"Man ");
+    assert_eq!(m.as_slice(), b"9jqo^");
+    assert_eq!(ascii85_decode(m.as_slice()).unwrap().as_slice(), b"Man ");
+
+    // Partial tail lengths: 0, 1, 2, 3, 5, 7 bytes
+    let samples: [&[u8]; 6] = [b"", b"A", b"AB", b"ABC", b"Hello", b"Rattle!"];
+    for s in samples {
+        let e = ascii85_encode(s);
+        let d = ascii85_decode(e.as_slice()).unwrap();
+        assert_eq!(d.as_slice(), s);
+    }
+
+    // Invalid length (len % 5 == 1) & overflow ("uuuuu") rejected
+    assert_eq!(ascii85_decode(b"a"), None);
+    assert_eq!(ascii85_decode(b"uuuuu"), None);
+    assert_eq!(ascii85_decode(b"9jqo "), None);
+}

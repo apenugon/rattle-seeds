@@ -1,0 +1,211 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base85.crate.needs use
+    z85_encode_digit-returns-goal,
+    z85_decode_char-returns-goal,
+    z85_encode_u32-returns-goal,
+    z85_decode_u32-returns-in-None-goal,
+    z85_decode_u32-returns-in-None-2-goal,
+    z85_decode_u32-returns-in-None-3-goal,
+    z85_decode_u32-returns-in-None-4-goal,
+    z85_decode_u32-returns-in-None-5-goal,
+    z85_decode_u32-returns-goal,
+    ascii85_encode_u32-returns-goal,
+    ascii85_decode_u32-returns-then-c4-gt117-goal,
+    ascii85_decode_u32-returns-goal,
+    z85_encode-loop-i-preserved-goal,
+    z85_encode-returns-goal,
+    z85_decode-loop-i-init-goal,
+    z85_decode-returns-in-None-goal,
+    z85_decode-loop-i-preserved-goal,
+    z85_decode-returns-goal,
+    ascii85_encode-loop-i-preserved-goal,
+    ascii85_encode-returns-goal,
+    ascii85_decode-loop-i-init-goal,
+    ascii85_decode-returns-in-None-goal,
+    ascii85_decode-loop-i-preserved-goal,
+    ascii85_decode-returns-in-None-2-goal,
+    ascii85_decode-returns-goal
+from Rattle.base85.specs use
+    idx, z85_char_spec, z85_val_spec, be32_spec, u32_to_be4,
+    z85_u32_spec, z85_dec_u32_spec, z85_encode_blocks, z85_decode_blocks,
+    a85_u32_spec, a85_dec_u32_spec, a85_encode_blocks, a85_decode_blocks
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+list5_eq : (xs : List ℕ) (a b c d e : ℕ)
+  → length xs ≡ 5
+  → get_elem? xs 0 ≡ some a → get_elem? xs 1 ≡ some b → get_elem? xs 2 ≡ some c
+  → get_elem? xs 3 ≡ some d → get_elem? xs 4 ≡ some e
+  → xs ≡ a ∷ b ∷ c ∷ d ∷ e ∷ []
+list5_eq (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ []) _ _ _ _ _ _ h0 h1 h2 h3 h4 = grind only (h0, h1, h2, h3, h4)
+list5_eq [] _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+list5_eq (_ ∷ []) _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+list5_eq (_ ∷ _ ∷ []) _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+list5_eq (_ ∷ _ ∷ _ ∷ []) _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+list5_eq (_ ∷ _ ∷ _ ∷ _ ∷ []) _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+list5_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ _ hl _ _ _ _ _ = absurd (grind only hl)
+
+abbrev opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend _ none = none
+opt_prepend pre (some rest) = some (pre ++ rest)
+
+opt_prepend_nil : (o : Option (List ℕ)) → opt_prepend [] o ≡ o
+opt_prepend_nil none = refl
+opt_prepend_nil (some _) = refl
+
+opt_prepend_step : (pre chunk : List ℕ) (o : Option (List ℕ))
+  → opt_prepend pre (elim o [ | none ↦ none | some r ↦ some (chunk ++ r) ])
+    ≡ opt_prepend (pre ++ chunk) o
+opt_prepend_step _ _ none = refl
+opt_prepend_step pre chunk (some r) = ap some (grind only (list_append_assoc pre chunk r))
+
+z85_enc_step : (bs : List ℕ) (off rem : ℕ) → 0 < rem
+  → z85_encode_blocks bs off rem ≡ z85_u32_spec (be32_spec bs off) ++ z85_encode_blocks bs (off + 4) (rem - 1)
+unfolding z85_encode_blocks
+z85_enc_step _ _ zero h = absurd (grind only h)
+z85_enc_step _ _ (suc _) _ = grind
+
+z85_dec_step : (bs : List ℕ) (off rem : ℕ) → 0 < rem
+  → z85_decode_blocks bs off rem ≡
+      elim (z85_dec_u32_spec (idx bs off) (idx bs (off + 1)) (idx bs (off + 2)) (idx bs (off + 3)) (idx bs (off + 4))) [
+        | none ↦ none
+        | some v ↦ elim (z85_decode_blocks bs (off + 5) (rem - 1)) [
+            | none ↦ none
+            | some rest ↦ some (u32_to_be4 v ++ rest)
+          ]
+      ]
+unfolding z85_decode_blocks
+z85_dec_step _ _ zero h = absurd (grind only h)
+z85_dec_step _ _ (suc _) _ = grind
+
+a85_enc_step : (bs : List ℕ) (off rem : ℕ) → 0 < rem
+  → a85_encode_blocks bs off rem ≡ a85_u32_spec (be32_spec bs off) ++ a85_encode_blocks bs (off + 4) (rem - 1)
+unfolding a85_encode_blocks
+a85_enc_step _ _ zero h = absurd (grind only h)
+a85_enc_step _ _ (suc _) _ = grind
+
+a85_dec_step : (bs : List ℕ) (off rem : ℕ) → 0 < rem
+  → a85_decode_blocks bs off rem ≡
+      elim (a85_dec_u32_spec (idx bs off) (idx bs (off + 1)) (idx bs (off + 2)) (idx bs (off + 3)) (idx bs (off + 4))) [
+        | none ↦ none
+        | some v ↦ elim (a85_decode_blocks bs (off + 5) (rem - 1)) [
+            | none ↦ none
+            | some rest ↦ some (u32_to_be4 v ++ rest)
+          ]
+      ]
+unfolding a85_decode_blocks
+a85_dec_step _ _ zero h = absurd (grind only h)
+a85_dec_step _ _ (suc _) _ = grind
+
+pub z85_encode_digit-returns : z85_encode_digit-returns-goal {𝓁}
+unfolding z85_char_spec
+z85_encode_digit-returns known = grind
+
+pub z85_decode_char-returns : z85_decode_char-returns-goal {𝓁}
+unfolding z85_val_spec
+z85_decode_char-returns known = grind
+
+pub z85_encode_u32-returns : z85_encode_u32-returns-goal {𝓁}
+unfolding z85_u32_spec
+z85_encode_u32-returns known = grind
+
+pub z85_decode_u32-returns-in-None : z85_decode_u32-returns-in-None-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns-in-None known = grind
+
+pub z85_decode_u32-returns-in-None-2 : z85_decode_u32-returns-in-None-2-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns-in-None-2 known = grind
+
+pub z85_decode_u32-returns-in-None-3 : z85_decode_u32-returns-in-None-3-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns-in-None-3 known = grind
+
+pub z85_decode_u32-returns-in-None-4 : z85_decode_u32-returns-in-None-4-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns-in-None-4 known = grind
+
+pub z85_decode_u32-returns-in-None-5 : z85_decode_u32-returns-in-None-5-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns-in-None-5 known = grind
+
+pub z85_decode_u32-returns : z85_decode_u32-returns-goal {𝓁}
+unfolding z85_dec_u32_spec
+z85_decode_u32-returns known = grind
+
+pub ascii85_encode_u32-returns : ascii85_encode_u32-returns-goal {𝓁}
+unfolding a85_u32_spec
+ascii85_encode_u32-returns known = grind
+
+pub ascii85_decode_u32-returns-then-c4-gt117 : ascii85_decode_u32-returns-then-c4-gt117-goal {𝓁}
+unfolding a85_dec_u32_spec
+ascii85_decode_u32-returns-then-c4-gt117 known = grind
+
+pub ascii85_decode_u32-returns : ascii85_decode_u32-returns-goal {𝓁}
+unfolding a85_dec_u32_spec
+ascii85_decode_u32-returns known = grind
+
+pub z85_encode-loop-i-preserved : z85_encode-loop-i-preserved-goal {𝓁}
+z85_encode-loop-i-preserved known =
+  grind (list5_eq, list_append_assoc, z85_enc_step)
+
+pub z85_encode-returns : z85_encode-returns-goal {𝓁}
+unfolding z85_encode_blocks
+z85_encode-returns known = grind (list_append_nil)
+
+pub z85_decode-loop-i-init : z85_decode-loop-i-init-goal {𝓁}
+z85_decode-loop-i-init known = grind (opt_prepend_nil)
+
+pub z85_decode-returns-in-None : z85_decode-returns-in-None-goal {𝓁}
+z85_decode-returns-in-None known = grind (z85_dec_step)
+
+pub z85_decode-loop-i-preserved : z85_decode-loop-i-preserved-goal {𝓁}
+z85_decode-loop-i-preserved known =
+  grind (list_append_assoc, opt_prepend_step, z85_dec_step)
+
+pub z85_decode-returns : z85_decode-returns-goal {𝓁}
+unfolding z85_decode_blocks
+z85_decode-returns known = grind (list_append_nil)
+
+pub ascii85_encode-loop-i-preserved : ascii85_encode-loop-i-preserved-goal {𝓁}
+ascii85_encode-loop-i-preserved known =
+  grind (list5_eq, list_append_assoc, a85_enc_step)
+
+pub ascii85_encode-returns : ascii85_encode-returns-goal {𝓁}
+unfolding a85_encode_blocks
+ascii85_encode-returns known = grind (list_append_nil, list_append_assoc)
+
+pub ascii85_decode-loop-i-init : ascii85_decode-loop-i-init-goal {𝓁}
+ascii85_decode-loop-i-init known = grind (opt_prepend_nil)
+
+pub ascii85_decode-returns-in-None : ascii85_decode-returns-in-None-goal {𝓁}
+ascii85_decode-returns-in-None known = grind (a85_dec_step)
+
+pub ascii85_decode-loop-i-preserved : ascii85_decode-loop-i-preserved-goal {𝓁}
+ascii85_decode-loop-i-preserved known =
+  grind (list_append_assoc, opt_prepend_step, a85_dec_step)
+
+pub ascii85_decode-returns-in-None-2 : ascii85_decode-returns-in-None-2-goal {𝓁}
+unfolding a85_decode_blocks
+ascii85_decode-returns-in-None-2 known = grind (list_append_nil)
+
+pub ascii85_decode-returns : ascii85_decode-returns-goal {𝓁}
+unfolding a85_decode_blocks
+ascii85_decode-returns known = grind (list_append_nil, list_append_assoc)

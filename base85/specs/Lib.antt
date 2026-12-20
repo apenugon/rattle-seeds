@@ -1,0 +1,234 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical ZeroMQ Z85 (RFC 32) & Adobe Ascii85 specification:
+--   - Exact 85-char Z85 alphabet bijection (`z85_char_spec`, `z85_val_spec`)
+--   - Exact 4-byte <-> 5-char base-85 word codecs with strict `< 2^32` overflow rejection
+--   - Exact streaming block specs for Z85 (strict multiple of 4/5) and Ascii85 (arbitrary length)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Exact 85-character ZeroMQ Z85 alphabet (RFC 32):
+-- "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+unfoldable pub z85_char_spec : ℕ → ℕ
+z85_char_spec d =
+  cond (ltb d 10) (48 + d)
+    (cond (ltb d 36) (97 + (d - 10))
+      (cond (ltb d 62) (65 + (d - 36))
+        (cond (eqb d 62) 46
+          (cond (eqb d 63) 45
+            (cond (eqb d 64) 58
+              (cond (eqb d 65) 43
+                (cond (eqb d 66) 61
+                  (cond (eqb d 67) 94
+                    (cond (eqb d 68) 33
+                      (cond (eqb d 69) 47
+                        (cond (eqb d 70) 42
+                          (cond (eqb d 71) 63
+                            (cond (eqb d 72) 38
+                              (cond (eqb d 73) 60
+                                (cond (eqb d 74) 62
+                                  (cond (eqb d 75) 40
+                                    (cond (eqb d 76) 41
+                                      (cond (eqb d 77) 91
+                                        (cond (eqb d 78) 93
+                                          (cond (eqb d 79) 123
+                                            (cond (eqb d 80) 125
+                                              (cond (eqb d 81) 64
+                                                (cond (eqb d 82) 37
+                                                  (cond (eqb d 83) 36 35))))))))))))))))))))))))
+
+unfoldable pub z85_val_spec : ℕ → Option ℕ
+z85_val_spec b =
+  cond (leb 48 b && leb b 57) (some (b - 48))
+    (cond (leb 97 b && leb b 122) (some (10 + (b - 97)))
+      (cond (leb 65 b && leb b 90) (some (36 + (b - 65)))
+        (cond (eqb b 46) (some 62)
+          (cond (eqb b 45) (some 63)
+            (cond (eqb b 58) (some 64)
+              (cond (eqb b 43) (some 65)
+                (cond (eqb b 61) (some 66)
+                  (cond (eqb b 94) (some 67)
+                    (cond (eqb b 33) (some 68)
+                      (cond (eqb b 47) (some 69)
+                        (cond (eqb b 42) (some 70)
+                          (cond (eqb b 63) (some 71)
+                            (cond (eqb b 38) (some 72)
+                              (cond (eqb b 60) (some 73)
+                                (cond (eqb b 62) (some 74)
+                                  (cond (eqb b 40) (some 75)
+                                    (cond (eqb b 41) (some 76)
+                                      (cond (eqb b 91) (some 77)
+                                        (cond (eqb b 93) (some 78)
+                                          (cond (eqb b 123) (some 79)
+                                            (cond (eqb b 125) (some 80)
+                                              (cond (eqb b 64) (some 81)
+                                                (cond (eqb b 37) (some 82)
+                                                  (cond (eqb b 36) (some 83)
+                                                    (cond (eqb b 35) (some 84) none)))))))))))))))))))))))))
+
+abbrev pub be32_spec : List ℕ → ℕ → ℕ
+be32_spec bs off =
+  idx bs off * 16777216
+    + idx bs (off + 1) * 65536
+    + idx bs (off + 2) * 256
+    + idx bs (off + 3)
+
+abbrev pub u32_to_be4 : ℕ → List ℕ
+u32_to_be4 v =
+  (v / 16777216) % 256
+    ∷ (v / 65536) % 256
+    ∷ (v / 256) % 256
+    ∷ v % 256
+    ∷ []
+
+unfoldable pub z85_u32_spec : ℕ → List ℕ
+z85_u32_spec v =
+  z85_char_spec ((v / 52200625) % 85)
+    ∷ z85_char_spec ((v / 614125) % 85)
+    ∷ z85_char_spec ((v / 7225) % 85)
+    ∷ z85_char_spec ((v / 85) % 85)
+    ∷ z85_char_spec (v % 85)
+    ∷ []
+
+unfoldable pub z85_dec_u32_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+z85_dec_u32_spec c0 c1 c2 c3 c4 =
+  elim (z85_val_spec c0) [
+    | none ↦ none
+    | some d0 ↦ elim (z85_val_spec c1) [
+        | none ↦ none
+        | some d1 ↦ elim (z85_val_spec c2) [
+            | none ↦ none
+            | some d2 ↦ elim (z85_val_spec c3) [
+                | none ↦ none
+                | some d3 ↦ elim (z85_val_spec c4) [
+                    | none ↦ none
+                    | some d4 ↦
+                        let acc = d0 * 52200625 + d1 * 614125 + d2 * 7225 + d3 * 85 + d4 in
+                        cond (ltb acc (2 ^ 32)) (some acc) none
+                  ]
+              ]
+          ]
+      ]
+  ]
+
+unfoldable pub z85_encode_blocks : List ℕ → ℕ → ℕ → List ℕ
+z85_encode_blocks _ _ zero = []
+z85_encode_blocks bs off (suc rem) =
+  z85_u32_spec (be32_spec bs off) ++ z85_encode_blocks bs (off + 4) rem
+
+abbrev pub z85_encode_spec : List ℕ → Option (List ℕ)
+z85_encode_spec bs =
+  cond (eqb (length bs % 4) 0)
+    (some (z85_encode_blocks bs 0 (length bs / 4)))
+    none
+
+unfoldable pub z85_decode_blocks : List ℕ → ℕ → ℕ → Option (List ℕ)
+z85_decode_blocks _ _ zero = some []
+z85_decode_blocks bs off (suc rem) =
+  elim (z85_dec_u32_spec (idx bs off) (idx bs (off + 1)) (idx bs (off + 2)) (idx bs (off + 3)) (idx bs (off + 4))) [
+    | none ↦ none
+    | some v ↦ elim (z85_decode_blocks bs (off + 5) rem) [
+        | none ↦ none
+        | some rest ↦ some (u32_to_be4 v ++ rest)
+      ]
+  ]
+
+abbrev pub z85_decode_spec : List ℕ → Option (List ℕ)
+z85_decode_spec bs =
+  cond (eqb (length bs % 5) 0)
+    (z85_decode_blocks bs 0 (length bs / 5))
+    none
+
+-- Adobe Ascii85 (`!` = 33 .. `u` = 117)
+unfoldable pub a85_u32_spec : ℕ → List ℕ
+a85_u32_spec v =
+  (33 + (v / 52200625) % 85)
+    ∷ (33 + (v / 614125) % 85)
+    ∷ (33 + (v / 7225) % 85)
+    ∷ (33 + (v / 85) % 85)
+    ∷ (33 + v % 85)
+    ∷ []
+
+unfoldable pub a85_dec_u32_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+a85_dec_u32_spec c0 c1 c2 c3 c4 =
+  cond (leb 33 c0 && leb c0 117 && leb 33 c1 && leb c1 117
+        && leb 33 c2 && leb c2 117 && leb 33 c3 && leb c3 117
+        && leb 33 c4 && leb c4 117)
+    (let acc = (c0 - 33) * 52200625 + (c1 - 33) * 614125 + (c2 - 33) * 7225 + (c3 - 33) * 85 + (c4 - 33) in
+     cond (ltb acc (2 ^ 32)) (some acc) none)
+    none
+
+unfoldable pub a85_encode_blocks : List ℕ → ℕ → ℕ → List ℕ
+a85_encode_blocks _ _ zero = []
+a85_encode_blocks bs off (suc rem) =
+  a85_u32_spec (be32_spec bs off) ++ a85_encode_blocks bs (off + 4) rem
+
+abbrev pub a85_encode_tail_spec : List ℕ → ℕ → ℕ → List ℕ
+a85_encode_tail_spec bs off rem =
+  cond (eqb rem 0) []
+    (let b0 = idx bs off in
+     let b1 = cond (ltb 1 rem) (idx bs (off + 1)) 0 in
+     let b2 = cond (ltb 2 rem) (idx bs (off + 2)) 0 in
+     let v = b0 * 16777216 + b1 * 65536 + b2 * 256 in
+     cond (eqb rem 1)
+       ((33 + (v / 52200625) % 85) ∷ (33 + (v / 614125) % 85) ∷ [])
+       (cond (eqb rem 2)
+         ((33 + (v / 52200625) % 85) ∷ (33 + (v / 614125) % 85) ∷ (33 + (v / 7225) % 85) ∷ [])
+         ((33 + (v / 52200625) % 85) ∷ (33 + (v / 614125) % 85) ∷ (33 + (v / 7225) % 85) ∷ (33 + (v / 85) % 85) ∷ [])))
+
+abbrev pub a85_encode_spec : List ℕ → List ℕ
+a85_encode_spec bs =
+  let full = length bs / 4 in
+  let rem = length bs % 4 in
+  a85_encode_blocks bs 0 full ++ a85_encode_tail_spec bs (full * 4) rem
+
+unfoldable pub a85_decode_blocks : List ℕ → ℕ → ℕ → Option (List ℕ)
+a85_decode_blocks _ _ zero = some []
+a85_decode_blocks bs off (suc rem) =
+  elim (a85_dec_u32_spec (idx bs off) (idx bs (off + 1)) (idx bs (off + 2)) (idx bs (off + 3)) (idx bs (off + 4))) [
+    | none ↦ none
+    | some v ↦ elim (a85_decode_blocks bs (off + 5) rem) [
+        | none ↦ none
+        | some rest ↦ some (u32_to_be4 v ++ rest)
+      ]
+  ]
+
+abbrev pub a85_decode_tail_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+a85_decode_tail_spec bs off rem =
+  cond (eqb rem 0) (some [])
+    (cond (eqb rem 1) none
+      (let c0 = idx bs off in
+       let c1 = idx bs (off + 1) in
+       let c2 = cond (ltb 2 rem) (idx bs (off + 2)) 117 in
+       let c3 = cond (ltb 3 rem) (idx bs (off + 3)) 117 in
+       elim (a85_dec_u32_spec c0 c1 c2 c3 117) [
+         | none ↦ none
+         | some v ↦
+             cond (eqb rem 2)
+               (some ((v / 16777216) % 256 ∷ []))
+               (cond (eqb rem 3)
+                 (some ((v / 16777216) % 256 ∷ (v / 65536) % 256 ∷ []))
+                 (some ((v / 16777216) % 256 ∷ (v / 65536) % 256 ∷ (v / 256) % 256 ∷ [])))
+       ]))
+
+abbrev pub a85_decode_spec : List ℕ → Option (List ℕ)
+a85_decode_spec bs =
+  let full = length bs / 5 in
+  let rem = length bs % 5 in
+  cond (eqb rem 1) none
+    (elim (a85_decode_blocks bs 0 full) [
+      | none ↦ none
+      | some head ↦ elim (a85_decode_tail_spec bs (full * 5) rem) [
+          | none ↦ none
+          | some tail ↦ some (head ++ tail)
+        ]
+    ])

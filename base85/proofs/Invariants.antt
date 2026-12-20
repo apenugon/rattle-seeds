@@ -1,0 +1,58 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.base85.crate.given use
+    z85_encode-given,
+    z85_decode-given,
+    ascii85_encode-given,
+    ascii85_decode-given
+from Rattle.base85.specs use
+    z85_encode_blocks, z85_decode_blocks,
+    a85_encode_blocks, a85_decode_blocks
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend _ none = none
+opt_prepend pre (some rest) = some (pre ++ rest)
+
+abbrev pub z85_encode : z85_encode-given {𝓁, _}
+z85_encode = record {
+  loop-i = λ now.
+    (now.i ≤ now.blocks)
+    × (now.out ++ z85_encode_blocks now.args.data.now (now.i * 4) (now.blocks - now.i)
+        ≡ z85_encode_blocks now.args.data.now 0 now.blocks);
+  loop-i-measure = λ now. now.blocks - now.i;
+}
+
+abbrev pub z85_decode : z85_decode-given {𝓁, _}
+z85_decode = record {
+  loop-i = λ now.
+    (now.i ≤ now.blocks)
+    × (opt_prepend now.out (z85_decode_blocks now.args.input.now (now.i * 5) (now.blocks - now.i))
+        ≡ z85_decode_blocks now.args.input.now 0 now.blocks);
+  loop-i-measure = λ now. now.blocks - now.i;
+}
+
+abbrev pub ascii85_encode : ascii85_encode-given {𝓁, _}
+ascii85_encode = record {
+  loop-i = λ now.
+    (now.i ≤ now.full)
+    × (now.out ++ a85_encode_blocks now.args.data.now (now.i * 4) (now.full - now.i)
+        ≡ a85_encode_blocks now.args.data.now 0 now.full);
+  loop-i-measure = λ now. now.full - now.i;
+}
+
+abbrev pub ascii85_decode : ascii85_decode-given {𝓁, _}
+ascii85_decode = record {
+  loop-i = λ now.
+    (now.i ≤ now.full)
+    × (opt_prepend now.out (a85_decode_blocks now.args.input.now (now.i * 5) (now.full - now.i))
+        ≡ a85_decode_blocks now.args.input.now 0 now.full);
+  loop-i-measure = λ now. now.full - now.i;
+}
