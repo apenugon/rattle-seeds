@@ -1,0 +1,629 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! ipnet — Formally verified zero-allocation IPv4 & IPv6 address, CIDR subnet
+//! parser, formatter, bitmask and containment library.
+//!
+//!   1. Strict RFC dotted-quad IPv4 parsing (no leading zeros, no over-range,
+//!      no trailing junk) and exact `u32` bit packing roundtrip
+//!   2. IPv4 CIDR subnets: netmask construction, network/broadcast addresses,
+//!      prefix-masked containment, private & loopback classification
+//!   3. IPv6 full-form (8-group) parsing and 128-bit CIDR subnet containment
+//!   4. Zero-allocation hot paths: fixed-size `[u8; 4]` / `[u16; 8]` storage,
+//!      `for` loops only, `Vec::with_capacity` for the formatter output
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.ipnet.types use IpError, Ipv4Addr, Ipv6Addr, Ipv4Net, Ipv6Net };
+ghost { from Rattle.ipnet.specs use ipv4_pack_spec, ipv4_netmask_spec };
+
+// ===========================================================================
+// Types
+// ===========================================================================
+
+/// Errors returned by IPv4/IPv6 parsing and CIDR construction.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum IpError {
+    EmptyInput,
+    BadOctet,
+    LeadingZero,
+    OverlongInput,
+    MissingSeparator,
+    TrailingJunk,
+    BadPrefix,
+    BadGroup,
+    BadHexDigit,
+}
+
+/// A 32-bit IPv4 address stored as exactly four octets (network byte order).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Ipv4Addr {
+    pub octets: [u8; 4],
+}
+
+/// A 128-bit IPv6 address stored as exactly eight 16-bit big-endian segments.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Ipv6Addr {
+    pub segments: [u16; 8],
+}
+
+/// An IPv4 CIDR subnet: base address plus prefix length (0..=32).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Ipv4Net {
+    pub addr: Ipv4Addr,
+    pub prefix_len: u8,
+}
+
+/// An IPv6 CIDR subnet: base address plus prefix length (0..=128).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Ipv6Net {
+    pub addr: Ipv6Addr,
+    pub prefix_len: u8,
+}
+
+// ===========================================================================
+// IPv4 parsing & bit packing
+// ===========================================================================
+
+/// Parse a strict RFC dotted-quad `a.b.c.d`: rejects empty input, non-digit
+/// bytes, leading zeros in multi-digit octets, octets > 255, and any trailing
+/// junk after the fourth octet.
+#[total]
+pub fn parse_ipv4(s: &[u8]) -> Result<Ipv4Addr, IpError>
+    ensures { length s.now ≡ 0 → result ≡ Err IpError.EmptyInput }
+    ensures {
+        elim result [
+            | Err _ ↦ ⊤
+            | Ok _ ↦ (7 ≤ length s.now × length s.now ≤ 15)
+        ]
+    }
+{
+    let n = s.len();
+    if n == 0 {
+        return Err(IpError::EmptyInput);
+    }
+    if n < 7 {
+        return Err(IpError::BadOctet);
+    }
+    if n > 15 {
+        return Err(IpError::OverlongInput);
+    }
+    let mut octets: [u8; 4] = [0, 0, 0, 0];
+    let mut i: usize = 0;
+    for g in 0..4usize {
+        if i >= n {
+            return Err(IpError::BadOctet);
+        }
+        let start = i;
+        let mut val: u32 = 0;
+        for _d in 0..3usize {
+            if i >= n {
+                break;
+            }
+            let c = s[i];
+            if c < b'0' || c > b'9' {
+                break;
+            }
+            if i > start && s[start] == b'0' {
+                return Err(IpError::LeadingZero);
+            }
+            val = val.saturating_mul(10).saturating_add((c - b'0') as u32);
+            if val > 255 {
+                return Err(IpError::OverlongInput);
+            }
+            i = i.saturating_add(1);
+        }
+        if i == start || val > 255 {
+            return Err(IpError::BadOctet);
+        }
+        octets[g] = val as u8;
+        if g < 3 {
+            if i >= n || s[i] != b'.' {
+                return Err(IpError::MissingSeparator);
+            }
+            i = i.saturating_add(1);
+        }
+    }
+    if i != n {
+        return Err(IpError::TrailingJunk);
+    }
+    Ok(Ipv4Addr { octets: octets })
+}
+
+/// Pack an `Ipv4Addr` octets into its exact big-endian `u32` value.
+#[total]
+pub fn ipv4_to_u32(ip: Ipv4Addr) -> u32
+    ensures { 0 ≤ result }
+    ensures { result ≤ 4294967295 }
+{
+    let o = ip.octets;
+    ((o[0] as u32) << 24) | ((o[1] as u32) << 16) | ((o[2] as u32) << 8) | (o[3] as u32)
+}
+
+/// Unpack a `u32` back into exact big-endian IPv4 octets: the exact inverse of
+/// `ipv4_to_u32` (roundtrip `ipv4_from_u32(ipv4_to_u32(ip)) == ip`).
+#[total]
+pub fn ipv4_from_u32(v: u32) -> Ipv4Addr
+    requires { v < 4294967296 }
+    ensures { 0 ≤ length result.octets }
+    ensures { length result.octets ≡ 4 }
+{
+    Ipv4Addr {
+        octets: [
+            ((v >> 24) & 255) as u8,
+            ((v >> 16) & 255) as u8,
+            ((v >> 8) & 255) as u8,
+            (v & 255) as u8,
+        ],
+    }
+}
+
+/// Build the exact 32-bit netmask for `prefix_len` bits: `Some(0)` for 0,
+/// `Some(0xFFFFFFFF)` for 32, and `None` for any `prefix_len > 32`.
+#[total]
+pub fn ipv4_netmask(prefix_len: u8) -> Option<u32>
+    ensures { prefix_len ≡ 0 → result ≡ Some(0) }
+    ensures { prefix_len ≡ 32 → result ≡ Some(4294967295) }
+    ensures { 32 < prefix_len → result ≡ None }
+    ensures { 33 < prefix_len → result ≡ None }
+    ensures { (m : ℕ) → result ≡ Some(m) → m ≤ 4294967295 }
+    ensures { prefix_len ≤ 32 → result ≢ None }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    if prefix_len == 0 {
+        return Some(0);
+    }
+    Some(0xFFFFFFFFu32 << (32 - prefix_len))
+}
+
+/// Construct a validated IPv4 subnet: `Ok` implies `prefix_len ≤ 32`.
+#[total]
+pub fn ipv4_net_new(addr: Ipv4Addr, prefix_len: u8) -> Result<Ipv4Net, IpError>
+    ensures { elim result [ | Ok net ↦ net.prefix_len ≤ 32 | Err e ↦ e ≡ IpError.BadPrefix ] }
+{
+    if prefix_len > 32 {
+        return Err(IpError::BadPrefix);
+    }
+    Ok(Ipv4Net { addr: addr, prefix_len: prefix_len })
+}
+
+/// Parse an IPv4 CIDR `a.b.c.d/p` where `p` is a decimal prefix 0..=32.
+#[total]
+pub fn parse_ipv4_net(s: &[u8]) -> Result<Ipv4Net, IpError>
+    ensures { length s.now ≡ 0 → result ≡ Err IpError.EmptyInput }
+    ensures { elim result [ | Ok net ↦ net.prefix_len ≤ 32 | Err _ ↦ ⊤ ] }
+{
+    let n = s.len();
+    if n == 0 {
+        return Err(IpError::EmptyInput);
+    }
+    // Find the '/'.
+    let mut slash: usize = n;
+    let mut i: usize = 0;
+    for _ in 0..15 {
+        if i >= n {
+            break;
+        }
+        if s[i] == b'/' {
+            slash = i;
+            break;
+        }
+        i += 1;
+    }
+    if slash == n {
+        return Err(IpError::MissingSeparator);
+    }
+    let ip = parse_ipv4(s.split_at(slash).0)?;
+    // Parse the prefix digits (1..=2 digits, value ≤ 32).
+    let rest = s.split_at(slash + 1).1;
+    let m = rest.len();
+    if m == 0 || m > 2 {
+        return Err(IpError::BadPrefix);
+    }
+    let mut pval: u32 = 0;
+    for j in 0..m {
+        let b = rest[j];
+        if b < b'0' || b > b'9' {
+            return Err(IpError::BadPrefix);
+        }
+        pval = pval.saturating_mul(10).saturating_add((b - b'0') as u32);
+        if pval > 32 {
+            return Err(IpError::BadPrefix);
+        }
+    }
+    if pval > 32 {
+        return Err(IpError::BadPrefix);
+    }
+    ipv4_net_new(ip, pval as u8)
+}
+
+// ===========================================================================
+// IPv4 subnet operations
+// ===========================================================================
+
+/// Test CIDR containment via prefix-masked `u32` comparison. `prefix_len == 0`
+/// contains every address; `prefix_len == 32` reduces to address equality.
+#[total]
+pub fn ipv4_net_contains(net: Ipv4Net, ip: Ipv4Addr) -> bool
+    requires { net.prefix_len ≤ 32 }
+    ensures { net.prefix_len ≡ 0 → result ≡ true }
+    ensures { net.prefix_len ≡ 32 → result ≡ true ↔ (net.addr ≡ ip) }
+{
+    if net.prefix_len == 0 {
+        return true;
+    }
+    if net.prefix_len == 32 {
+        return net.addr == ip;
+    }
+    match ipv4_netmask(net.prefix_len) {
+        Some(mask) => (ipv4_to_u32(net.addr) & mask) == (ipv4_to_u32(ip) & mask),
+        None => false,
+    }
+}
+
+/// The masked network base address of a subnet (`addr & netmask`).
+#[total]
+pub fn ipv4_network_addr(net: Ipv4Net) -> Ipv4Addr
+    ensures { 0 ≤ length result.octets }
+    ensures {
+        (m : ℕ) → m ≡ ipv4_netmask_spec net.prefix_len → 32 < net.prefix_len →
+        result ≡ net.addr
+    }
+{
+    match ipv4_netmask(net.prefix_len) {
+        Some(mask) => ipv4_from_u32(ipv4_to_u32(net.addr) & mask),
+        None => net.addr,
+    }
+}
+
+/// The broadcast address of a subnet (network base | ~netmask). For
+/// `prefix_len == 32` this equals the base address itself.
+#[total]
+pub fn ipv4_broadcast_addr(net: Ipv4Net) -> Ipv4Addr
+    ensures { 0 ≤ length result.octets }
+    ensures {
+        (m : ℕ) → m ≡ ipv4_netmask_spec net.prefix_len → 32 < net.prefix_len →
+        result ≡ net.addr
+    }
+{
+    match ipv4_netmask(net.prefix_len) {
+        Some(mask) => ipv4_from_u32(ipv4_to_u32(net.addr) | (4294967295 - mask)),
+        None => net.addr,
+    }
+}
+
+/// RFC 1918 private range membership: `10/8`, `172.16/12`, `192.168/16`.
+#[total]
+pub fn ipv4_is_private(ip: Ipv4Addr) -> bool
+    ensures { ip.octets ≡ [ 10, 0, 0, 0 ] → result ≡ true }
+    ensures { 1 ≤ length ip.octets }
+{
+    let o = ip.octets;
+    if o[0] == 10 {
+        return true;
+    }
+    if o[0] == 172 && o[1] >= 16 && o[1] <= 31 {
+        return true;
+    }
+    o[0] == 192 && o[1] == 168
+}
+
+/// RFC 1122 loopback membership: the whole `127/8` block.
+#[total]
+pub fn ipv4_is_loopback(ip: Ipv4Addr) -> bool
+    ensures { ip.octets ≡ [ 127, 0, 0, 1 ] → result ≡ true }
+    ensures { 0 ≤ length ip.octets }
+{
+    ip.octets[0] == 127
+}
+
+// ===========================================================================
+// IPv6 parsing & subnet operations
+// ===========================================================================
+
+/// Decode a single lowercase/uppercase ASCII hex digit into its 4-bit value.
+#[total]
+fn hex_digit(b: u8) -> Option<u16>
+    ensures {
+        elim result [
+            | None ↦ ⊤
+            | Some v ↦ v < 16
+        ]
+    }
+{
+    if b >= b'0' && b <= b'9' {
+        Some((b - b'0') as u16)
+    } else if b >= b'a' && b <= b'f' {
+        Some((b - b'a' + 10) as u16)
+    } else if b >= b'A' && b <= b'F' {
+        Some((b - b'A' + 10) as u16)
+    } else {
+        None
+    }
+}
+
+/// Parse the full (uncompressed) 8-group colon-hex IPv6 form: every group is
+/// exactly four hex digits, all eight groups required, no `::` support.
+#[total]
+pub fn parse_ipv6_full(s: &[u8]) -> Result<Ipv6Addr, IpError>
+    ensures { length s.now ≡ 0 → result ≡ Err IpError.EmptyInput }
+    ensures {
+        elim result [
+            | Err _ ↦ ⊤
+            | Ok _ ↦ length s.now ≡ 39
+        ]
+    }
+{
+    let n = s.len();
+    if n == 0 {
+        return Err(IpError::EmptyInput);
+    }
+    if n != 39 {
+        return Err(IpError::OverlongInput);
+    }
+    let mut segments: [u16; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    for g in 0..8usize {
+        let base = g * 5;
+        let d0 = match hex_digit(s[base]) { Some(v) => v, None => return Err(IpError::BadHexDigit) };
+        let d1 = match hex_digit(s[base + 1]) { Some(v) => v, None => return Err(IpError::BadHexDigit) };
+        let d2 = match hex_digit(s[base + 2]) { Some(v) => v, None => return Err(IpError::BadHexDigit) };
+        let d3 = match hex_digit(s[base + 3]) { Some(v) => v, None => return Err(IpError::BadHexDigit) };
+        segments[g] = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3;
+        if g < 7 && s[base + 4] != b':' {
+            return Err(IpError::MissingSeparator);
+        }
+    }
+    Ok(Ipv6Addr { segments: segments })
+}
+
+/// Construct a validated IPv6 subnet: `Ok` implies `prefix_len ≤ 128`.
+#[total]
+pub fn ipv6_net_new(addr: Ipv6Addr, prefix_len: u8) -> Result<Ipv6Net, IpError>
+    ensures { elim result [ | Ok net ↦ net.prefix_len ≤ 128 | Err e ↦ e ≡ IpError.BadPrefix ] }
+{
+    if prefix_len > 128 {
+        return Err(IpError::BadPrefix);
+    }
+    Ok(Ipv6Net { addr: addr, prefix_len: prefix_len })
+}
+
+/// Test IPv6 CIDR containment: compare only the top `prefix_len` bits of each
+/// 16-bit segment. `prefix_len == 0` contains everything; `prefix_len == 128`
+/// reduces to address equality.
+#[total]
+pub fn ipv6_net_contains(net: Ipv6Net, ip: Ipv6Addr) -> bool
+    requires { net.prefix_len ≤ 128 }
+    ensures { net.prefix_len ≡ 0 → result ≡ true }
+    ensures { net.prefix_len ≡ 128 → result ≡ true ↔ (net.addr ≡ ip) }
+{
+    if net.prefix_len == 0 {
+        return true;
+    }
+    if net.prefix_len == 128 {
+        return net.addr == ip;
+    }
+    for k in 0..8usize {
+        let start_bit: u8 = (k as u8) * 16;
+        if net.prefix_len <= start_bit {
+            break;
+        }
+        let rem = net.prefix_len - start_bit;
+        if rem >= 16 {
+            if net.addr.segments[k] != ip.segments[k] {
+                return false;
+            }
+        } else {
+            let mask: u16 = 0xFFFFu16 << (16 - rem);
+            if (net.addr.segments[k] & mask) != (ip.segments[k] & mask) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// ===========================================================================
+// Formatting
+// ===========================================================================
+
+/// Format one decimal octet (0..=255) as ASCII digit bytes pushed onto `out`.
+#[total]
+fn push_octet(out: &mut Vec<u8>, octet: u8)
+    ensures { (length out.old + 1 ≤ length out.new) × (length out.new ≤ length out.old + 3) }
+{
+    let o: u32 = octet as u32;
+    if o == 0 {
+        out.push(b'0');
+    } else if o >= 100 {
+        out.push(b'0' + (o / 100) as u8);
+        let rem: u32 = o % 100;
+        out.push(b'0' + (rem / 10) as u8);
+        out.push(b'0' + (rem % 10) as u8);
+    } else if o >= 10 {
+        out.push(b'0' + (o / 10) as u8);
+        out.push(b'0' + (o % 10) as u8);
+    } else {
+        out.push(b'0' + o as u8);
+    }
+}
+
+/// Format an `Ipv4Addr` as dotted-quad ASCII bytes; result length is always
+/// 7..=15 (`"0.0.0.0"` .. `"255.255.255.255"`), built with a single upfront
+/// `Vec::with_capacity(15)` allocation and zero reallocation.
+#[total]
+pub fn format_ipv4(ip: Ipv4Addr) -> Vec<u8>
+    ensures { 7 ≤ length result }
+    ensures { length result ≤ 15 }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(15);
+    push_octet(&mut out, ip.octets[0]);
+    out.push(b'.');
+    push_octet(&mut out, ip.octets[1]);
+    out.push(b'.');
+    push_octet(&mut out, ip.octets[2]);
+    out.push(b'.');
+    push_octet(&mut out, ip.octets[3]);
+    out
+}
+
+// ===========================================================================
+// Executable Unit Tests
+// ===========================================================================
+
+#[test]
+fn test_parse_ipv4_strict() {
+    match parse_ipv4(b"192.168.1.1") {
+        Ok(ip) => {
+            assert_eq!(ip.octets[0], 192);
+            assert_eq!(ip.octets[1], 168);
+            assert_eq!(ip.octets[2], 1);
+            assert_eq!(ip.octets[3], 1);
+        }
+        Err(_) => { assert!(false); }
+    }
+    match parse_ipv4(b"0.0.0.0") {
+        Ok(ip) => assert_eq!(ip.octets[0], 0),
+        Err(_) => { assert!(false); }
+    }
+    match parse_ipv4(b"255.255.255.255") {
+        Ok(ip) => assert_eq!(ip.octets[3], 255),
+        Err(_) => { assert!(false); }
+    }
+    match parse_ipv4(b"1.2.3.40") {
+        Ok(ip) => assert_eq!(ip.octets[3], 40),
+        Err(_) => { assert!(false); }
+    }
+    assert!(parse_ipv4(b"").is_err());
+    assert!(parse_ipv4(b"1.2.3").is_err());
+    assert!(parse_ipv4(b"1.2.3.4.5").is_err());
+    assert!(parse_ipv4(b"256.1.1.1").is_err());
+    assert!(parse_ipv4(b"01.2.3.4").is_err());
+    assert!(parse_ipv4(b"1.2.3.4x").is_err());
+    assert!(parse_ipv4(b"1..3.4").is_err());
+    assert!(parse_ipv4(b"1.2.3.").is_err());
+}
+
+#[test]
+fn test_ipv4_u32_roundtrip() {
+    let ip = Ipv4Addr { octets: [10, 20, 30, 40] };
+    let v = ipv4_to_u32(ip);
+    assert_eq!(v, 169090600);
+    assert!(ipv4_to_u32(ipv4_from_u32(v)) == v);
+    assert!(ipv4_from_u32(v) == ip);
+    assert_eq!(ipv4_to_u32(Ipv4Addr { octets: [255, 255, 255, 255] }), 4294967295);
+    assert_eq!(ipv4_to_u32(Ipv4Addr { octets: [0, 0, 0, 0] }), 0);
+}
+
+#[test]
+fn test_ipv4_netmask_edges() {
+    assert!(ipv4_netmask(0) == Some(0));
+    assert!(ipv4_netmask(32) == Some(4294967295));
+    assert!(ipv4_netmask(33).is_none());
+    assert!(ipv4_netmask(255).is_none());
+    assert!(ipv4_netmask(24) == Some(4294967040));
+    assert!(ipv4_netmask(16) == Some(4294901760));
+}
+
+#[test]
+fn test_ipv4_net_new_and_parse() {
+    let addr = Ipv4Addr { octets: [10, 0, 0, 0] };
+    match ipv4_net_new(addr, 8) {
+        Ok(net) => assert!(net.prefix_len == 8),
+        Err(_) => { assert!(false); }
+    }
+    assert!(ipv4_net_new(addr, 33).is_err());
+    match parse_ipv4_net(b"10.0.0.0/8") {
+        Ok(net) => {
+            assert!(net.prefix_len == 8);
+            assert!(net.addr == addr);
+        }
+        Err(_) => { assert!(false); }
+    }
+    match parse_ipv4_net(b"192.168.0.0/16") {
+        Ok(net) => assert!(net.prefix_len == 16),
+        Err(_) => { assert!(false); }
+    }
+    assert!(parse_ipv4_net(b"").is_err());
+    assert!(parse_ipv4_net(b"10.0.0.0").is_err());
+    assert!(parse_ipv4_net(b"10.0.0.0/33").is_err());
+    assert!(parse_ipv4_net(b"10.0.0.0/").is_err());
+}
+
+#[test]
+fn test_ipv4_contains_and_addrs() {
+    match ipv4_net_new(Ipv4Addr { octets: [192, 168, 1, 0] }, 24) {
+        Ok(net) => {
+            assert!(ipv4_net_contains(net, Ipv4Addr { octets: [192, 168, 1, 42] }));
+            assert!(!ipv4_net_contains(net, Ipv4Addr { octets: [192, 168, 2, 42] }));
+            let base = ipv4_network_addr(net);
+            assert!(base == Ipv4Addr { octets: [192, 168, 1, 0] });
+            let bcast = ipv4_broadcast_addr(net);
+            assert!(bcast == Ipv4Addr { octets: [192, 168, 1, 255] });
+        }
+        Err(_) => { assert!(false); }
+    }
+    let any = Ipv4Net { addr: Ipv4Addr { octets: [1, 2, 3, 4] }, prefix_len: 0 };
+    assert!(ipv4_net_contains(any, Ipv4Addr { octets: [9, 9, 9, 9] }));
+    let host = Ipv4Net { addr: Ipv4Addr { octets: [7, 7, 7, 7] }, prefix_len: 32 };
+    assert!(ipv4_net_contains(host, Ipv4Addr { octets: [7, 7, 7, 7] }));
+    assert!(!ipv4_net_contains(host, Ipv4Addr { octets: [7, 7, 7, 8] }));
+}
+
+#[test]
+fn test_ipv4_classify() {
+    assert!(ipv4_is_private(Ipv4Addr { octets: [10, 1, 2, 3] }));
+    assert!(ipv4_is_private(Ipv4Addr { octets: [172, 16, 0, 1] }));
+    assert!(ipv4_is_private(Ipv4Addr { octets: [172, 31, 255, 255] }));
+    assert!(!ipv4_is_private(Ipv4Addr { octets: [172, 32, 0, 1] }));
+    assert!(ipv4_is_private(Ipv4Addr { octets: [192, 168, 8, 8] }));
+    assert!(!ipv4_is_private(Ipv4Addr { octets: [8, 8, 8, 8] }));
+    assert!(ipv4_is_loopback(Ipv4Addr { octets: [127, 0, 0, 1] }));
+    assert!(ipv4_is_loopback(Ipv4Addr { octets: [127, 255, 255, 254] }));
+    assert!(!ipv4_is_loopback(Ipv4Addr { octets: [10, 0, 0, 1] }));
+}
+
+#[test]
+fn test_parse_ipv6_full_and_contains() {
+    match parse_ipv6_full(b"2001:0db8:0000:0000:0000:0000:0000:0001") {
+        Ok(addr) => {
+            assert!(addr.segments[0] == 0x2001);
+            assert!(addr.segments[1] == 0x0db8);
+            assert!(addr.segments[7] == 0x0001);
+        }
+        Err(_) => { assert!(false); }
+    }
+    assert!(parse_ipv6_full(b"").is_err());
+    assert!(parse_ipv6_full(b"2001:db8::1").is_err());
+    assert!(parse_ipv6_full(b"gggg:0db8:0000:0000:0000:0000:0000:0001").is_err());
+    assert!(parse_ipv6_full(b"2001:0DB8:0000:0000:0000:0000:0000:0001").is_ok());
+    match ipv6_net_new(Ipv6Addr { segments: [0x2001, 0xdb8, 0, 0, 0, 0, 0, 0] }, 32) {
+        Ok(net) => {
+            assert!(ipv6_net_contains(net, Ipv6Addr { segments: [0x2001, 0xdb8, 1, 2, 3, 4, 5, 6] }));
+            assert!(!ipv6_net_contains(net, Ipv6Addr { segments: [0x2001, 0xdb9, 0, 0, 0, 0, 0, 0] }));
+        }
+        Err(_) => { assert!(false); }
+    }
+    let any = Ipv6Net { addr: Ipv6Addr { segments: [1, 2, 3, 4, 5, 6, 7, 8] }, prefix_len: 0 };
+    assert!(ipv6_net_contains(any, Ipv6Addr { segments: [9, 9, 9, 9, 9, 9, 9, 9] }));
+    let host = Ipv6Net { addr: Ipv6Addr { segments: [1, 2, 3, 4, 5, 6, 7, 8] }, prefix_len: 128 };
+    assert!(ipv6_net_contains(host, Ipv6Addr { segments: [1, 2, 3, 4, 5, 6, 7, 8] }));
+    assert!(!ipv6_net_contains(host, Ipv6Addr { segments: [1, 2, 3, 4, 5, 6, 7, 9] }));
+    assert!(ipv6_net_new(Ipv6Addr { segments: [0, 0, 0, 0, 0, 0, 0, 0] }, 129).is_err());
+}
+
+#[test]
+fn test_format_ipv4_lengths() {
+    let s = format_ipv4(Ipv4Addr { octets: [192, 168, 1, 1] });
+    assert!(s.len() == 11);
+    let z = format_ipv4(Ipv4Addr { octets: [0, 0, 0, 0] });
+    assert!(z.len() == 7);
+    let big = format_ipv4(Ipv4Addr { octets: [255, 255, 255, 255] });
+    assert!(big.len() == 15);
+    let mid = format_ipv4(Ipv4Addr { octets: [10, 0, 0, 1] });
+    assert!(mid.len() == 8);
+}

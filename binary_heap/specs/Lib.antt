@@ -1,0 +1,21 @@
+-- Copyright 2026 binary_heap contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for binary_heap: the formally verified binary
+-- min-heap & keyed priority-queue seed.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌+◌, ⊤, cond
+
+mod specs where
+
+-- Non-negative heap occupancy: a heap always holds at least zero elements.
+abbrev pub HeapOccupancy : ℕ → Type 0
+HeapOccupancy n = 0 ≤ n
+
+-- Push length law: pushing exactly one element grows occupancy by one.
+abbrev pub PushLenLaw : ℕ → ℕ → Type 0
+PushLenLaw before after = after ≡ before + 1
+
+-- Pop length law: popping from a non-empty heap shrinks occupancy by one.
+abbrev pub PopLenLaw : ℕ → ℕ → Type 0
+PopLenLaw before after = after + 1 ≡ before

@@ -1,0 +1,26 @@
+-- Copyright 2026 regex contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for `regex`: the formally verified, ReDoS-proof
+-- linear-time Thompson-NFA / pike-VM regular expression engine.
+
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+
+mod specs where
+
+-- Well-formed half-open match span inside a text of `tlen` bytes.
+abbrev pub MatchSpan : ℕ → ℕ → ℕ → Type 0
+MatchSpan s e tlen = (s ≤ e) × (e ≤ tlen)
+
+-- Anchor mode of a match query: 0 = unanchored, 1 = left-anchored,
+-- 2 = full match (both sides).
+abbrev pub Anchors : ℕ → Type 0
+Anchors a = a ≤ 2
+
+-- Hard bound on the compiled Thompson NFA program size.
+abbrev pub ProgBound : ℕ → Type 0
+ProgBound n = (1 ≤ n) × (n ≤ 1024)
+
+-- Byte-class sentinel token (`\d \D \w \W \s \S` encodings).
+abbrev pub ClassToken : ℕ → Type 0
+ClassToken k = k ≤ 5

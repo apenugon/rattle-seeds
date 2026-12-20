@@ -1,0 +1,13 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌+◌, ◌*◌, ◌≤◌
+from native.List use length
+
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.csv.crate.given use escape_field-given
+
+abbrev pub escape_field : escape_field-given {𝓁, _}
+escape_field = record {
+  loop-i = λ now. (now.i ≤ length now.out) × (length now.out ≤ 2 * now.i + 1);
+}

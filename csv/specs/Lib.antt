@@ -1,0 +1,31 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for the `csv` seed: fast, formally verified,
+-- single-pass RFC 4180 CSV parser, field escaper, and record serializer.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌*◌, ◌+◌
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+-- Structural validity of a (delimiter, quote) configuration pair:
+-- the two bytes differ and neither is CR (13), LF (10), or NUL (0).
+abbrev pub ConfigValid : ℕ → ℕ → Type 0
+ConfigValid d q = (d ≢ 13) × (d ≢ 10) × (d ≢ 0) × (q ≢ 13) × (q ≢ 10) × (q ≢ 0) × (d ≢ q)
+
+-- RFC 4180 quoting predicate: an escaped field is never shorter than the
+-- input and grows by at most doubling every byte plus optional wrap quotes.
+abbrev pub QuoteField : ℕ → ℕ → ℕ → ℕ → Type 0
+QuoteField delim quote flen rlen =
+  (flen ≡ 0 → rlen ≡ 0) ×
+  (0 < rlen) ×
+  (rlen ≤ 2 * flen + 2)
+
+-- Escaping never shrinks the field and grows it by at most 2×+2 bytes
+-- (quote doubling + optional wrapping quotes).
+abbrev pub FieldGrowth : ℕ → ℕ → Type 0
+FieldGrowth flen rlen = (flen ≤ rlen) × (rlen ≤ 2 * flen + 2)
+
+-- A serialized record is non-empty: at minimum the terminating newline byte.
+abbrev pub RecordSize : ℕ → Type 0
+RecordSize rlen = 1 ≤ rlen

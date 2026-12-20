@@ -1,0 +1,47 @@
+-- Copyright 2026 binary_heap contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌+◌, ◌-◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.binary_heap.crate.given use
+    impl-MinHeap-push-given,
+    impl-MinHeap-pop-given,
+    from_slice-given,
+    heap_sort-given,
+    impl-KeyedMinHeap-push-given,
+    impl-KeyedMinHeap-pop-given
+from native.List use length
+
+abbrev pub impl-MinHeap-push : impl-MinHeap-push-given {𝓁, _}
+impl-MinHeap-push = record {
+  loop-_step = λ now. length now.self.old.data ≡ length now.args.self.old.data + 1;
+}
+
+abbrev pub impl-MinHeap-pop : impl-MinHeap-pop-given {𝓁, _}
+impl-MinHeap-pop = record {
+  loop-_step = λ now. length now.self.old.data ≡ length now.args.self.old.data - 1;
+}
+
+abbrev pub from_slice : from_slice-given {𝓁, _}
+from_slice = record {
+  loop-i = λ now. length now.data ≡ now.i;
+  loop-rev = λ now. length now.data ≡ length now.args.items.now;
+  loop-_step = λ now. length now.data ≡ length now.args.items.now;
+}
+
+abbrev pub heap_sort : heap_sort-given {𝓁, _}
+heap_sort = record {
+  loop-i = λ now. length now.out ≡ now.i;
+}
+
+abbrev pub impl-KeyedMinHeap-push : impl-KeyedMinHeap-push-given {𝓁, _}
+impl-KeyedMinHeap-push = record {
+  loop-_step = λ now. (length now.self.old.keys ≡ length now.args.self.old.keys + 1)
+    × (length now.self.old.vals ≡ length now.args.self.old.vals + 1);
+}
+
+abbrev pub impl-KeyedMinHeap-pop : impl-KeyedMinHeap-pop-given {𝓁, _}
+impl-KeyedMinHeap-pop = record {
+  loop-_step = λ now. (length now.self.old.keys ≡ length now.args.self.old.keys - 1)
+    × (length now.self.old.vals ≡ length now.args.self.old.vals - 1);
+}

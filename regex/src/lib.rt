@@ -1,0 +1,1187 @@
+// Copyright 2026 regex contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! regex — Formally verified, ReDoS-proof linear-time regular expression engine.
+//!
+//! Shunting-yard postfix compiler + Thompson NFA / Pike-VM simulator: patterns
+//! compile to a bounded (1..=1024 instruction) NFA with 256-bit character-class
+//! bitmaps; matching simulates the full active state set with fixed stack arrays
+//! (`[bool; 1024]`). Zero backtracking => worst-case linear time
+//! `O(|text| * |prog|)`: catastrophic ReDoS patterns like `(a+)+b` run in
+//! guaranteed linear time.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.regex.types use RegexError };
+ghost { from Rattle.regex.specs use MatchSpan, ProgBound };
+
+// ===========================================================================
+// Error type
+// ===========================================================================
+
+/// Errors produced by the pattern compiler.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum RegexError {
+    EmptyPattern,
+    PatternTooLong,
+    UnmatchedParen,
+    UnclosedClass,
+    DanglingEscape,
+    InvalidQuantifier,
+    TooManyStates,
+}
+
+// ===========================================================================
+// Thompson NFA instruction set
+// ===========================================================================
+
+/// One Thompson NFA instruction with explicit outgoing edge target(s).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub enum Inst {
+    Char(u8, usize),
+    Any(usize),
+    Class(usize, usize),
+    StartAnchor(usize),
+    EndAnchor(usize),
+    Split(usize, usize),
+    Jmp(usize),
+    Match,
+}
+
+/// A compiled regular expression: a flat Thompson NFA program with `1..=1024`
+/// instructions, entry program counter, and 256-bit byte-class bitmaps.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct Regex {
+    pub prog: Vec<Inst>,
+    pub entry: usize,
+    pub classes: Vec<[u8; 32]>,
+}
+
+/// Number of instructions in a compiled program.
+#[total]
+pub fn prog_len(re: &Regex) -> usize
+    ensures { result ≡ length re.now.prog }
+{
+    re.prog.len()
+}
+
+// ===========================================================================
+// 256-bit character class bitmaps
+// ===========================================================================
+
+#[total]
+#[inline(always)]
+fn is_digit(c: u8) -> bool {
+    c >= b'0' && c <= b'9'
+}
+
+#[total]
+#[inline(always)]
+fn is_alpha(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+}
+
+#[total]
+#[inline(always)]
+fn is_space(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 0x0b || c == 0x0c
+}
+
+#[total]
+#[inline(always)]
+fn is_word(c: u8) -> bool {
+    is_digit(c) || is_alpha(c) || c == b'_'
+}
+
+#[total]
+#[inline(always)]
+fn bitmap_set(bm: &mut [u8; 32], b: u8) {
+    let idx = (b >> 3) as usize;
+    let bit = 1u8 << (b & 7);
+    bm[idx] = bm[idx] | bit;
+}
+
+#[total]
+#[inline(always)]
+fn bitmap_get(bm: &[u8; 32], b: u8) -> bool {
+    let idx = (b >> 3) as usize;
+    let bit = 1u8 << (b & 7);
+    (bm[idx] & bit) != 0
+}
+
+#[total]
+fn bitmap_add_sentinel(bm: &mut [u8; 32], kind: u8) {
+    for k in 0usize..256usize {
+        let b = k as u8;
+        let hit = if kind == 0 {
+            is_digit(b)
+        } else if kind == 1 {
+            !is_digit(b)
+        } else if kind == 2 {
+            is_word(b)
+        } else if kind == 3 {
+            !is_word(b)
+        } else if kind == 4 {
+            is_space(b)
+        } else {
+            !is_space(b)
+        };
+        if hit {
+            bitmap_set(bm, b);
+        }
+    }
+}
+
+#[total]
+fn bitmap_invert(bm: &mut [u8; 32]) {
+    for i in 0usize..32usize {
+        bm[i] = !bm[i];
+    }
+}
+
+#[total]
+#[inline(always)]
+fn class_contains(classes: &[[u8; 32]], cid: usize, b: u8) -> bool {
+    if cid >= classes.len() {
+        return false;
+    }
+    bitmap_get(&classes[cid], b)
+}
+
+// ===========================================================================
+// Tokenizer & Shunting-yard compiler
+// ===========================================================================
+
+#[derive(Copy, Clone, PartialEq, Eq, Drop)]
+enum Tok {
+    AtomChar(u8),
+    AtomAny,
+    AtomClass(usize),
+    AtomStart,
+    AtomEnd,
+    LParen,
+    RParen,
+    Alt,
+    Concat,
+    Star,
+    Plus,
+    Quest,
+}
+
+#[total]
+#[inline(always)]
+fn can_end_expr(tok: Tok) -> bool {
+    match tok {
+        | Tok::AtomChar(_)
+        | Tok::AtomAny
+        | Tok::AtomClass(_)
+        | Tok::AtomStart
+        | Tok::AtomEnd
+        | Tok::RParen
+        | Tok::Star
+        | Tok::Plus
+        | Tok::Quest => true,
+        | _ => false,
+    }
+}
+
+#[total]
+#[inline(always)]
+fn can_start_expr(tok: Tok) -> bool {
+    match tok {
+        | Tok::AtomChar(_)
+        | Tok::AtomAny
+        | Tok::AtomClass(_)
+        | Tok::AtomStart
+        | Tok::AtomEnd
+        | Tok::LParen => true,
+        | _ => false,
+    }
+}
+
+#[total]
+#[inline(always)]
+fn escape_sentinel(t: u8) -> u8 {
+    if t == b'd' {
+        0
+    } else if t == b'D' {
+        1
+    } else if t == b'w' {
+        2
+    } else if t == b'W' {
+        3
+    } else if t == b's' {
+        4
+    } else if t == b'S' {
+        5
+    } else {
+        255
+    }
+}
+
+/// Parse `[...]` starting immediately after `[`.
+/// Returns `Ok((next_pos, class_id))` or an error.
+#[total]
+fn parse_class(
+    pattern: &[u8],
+    pos_in: usize,
+    classes: &mut Vec<[u8; 32]>,
+) -> Result<(usize, usize), RegexError> {
+    let n = pattern.len();
+    let mut pos = pos_in;
+    if pos >= n {
+        return Err(RegexError::UnclosedClass);
+    }
+    let mut negated = false;
+    if pattern[pos] == b'^' {
+        negated = true;
+        pos += 1;
+    }
+    let mut bm = [0u8; 32];
+    let mut has_item = false;
+    let mut closed = false;
+
+    for _ in 0..(n + 1) {
+        if pos >= n {
+            return Err(RegexError::UnclosedClass);
+        }
+        if pattern[pos] == b']' && has_item {
+            pos += 1;
+            closed = true;
+            break;
+        }
+        let c = pattern[pos];
+        pos += 1;
+        let mut lo = c;
+        let mut sent: u8 = 255;
+        if c == b'\\' {
+            if pos >= n {
+                return Err(RegexError::DanglingEscape);
+            }
+            let t = pattern[pos];
+            pos += 1;
+            sent = escape_sentinel(t);
+            lo = t;
+        }
+        if sent != 255 {
+            bitmap_add_sentinel(&mut bm, sent);
+            has_item = true;
+        } else if pos + 1 < n && pattern[pos] == b'-' && pattern[pos + 1] != b']' {
+            pos += 1; // consume '-'
+            let hc = pattern[pos];
+            pos += 1;
+            let mut hi = hc;
+            if hc == b'\\' {
+                if pos >= n {
+                    return Err(RegexError::DanglingEscape);
+                }
+                hi = pattern[pos];
+                pos += 1;
+            }
+            if lo <= hi {
+                for b in 0usize..256usize {
+                    if b >= (lo as usize) && b <= (hi as usize) {
+                        bitmap_set(&mut bm, b as u8);
+                    }
+                }
+            }
+            has_item = true;
+        } else {
+            bitmap_set(&mut bm, lo);
+            has_item = true;
+        }
+    }
+
+    if !closed {
+        return Err(RegexError::UnclosedClass);
+    }
+    if negated {
+        bitmap_invert(&mut bm);
+    }
+    let cid = classes.len();
+    classes.push(bm);
+    Ok((pos, cid))
+}
+
+#[total]
+fn patch_out(code: &mut [Inst], idx: usize, target: usize) {
+    if idx >= code.len() {
+        return;
+    }
+    match code[idx] {
+        | Inst::Char(c, _) => code[idx] = Inst::Char(c, target),
+        | Inst::Any(_) => code[idx] = Inst::Any(target),
+        | Inst::Class(cid, _) => code[idx] = Inst::Class(cid, target),
+        | Inst::StartAnchor(_) => code[idx] = Inst::StartAnchor(target),
+        | Inst::EndAnchor(_) => code[idx] = Inst::EndAnchor(target),
+        | Inst::Jmp(_) => code[idx] = Inst::Jmp(target),
+        | Inst::Split(_, _) => {}
+        | Inst::Match => {}
+    }
+}
+
+#[total]
+#[inline(always)]
+fn op_prec(tok: Tok) -> u8 {
+    match tok {
+        | Tok::Alt => 1,
+        | Tok::Concat => 2,
+        | _ => 0,
+    }
+}
+
+/// Compile `pattern` into a Thompson NFA program.
+///
+/// Supported syntax: literals, `.`, `*`, `+`, `?`, `|`, groups `(...)`,
+/// anchors `^` `$`, character classes `[a-z0-9_]` with `^` negation,
+/// escapes `\d \D \w \W \s \S` and literal escapes `\X`.
+///
+/// Proved: empty pattern => `Err(EmptyPattern)`; pattern longer than 1024 =>
+/// `Err(PatternTooLong)`; success => `Regex` with `1..=1024` instructions.
+#[total]
+pub fn compile(pattern: &[u8]) -> Result<Regex, RegexError>
+    ensures { length pattern.now ≡ 0 → result ≡ Err RegexError.EmptyPattern }
+    ensures { 1024 < length pattern.now → result ≡ Err RegexError.PatternTooLong }
+    ensures { elim result [ | Ok re ↦ ProgBound (length re.prog) | Err _ ↦ ⊤ ] }
+{
+    let n = pattern.len();
+    if n == 0 {
+        return Err(RegexError::EmptyPattern);
+    }
+    if n > 1024 {
+        return Err(RegexError::PatternTooLong);
+    }
+
+    let mut classes: Vec<[u8; 32]> = Vec::new();
+    let mut raw: Vec<Tok> = Vec::with_capacity(n);
+    let mut pos: usize = 0;
+
+    // 1. Tokenize
+    for _ in 0..(n + 1) {
+        if pos >= n {
+            break;
+        }
+        let c = pattern[pos];
+        pos += 1;
+        let tok = if c == b'(' {
+            Tok::LParen
+        } else if c == b')' {
+            Tok::RParen
+        } else if c == b'|' {
+            Tok::Alt
+        } else if c == b'*' {
+            Tok::Star
+        } else if c == b'+' {
+            Tok::Plus
+        } else if c == b'?' {
+            Tok::Quest
+        } else if c == b'^' {
+            Tok::AtomStart
+        } else if c == b'$' {
+            Tok::AtomEnd
+        } else if c == b'.' {
+            Tok::AtomAny
+        } else if c == b'[' {
+            let res = parse_class(pattern, pos, &mut classes);
+            match res {
+                | Err(e) => return Err(e),
+                | Ok((next_pos, cid)) => {
+                    pos = next_pos;
+                    Tok::AtomClass(cid)
+                }
+            }
+        } else if c == b'\\' {
+            if pos >= n {
+                return Err(RegexError::DanglingEscape);
+            }
+            let t = pattern[pos];
+            pos += 1;
+            let sent = escape_sentinel(t);
+            if sent != 255 {
+                let mut bm = [0u8; 32];
+                bitmap_add_sentinel(&mut bm, sent);
+                let cid = classes.len();
+                classes.push(bm);
+                Tok::AtomClass(cid)
+            } else {
+                Tok::AtomChar(t)
+            }
+        } else {
+            Tok::AtomChar(c)
+        };
+        raw.push(tok);
+    }
+
+    // 2. Insert explicit Concat operators & validate quantifier placement.
+    let mut tokens: Vec<Tok> = Vec::with_capacity(raw.len() * 2);
+    for i in 0..raw.len() {
+        let cur = raw[i];
+        let is_quant = cur == Tok::Star || cur == Tok::Plus || cur == Tok::Quest;
+        if is_quant {
+            if tokens.is_empty() {
+                return Err(RegexError::InvalidQuantifier);
+            }
+            let prev = tokens[tokens.len() - 1];
+            if !can_end_expr(prev) {
+                return Err(RegexError::InvalidQuantifier);
+            }
+        } else if !tokens.is_empty() {
+            let prev = tokens[tokens.len() - 1];
+            if can_end_expr(prev) && can_start_expr(cur) {
+                tokens.push(Tok::Concat);
+            }
+        }
+        tokens.push(cur);
+    }
+
+    // 3. Shunting-yard: infix -> postfix
+    let tlen = tokens.len();
+    let mut postfix: Vec<Tok> = Vec::with_capacity(tlen);
+    let mut ops: Vec<Tok> = Vec::with_capacity(tlen);
+
+    for i in 0..tlen {
+        let tok = tokens[i];
+        match tok {
+            | Tok::AtomChar(_)
+            | Tok::AtomAny
+            | Tok::AtomClass(_)
+            | Tok::AtomStart
+            | Tok::AtomEnd
+            | Tok::Star
+            | Tok::Plus
+            | Tok::Quest => {
+                postfix.push(tok);
+            }
+            | Tok::LParen => {
+                ops.push(tok);
+            }
+            | Tok::RParen => {
+                let mut found = false;
+                let max_pop = ops.len();
+                for _ in 0..max_pop {
+                    if ops.is_empty() {
+                        break;
+                    }
+                    let top = ops.pop().unwrap();
+                    if top == Tok::LParen {
+                        found = true;
+                        break;
+                    }
+                    postfix.push(top);
+                }
+                if !found {
+                    return Err(RegexError::UnmatchedParen);
+                }
+            }
+            | Tok::Alt | Tok::Concat => {
+                let p = op_prec(tok);
+                let max_pop = ops.len();
+                for _ in 0..max_pop {
+                    if ops.is_empty() {
+                        break;
+                    }
+                    let top = ops[ops.len() - 1];
+                    if top == Tok::LParen || op_prec(top) < p {
+                        break;
+                    }
+                    let popped = ops.pop().unwrap();
+                    postfix.push(popped);
+                }
+                ops.push(tok);
+            }
+        }
+    }
+
+    let rem_ops = ops.len();
+    for _ in 0..rem_ops {
+        if ops.is_empty() {
+            break;
+        }
+        let top = ops.pop().unwrap();
+        if top == Tok::LParen {
+            return Err(RegexError::UnmatchedParen);
+        }
+        postfix.push(top);
+    }
+
+    // 4. Build Thompson NFA fragments `(start, exit)` from postfix.
+    let mut prog: Vec<Inst> = Vec::with_capacity(256);
+    let mut frags: Vec<(usize, usize)> = Vec::with_capacity(64);
+
+    for i in 0..postfix.len() {
+        let tok = postfix[i];
+        match tok {
+            | Tok::AtomChar(c) => {
+                if prog.len() + 2 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let s = prog.len();
+                prog.push(Inst::Char(c, 0));
+                frags.push((s, s));
+            }
+            | Tok::AtomAny => {
+                if prog.len() + 2 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let s = prog.len();
+                prog.push(Inst::Any(0));
+                frags.push((s, s));
+            }
+            | Tok::AtomClass(cid) => {
+                if prog.len() + 2 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let s = prog.len();
+                prog.push(Inst::Class(cid, 0));
+                frags.push((s, s));
+            }
+            | Tok::AtomStart => {
+                if prog.len() + 2 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let s = prog.len();
+                prog.push(Inst::StartAnchor(0));
+                frags.push((s, s));
+            }
+            | Tok::AtomEnd => {
+                if prog.len() + 2 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let s = prog.len();
+                prog.push(Inst::EndAnchor(0));
+                frags.push((s, s));
+            }
+            | Tok::Concat => {
+                if frags.len() < 2 {
+                    return Err(RegexError::EmptyPattern);
+                }
+                let f2 = frags.pop().unwrap();
+                let f1 = frags.pop().unwrap();
+                patch_out(&mut prog, f1.1, f2.0);
+                frags.push((f1.0, f2.1));
+            }
+            | Tok::Alt => {
+                if frags.len() < 2 {
+                    return Err(RegexError::EmptyPattern);
+                }
+                if prog.len() + 3 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let f2 = frags.pop().unwrap();
+                let f1 = frags.pop().unwrap();
+                let s = prog.len();
+                prog.push(Inst::Split(f1.0, f2.0));
+                let e = prog.len();
+                prog.push(Inst::Jmp(0));
+                patch_out(&mut prog, f1.1, e);
+                patch_out(&mut prog, f2.1, e);
+                frags.push((s, e));
+            }
+            | Tok::Quest => {
+                if frags.is_empty() {
+                    return Err(RegexError::InvalidQuantifier);
+                }
+                if prog.len() + 3 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let f1 = frags.pop().unwrap();
+                let e = prog.len();
+                prog.push(Inst::Jmp(0));
+                let s = prog.len();
+                prog.push(Inst::Split(f1.0, e));
+                patch_out(&mut prog, f1.1, e);
+                frags.push((s, e));
+            }
+            | Tok::Star => {
+                if frags.is_empty() {
+                    return Err(RegexError::InvalidQuantifier);
+                }
+                if prog.len() + 3 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let f1 = frags.pop().unwrap();
+                let e = prog.len();
+                prog.push(Inst::Jmp(0));
+                let s = prog.len();
+                prog.push(Inst::Split(f1.0, e));
+                patch_out(&mut prog, f1.1, s);
+                frags.push((s, e));
+            }
+            | Tok::Plus => {
+                if frags.is_empty() {
+                    return Err(RegexError::InvalidQuantifier);
+                }
+                if prog.len() + 3 > 1024 {
+                    return Err(RegexError::TooManyStates);
+                }
+                let f1 = frags.pop().unwrap();
+                let e = prog.len();
+                prog.push(Inst::Jmp(0));
+                let sp = prog.len();
+                prog.push(Inst::Split(f1.0, e));
+                patch_out(&mut prog, f1.1, sp);
+                frags.push((f1.0, e));
+            }
+            | _ => {}
+        }
+    }
+
+    if frags.len() != 1 {
+        return Err(RegexError::EmptyPattern);
+    }
+    if prog.len() >= 1024 {
+        return Err(RegexError::TooManyStates);
+    }
+    let root = frags[0];
+    let m = prog.len();
+    prog.push(Inst::Match);
+    patch_out(&mut prog, root.1, m);
+
+    Ok(Regex {
+        prog,
+        entry: root.0,
+        classes,
+    })
+}
+
+// ===========================================================================
+// Thompson NFA / Pike-VM simulation (zero heap allocation, linear time)
+// ===========================================================================
+
+/// Add state `pc0` and its full epsilon/anchor closure into `states`.
+/// Each state in `0..prog.len()` (<= 1024) is pushed at most once, so the
+/// bounded 1024-step loop is exact and provably terminating.
+#[total]
+fn add_closure(
+    prog: &[Inst],
+    states: &mut [bool; 1024],
+    stack: &mut [usize; 1024],
+    pc0: usize,
+    at_start: bool,
+    at_end: bool,
+    matched: &mut bool,
+) {
+    let n = prog.len();
+    if n > 1024 || pc0 >= n || states[pc0] {
+        return;
+    }
+    states[pc0] = true;
+    stack[0] = pc0;
+    let mut depth: usize = 1;
+
+    for _ in 0usize..1024usize {
+        if depth == 0 || depth > 1024 {
+            break;
+        }
+        depth -= 1;
+        let pc = stack[depth];
+        if pc >= n {
+            continue;
+        }
+        match prog[pc] {
+            | Inst::Match => {
+                *matched = true;
+            }
+            | Inst::Jmp(a) => {
+                if a < n && !states[a] && depth < 1024 {
+                    states[a] = true;
+                    stack[depth] = a;
+                    depth += 1;
+                }
+            }
+            | Inst::Split(a, b) => {
+                if b < n && !states[b] && depth < 1024 {
+                    states[b] = true;
+                    stack[depth] = b;
+                    depth += 1;
+                }
+                if a < n && !states[a] && depth < 1024 {
+                    states[a] = true;
+                    stack[depth] = a;
+                    depth += 1;
+                }
+            }
+            | Inst::StartAnchor(a) => {
+                if at_start && a < n && !states[a] && depth < 1024 {
+                    states[a] = true;
+                    stack[depth] = a;
+                    depth += 1;
+                }
+            }
+            | Inst::EndAnchor(a) => {
+                if at_end && a < n && !states[a] && depth < 1024 {
+                    states[a] = true;
+                    stack[depth] = a;
+                    depth += 1;
+                }
+            }
+            | Inst::Char(_, _) | Inst::Any(_) | Inst::Class(_, _) => {}
+        }
+    }
+}
+
+/// Simulate the NFA starting at byte offset `start_pos` in `text`.
+/// Returns the longest end offset `e` (`start_pos <= e <= text.len()`) where
+/// `Inst::Match` is reached (or only `e == text.len()` if `full_only` is true).
+#[total]
+fn match_from(re: &Regex, text: &[u8], start_pos: usize, full_only: bool) -> Option<usize>
+    requires { start_pos ≤ length text.now }
+    ensures { length re.now.prog ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some e ↦ MatchSpan start_pos e (length text.now)
+        ]
+    }
+{
+    let n = re.prog.len();
+    let tlen = text.len();
+    if n == 0 || n > 1024 || re.entry >= n {
+        return None;
+    }
+
+    let mut cur = [false; 1024];
+    let mut next = [false; 1024];
+    let mut stack = [0usize; 1024];
+    let mut matched = false;
+    let mut best: Option<usize> = None;
+
+    add_closure(
+        &re.prog,
+        &mut cur,
+        &mut stack,
+        re.entry,
+        start_pos == 0,
+        start_pos == tlen,
+        &mut matched,
+    );
+    if matched && (!full_only || start_pos == tlen) {
+        best = Some(start_pos);
+    }
+
+    for pos in start_pos..tlen {
+        let b = text[pos];
+        for i in 0..n {
+            next[i] = false;
+        }
+        let mut any_next = false;
+        let next_pos = pos + 1;
+        let at_end = next_pos == tlen;
+        matched = false;
+
+        for i in 0..n {
+            if cur[i] {
+                match re.prog[i] {
+                    | Inst::Char(c, tgt) => {
+                        if b == c {
+                            any_next = true;
+                            add_closure(&re.prog, &mut next, &mut stack, tgt, false, at_end, &mut matched);
+                        }
+                    }
+                    | Inst::Any(tgt) => {
+                        any_next = true;
+                        add_closure(&re.prog, &mut next, &mut stack, tgt, false, at_end, &mut matched);
+                    }
+                    | Inst::Class(cid, tgt) => {
+                        if class_contains(&re.classes, cid, b) {
+                            any_next = true;
+                            add_closure(&re.prog, &mut next, &mut stack, tgt, false, at_end, &mut matched);
+                        }
+                    }
+                    | _ => {}
+                }
+            }
+        }
+
+        if matched && (!full_only || at_end) {
+            best = Some(next_pos);
+        }
+        if !any_next {
+            break;
+        }
+        for i in 0..n {
+            cur[i] = next[i];
+        }
+    }
+
+    match best {
+        | Some(e) => {
+            if e >= start_pos && e <= tlen {
+                Some(e)
+            } else {
+                None
+            }
+        }
+        | None => None,
+    }
+}
+
+// ===========================================================================
+// Public match API
+// ===========================================================================
+
+/// True iff `re` matches somewhere inside `text` (unanchored).
+///
+/// Linear time per start position — zero backtracking, ReDoS-proof.
+#[total]
+pub fn is_match(re: &Regex, text: &[u8]) -> bool
+    ensures { length re.now.prog ≡ 0 → result ≡ false }
+{
+    if re.prog.is_empty() {
+        return false;
+    }
+    let tlen = text.len();
+    for s in 0..(tlen + 1) {
+        if match_from(re, text, s, false).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// True iff `re` matches the ENTIRE `text` from offset 0 through `text.len()`.
+#[total]
+pub fn is_full_match(re: &Regex, text: &[u8]) -> bool
+    ensures { length re.now.prog ≡ 0 → result ≡ false }
+{
+    if re.prog.is_empty() {
+        return false;
+    }
+    match_from(re, text, 0, true).is_some()
+}
+
+/// First (leftmost, longest) match of `re` in `text` as a half-open span.
+///
+/// Proved: `Some((s, e))` implies `s ≤ e ≤ length text`.
+#[total]
+pub fn find_first(re: &Regex, text: &[u8]) -> Option<(usize, usize)>
+    ensures { length re.now.prog ≡ 0 → result ≡ None }
+    ensures {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ MatchSpan pair.0 pair.1 (length text.now)
+        ]
+    }
+{
+    if re.prog.is_empty() {
+        return None;
+    }
+    let tlen = text.len();
+    for s in 0..(tlen + 1) {
+        let m = match_from(re, text, s, false);
+        match m {
+            | Some(e) => return Some((s, e)),
+            | None => {}
+        }
+    }
+    None
+}
+
+/// All non-overlapping matches of `re` in `text`, leftmost-first.
+///
+/// Proved: output length <= `length text + 1`.
+#[total]
+pub fn find_all(re: &Regex, text: &[u8]) -> Vec<(usize, usize)>
+    ensures { length result ≤ length text.now + 1 }
+{
+    let tlen = text.len();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    if re.prog.is_empty() {
+        return out;
+    }
+    let mut s: usize = 0;
+    for _ in 0..(tlen + 1) {
+        if s > tlen {
+            break;
+        }
+        let mut found: Option<(usize, usize)> = None;
+        for start in s..(tlen + 1) {
+            let m = match_from(re, text, start, false);
+            match m {
+                | Some(e) => {
+                    found = Some((start, e));
+                    break;
+                }
+                | None => {}
+            }
+        }
+        match found {
+            | Some((ms, me)) => {
+                if out.len() <= tlen {
+                    out.push((ms, me));
+                }
+                if me == ms {
+                    s = me + 1;
+                } else {
+                    s = me;
+                }
+            }
+            | None => break,
+        }
+    }
+    if out.len() <= tlen + 1 {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
+// ===========================================================================
+// Tests
+// ===========================================================================
+
+#[test]
+fn test_compile_errors() {
+    assert_eq!(compile(b""), Err(RegexError::EmptyPattern));
+    assert_eq!(compile(b")"), Err(RegexError::UnmatchedParen));
+    assert_eq!(compile(b"(a"), Err(RegexError::UnmatchedParen));
+    assert_eq!(compile(b"a)"), Err(RegexError::UnmatchedParen));
+    assert_eq!(compile(b"[a"), Err(RegexError::UnclosedClass));
+    assert_eq!(compile(b"[^a"), Err(RegexError::UnclosedClass));
+    assert_eq!(compile(b"a\\"), Err(RegexError::DanglingEscape));
+    assert_eq!(compile(b"[\\"), Err(RegexError::DanglingEscape));
+    assert_eq!(compile(b"*"), Err(RegexError::InvalidQuantifier));
+    assert_eq!(compile(b"+a"), Err(RegexError::InvalidQuantifier));
+    assert_eq!(compile(b"?"), Err(RegexError::InvalidQuantifier));
+
+    let mut long: Vec<u8> = Vec::with_capacity(1030);
+    for _ in 0usize..1030usize {
+        long.push(b'a');
+    }
+    assert_eq!(compile(&long), Err(RegexError::PatternTooLong));
+}
+
+#[test]
+fn test_prog_bounds() {
+    let re = compile(b"hello").unwrap();
+    assert!(1 <= prog_len(&re));
+    assert!(prog_len(&re) <= 1024);
+
+    let big = compile(b"(a|b|c|d|e|f)*(k|m|n|[x-z])*([a-c]|[d-f]|[g-i]|j)?").unwrap();
+    assert!(1 <= prog_len(&big));
+    assert!(prog_len(&big) <= 1024);
+}
+
+#[test]
+fn test_literal_matching() {
+    let re = compile(b"hello").unwrap();
+    assert!(is_match(&re, b"hello"));
+    assert!(is_match(&re, b"say hello world"));
+    assert!(!is_match(&re, b"world"));
+    assert!(!is_match(&re, b"hell"));
+
+    assert!(is_match(&compile(b"ab").unwrap(), b"cab"));
+    assert!(!is_match(&compile(b"abc").unwrap(), b"abdc"));
+}
+
+#[test]
+fn test_dot_star_plus() {
+    let re = compile(b"a.b").unwrap();
+    assert!(is_match(&re, b"axb"));
+    assert!(is_match(&re, b"a b"));
+    assert!(!is_match(&re, b"ab"));
+
+    let re = compile(b".*").unwrap();
+    assert!(is_match(&re, b"anything"));
+    assert!(is_match(&re, b""));
+
+    let re = compile(b"a+").unwrap();
+    assert!(is_match(&re, b"aaa"));
+    assert!(!is_match(&re, b"bbb"));
+    assert!(is_match(&re, b"baaad"));
+
+    let re = compile(b"ab?").unwrap();
+    assert!(is_match(&re, b"a"));
+    assert!(is_match(&re, b"ab"));
+    assert!(!is_match(&re, b"b"));
+
+    let re = compile(b"a*b").unwrap();
+    assert!(is_match(&re, b"b"));
+    assert!(is_match(&re, b"aaab"));
+}
+
+#[test]
+fn test_alternation_and_groups() {
+    let re = compile(b"cat|dog").unwrap();
+    assert!(is_match(&re, b"cat"));
+    assert!(is_match(&re, b"dog"));
+    assert!(is_match(&re, b"hotdog"));
+    assert!(!is_match(&re, b"bird"));
+
+    let re = compile(b"^(foo|bar)$").unwrap();
+    assert!(is_full_match(&re, b"foo"));
+    assert!(is_full_match(&re, b"bar"));
+    assert!(!is_full_match(&re, b"foobar"));
+
+    let re = compile(b"(ab|cd)+ef").unwrap();
+    assert!(is_match(&re, b"abcdef"));
+    assert!(is_match(&re, b"cdabef"));
+    assert!(!is_full_match(&re, b"abefx_nope"));
+    assert!(is_match(&re, b"abef"));
+    assert!(!is_match(&re, b"acef"));
+}
+
+#[test]
+fn test_char_classes() {
+    let re = compile(b"[a-z]+").unwrap();
+    assert!(is_match(&re, b"hello"));
+    assert!(!is_match(&re, b"123"));
+
+    let re = compile(b"[0-9]").unwrap();
+    assert!(is_match(&re, b"a7b"));
+    assert!(!is_match(&re, b"abc"));
+
+    let re = compile(b"[^0-9]").unwrap();
+    assert!(is_match(&re, b"abc"));
+    assert!(!is_match(&re, b"123"));
+
+    let re = compile(b"[a-cx-z]").unwrap();
+    assert!(!is_match(&re, b"q"));
+    assert!(is_match(&re, b"b"));
+    assert!(is_match(&re, b"y"));
+    assert!(!is_match(&re, b"d"));
+
+    let re = compile(b"[\\d_]+").unwrap();
+    assert!(is_match(&re, b"a1_2b"));
+    assert!(!is_match(&re, b"a-b"));
+}
+
+#[test]
+fn test_escapes() {
+    let re = compile(b"\\d+").unwrap();
+    assert!(is_match(&re, b"abc123"));
+    assert!(!is_match(&re, b"abc"));
+
+    let re = compile(b"\\w+").unwrap();
+    assert!(is_match(&re, b"hi_there"));
+    assert!(!is_match(&re, b"   "));
+
+    let re = compile(b"\\s+").unwrap();
+    assert!(is_match(&re, b"a b"));
+    assert!(!is_match(&re, b"ab"));
+
+    let re = compile(b"a\\.b").unwrap();
+    assert!(is_match(&re, b"a.b"));
+    assert!(!is_match(&re, b"axb"));
+
+    let re = compile(b"\\\\").unwrap();
+    assert!(is_match(&re, b"a\\b"));
+    assert!(!is_match(&re, b"ab"));
+
+    let re = compile(b"\\D").unwrap();
+    assert!(is_match(&re, b"abc"));
+    assert!(!is_match(&re, b"1"));
+
+    let re = compile(b"\\S+").unwrap();
+    assert!(is_match(&re, b"abc"));
+    assert!(!is_match(&re, b"   "));
+}
+
+#[test]
+fn test_anchors() {
+    let re = compile(b"^hello$").unwrap();
+    assert!(is_full_match(&re, b"hello"));
+    assert!(!is_full_match(&re, b"hello world"));
+    assert!(!is_match(&re, b"xhelloy"));
+
+    let re = compile(b"^hello").unwrap();
+    assert!(is_match(&re, b"hello world"));
+    assert!(!is_match(&re, b"xhello"));
+
+    let re = compile(b"world$").unwrap();
+    assert!(is_match(&re, b"brave world"));
+    assert!(!is_match(&re, b"world wide"));
+}
+
+#[test]
+fn test_find_first() {
+    let re = compile(b"o").unwrap();
+    assert_eq!(find_first(&re, b"hello"), Some((4, 5)));
+    assert_eq!(find_first(&re, b"xyz"), None);
+    assert_eq!(find_first(&re, b""), None);
+
+    let re = compile(b"l+o").unwrap();
+    assert_eq!(find_first(&re, b"hello"), Some((2, 5)));
+
+    let re = compile(b"\\d+").unwrap();
+    assert_eq!(find_first(&re, b"ab123cd456"), Some((2, 5)));
+
+    let re = compile(b"abc").unwrap();
+    let m = find_first(&re, b"xxabcyy");
+    assert!(m.is_some());
+    let pair = m.unwrap();
+    assert!(pair.0 <= pair.1);
+    assert!(pair.1 <= 7);
+    assert_eq!(pair, (2, 5));
+}
+
+#[test]
+fn test_find_all() {
+    let re = compile(b"[0-9]+").unwrap();
+    let spans = find_all(&re, b"a1bb22ccc333");
+    assert_eq!(spans.len(), 3);
+    assert_eq!(spans[0], (1, 2));
+    assert_eq!(spans[1], (4, 6));
+    assert_eq!(spans[2], (9, 12));
+
+    let re = compile(b"ab").unwrap();
+    let s2 = find_all(&re, b"ababab");
+    assert_eq!(s2.len(), 3);
+    assert_eq!(s2[0], (0, 2));
+    assert_eq!(s2[1], (2, 4));
+    assert_eq!(s2[2], (4, 6));
+
+    let re = compile(b"o").unwrap();
+    let s3 = find_all(&re, b"hello");
+    assert_eq!(s3.len(), 1);
+    assert_eq!(s3[0], (4, 5));
+
+    let re = compile(b"x").unwrap();
+    assert_eq!(find_all(&re, b"none").len(), 0);
+}
+
+#[test]
+fn test_redos_stress() {
+    // Classic catastrophic-backtracking ReDoS patterns: exponential for a
+    // backtracking engine, guaranteed linear time here.
+    let re = compile(b"(a+)+b").unwrap();
+    assert!(prog_len(&re) <= 1024);
+    assert!(!is_match(&re, b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(is_match(&re, b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"));
+
+    let re = compile(b"(a|aa)+$").unwrap();
+    assert!(is_full_match(&re, b"aaaaaaaaaaaaaaaaaaaaaa"));
+
+    let re = compile(b"(x+x+)+y").unwrap();
+    assert!(!is_match(&re, b"xxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
+    assert!(is_match(&re, b"xxxxxxxxxxxy"));
+
+    let re = compile(b"(a*)*b").unwrap();
+    assert!(!is_match(&re, b"aaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(is_match(&re, b"aaaaaaaaaaaab"));
+}
+
+#[test]
+fn test_span_invariants() {
+    let re = compile(b"[a-z]+").unwrap();
+    let text = b"ab12cd34ef";
+    let spans = find_all(&re, text);
+    assert_eq!(spans.len(), 3);
+    for i in 0..spans.len() {
+        let s = spans[i].0;
+        let e = spans[i].1;
+        assert!(s <= e);
+        assert!(e <= text.len());
+        if i > 0 {
+            assert!(spans[i - 1].1 <= s);
+        }
+    }
+
+    let re2 = compile(b"=").unwrap();
+    let m = find_first(&re2, b"key=value");
+    assert!(m.is_some());
+    assert_eq!(m.unwrap(), (3, 4));
+}

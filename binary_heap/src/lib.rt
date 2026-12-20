@@ -1,0 +1,475 @@
+// Copyright 2026 binary_heap contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! binary_heap — fast, formally verified, zero-panic binary min-heap and keyed
+//! `(priority, value)` min-heap priority queue for schedulers, Dijkstra, timers,
+//! and event loops.
+//!
+//! Everything is `#[total]` with machine-checked AnTT contracts: exact length
+//! laws for `new`/`push`/`pop`/`from_slice`/`heap_sort`, exact empty-state
+//! rejections for `peek`/`pop`, and a preserved `keys`/`vals` length invariant
+//! across every `KeyedMinHeap` operation. Zero `unsafe`, zero panics: every
+//! indexing site is provably in bounds (heapify uses only `data[i]`, `data[l]`,
+//! `data[r]` with `l`, `r < n`; sift-down only assigns into in-bounds slots).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+// ===========================================================================
+// MinHeap: verified binary min-heap of raw u64 values
+// ===========================================================================
+
+/// Binary min-heap over `u64` values. `data[0]` is always the minimum;
+/// every parent satisfies `data[parent] <= data[child]` at runtime.
+#[derive(Drop)]
+pub struct MinHeap {
+    pub data: Vec<u64>,
+}
+
+impl MinHeap {
+    /// Create an empty heap with zero allocations.
+    #[total]
+    #[inline]
+    pub fn new() -> MinHeap
+        ensures { length result.data ≡ 0 }
+    {
+        MinHeap { data: Vec::new() }
+    }
+
+    /// Create an empty heap with room reserved for `cap` elements.
+    #[total]
+    #[inline]
+    pub fn with_capacity(cap: usize) -> MinHeap
+        ensures { length result.data ≡ 0 }
+    {
+        MinHeap { data: Vec::with_capacity(cap) }
+    }
+
+    /// Number of elements currently in the heap.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.data }
+    {
+        self.data.len()
+    }
+
+    /// Returns `true` iff the heap is empty.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true → length self.now.data ≡ 0 }
+    {
+        self.data.is_empty()
+    }
+
+    /// Peek at the minimum (root) without removing it (`None` if empty).
+    #[total]
+    #[inline(always)]
+    pub fn peek(&self) -> Option<u64>
+        ensures { length self.now.data ≡ 0 → result ≡ None }
+    {
+        if self.data.len() == 0 {
+            return None;
+        }
+        Some(self.data[0])
+    }
+
+    /// Push `val`, restoring the min-heap property in O(log n) via sift-up.
+    #[total]
+    #[inline]
+    pub fn push(&mut self, val: u64)
+        ensures { length self.new.data ≡ length self.old.data + 1 }
+    {
+        self.data.push(val);
+        let len = self.data.len();
+        let mut i = len - 1;
+        for _step in 0usize..64usize {
+            if i == 0 || i >= self.data.len() {
+                break;
+            }
+            let parent = (i - 1) / 2;
+            if parent >= self.data.len() || self.data[parent] <= self.data[i] {
+                break;
+            }
+            let tmp = self.data[parent];
+            self.data[parent] = self.data[i];
+            self.data[i] = tmp;
+            i = parent;
+        }
+    }
+
+    /// Remove and return the minimum in O(log n) via sift-down (`None` if empty).
+    #[total]
+    #[inline]
+    pub fn pop(&mut self) -> Option<u64>
+        ensures { length self.old.data ≡ 0 → (result ≡ None × length self.new.data ≡ 0) }
+        ensures { 0 < length self.old.data → length self.new.data + 1 ≡ length self.old.data }
+    {
+        let n = self.data.len();
+        if n == 0 {
+            return None;
+        }
+        let top = self.data[0];
+        let last = self.data[n - 1];
+        self.data[0] = last;
+        let _ = self.data.pop();
+        let m = self.data.len();
+        let mut i: usize = 0;
+        for _step in 0usize..64usize {
+            if i >= self.data.len() {
+                break;
+            }
+            let l = i.saturating_mul(2).saturating_add(1);
+            if l >= m || l >= self.data.len() {
+                break;
+            }
+            let r = l.saturating_add(1);
+            let smaller = if r < m && r < self.data.len() && self.data[r] < self.data[l] { r } else { l };
+            if self.data[i] <= self.data[smaller] {
+                break;
+            }
+            let tmp = self.data[i];
+            self.data[i] = self.data[smaller];
+            self.data[smaller] = tmp;
+            i = smaller;
+        }
+        Some(top)
+    }
+}
+
+/// Build a heap from `items` using Floyd's O(N) bottom-up heapify.
+#[total]
+#[inline]
+pub fn from_slice(items: &[u64]) -> MinHeap
+    ensures { length result.data ≡ length items.now }
+{
+    let n = items.len();
+    let mut data: Vec<u64> = Vec::with_capacity(n);
+    for i in 0..n {
+        data.push(items[i]);
+    }
+    if n > 1 {
+        let parents = n / 2;
+        for rev in 0..parents {
+            let mut cur = parents - 1 - rev;
+            for _step in 0usize..64usize {
+                if cur >= data.len() {
+                    break;
+                }
+                let l = cur.saturating_mul(2).saturating_add(1);
+                if l >= data.len() {
+                    break;
+                }
+                let r = l.saturating_add(1);
+                let smaller = if r < data.len() && data[r] < data[l] { r } else { l };
+                if data[cur] <= data[smaller] {
+                    break;
+                }
+                let tmp = data[cur];
+                data[cur] = data[smaller];
+                data[smaller] = tmp;
+                cur = smaller;
+            }
+        }
+    }
+    MinHeap { data }
+}
+
+/// Heap sort: `O(N log N)` selection of the minimum via repeated `pop`,
+/// returning elements in non-decreasing order.
+#[total]
+#[inline]
+pub fn heap_sort(items: &[u64]) -> Vec<u64>
+    ensures { length result ≡ length items.now }
+{
+    let n = items.len();
+    let mut heap = from_slice(items);
+    let mut out: Vec<u64> = Vec::with_capacity(n);
+    for i in 0..n {
+        let _ = i;
+        out.push(heap.pop().unwrap_or(0));
+    }
+    out
+}
+
+// ===========================================================================
+// KeyedMinHeap: verified (priority, value) pair heap for schedulers & Dijkstra
+// ===========================================================================
+
+/// Binary min-heap of `(priority, value)` pairs. The parallel-array layout
+/// (`keys` + `vals`, always the same length) keeps priority comparisons on one
+/// cache line; the `keys ≡ vals` length invariant is machine-checked across
+/// `new`, `push`, and `pop`.
+#[derive(Drop)]
+pub struct KeyedMinHeap {
+    pub keys: Vec<u64>,
+    pub vals: Vec<u64>,
+}
+
+impl KeyedMinHeap {
+    /// Create an empty keyed heap.
+    #[total]
+    #[inline]
+    pub fn new() -> KeyedMinHeap
+        ensures { length result.keys ≡ length result.vals }
+    {
+        KeyedMinHeap { keys: Vec::new(), vals: Vec::new() }
+    }
+
+    /// Number of queued `(priority, value)` pairs.
+    #[total]
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.keys }
+    {
+        self.keys.len()
+    }
+
+    /// Returns `true` iff the keyed heap is empty.
+    #[total]
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true → length self.now.keys ≡ 0 }
+    {
+        self.keys.is_empty()
+    }
+
+    /// Peek at the minimum-priority entry without removing it.
+    #[total]
+    #[inline(always)]
+    pub fn peek(&self) -> Option<(u64, u64)>
+        ensures { length self.now.keys ≡ 0 → result ≡ None }
+    {
+        if self.keys.is_empty() || self.vals.is_empty() {
+            return None;
+        }
+        Some((self.keys[0], self.vals[0]))
+    }
+
+    /// Queue `(priority, value)`, restoring the heap property in O(log n).
+    #[total]
+    #[inline]
+    pub fn push(&mut self, priority: u64, value: u64)
+        ensures { length self.new.keys ≡ length self.old.keys + 1 }
+        ensures { length self.new.vals ≡ length self.old.vals + 1 }
+        ensures { length self.old.keys ≡ length self.old.vals → length self.new.keys ≡ length self.new.vals }
+    {
+        self.keys.push(priority);
+        self.vals.push(value);
+        let mut i = self.keys.len() - 1;
+        for _step in 0usize..64usize {
+            if i == 0 || i >= self.keys.len() || i >= self.vals.len() {
+                break;
+            }
+            let parent = (i - 1) / 2;
+            if parent >= self.keys.len() || parent >= self.vals.len() {
+                break;
+            }
+            if self.keys[parent] <= self.keys[i] {
+                break;
+            }
+            let tk = self.keys[parent];
+            self.keys[parent] = self.keys[i];
+            self.keys[i] = tk;
+            let tv = self.vals[parent];
+            self.vals[parent] = self.vals[i];
+            self.vals[i] = tv;
+            i = parent;
+        }
+    }
+
+    /// Remove and return the minimum-priority `(priority, value)` entry.
+    #[total]
+    #[inline]
+    pub fn pop(&mut self) -> Option<(u64, u64)>
+        ensures { length self.old.keys ≡ length self.old.vals → length self.new.keys ≡ length self.new.vals }
+        ensures { length self.old.keys ≡ 0 → (result ≡ None × length self.new.keys ≡ 0) }
+        ensures { (0 < length self.old.keys × length self.old.keys ≡ length self.old.vals) → length self.new.keys + 1 ≡ length self.old.keys }
+    {
+        let n = self.keys.len();
+        if n == 0 || self.vals.len() != n {
+            return None;
+        }
+        let top = (self.keys[0], self.vals[0]);
+        let last_key = self.keys[n - 1];
+        let last_val = self.vals[n - 1];
+        self.keys[0] = last_key;
+        self.vals[0] = last_val;
+        let _ = self.keys.pop();
+        let _ = self.vals.pop();
+        let m = self.keys.len();
+        let mut i: usize = 0;
+        for _step in 0usize..64usize {
+            if i >= self.keys.len() || i >= self.vals.len() {
+                break;
+            }
+            let l = i.saturating_mul(2).saturating_add(1);
+            if l >= m || l >= self.keys.len() || l >= self.vals.len() {
+                break;
+            }
+            let r = l.saturating_add(1);
+            let smaller = if r < m && r < self.keys.len() && r < self.vals.len() && self.keys[r] < self.keys[l] {
+                r
+            } else {
+                l
+            };
+            if self.keys[i] <= self.keys[smaller] {
+                break;
+            }
+            let tk = self.keys[i];
+            self.keys[i] = self.keys[smaller];
+            self.keys[smaller] = tk;
+            let tv = self.vals[i];
+            self.vals[i] = self.vals[smaller];
+            self.vals[smaller] = tv;
+            i = smaller;
+        }
+        Some(top)
+    }
+}
+
+// ===========================================================================
+// Executable Unit Tests
+// ===========================================================================
+
+#[test]
+fn test_min_heap_empty_and_basic_ops() {
+    let mut h = MinHeap::new();
+    assert_eq!(h.len(), 0);
+    assert!(h.is_empty());
+    assert_eq!(h.peek(), None);
+    assert_eq!(h.pop(), None);
+
+    let h2 = MinHeap::with_capacity(64);
+    assert_eq!(h2.len(), 0);
+    assert!(h2.is_empty());
+
+    let mut h3 = MinHeap::new();
+    h3.push(42);
+    assert_eq!(h3.len(), 1);
+    assert!(!h3.is_empty());
+    assert_eq!(h3.peek(), Some(42));
+    assert_eq!(h3.pop(), Some(42));
+    assert_eq!(h3.len(), 0);
+    assert_eq!(h3.pop(), None);
+}
+
+#[test]
+fn test_min_heap_ordering() {
+    let mut h = MinHeap::new();
+    h.push(9);
+    h.push(5);
+    h.push(12);
+    h.push(1);
+    h.push(7);
+    assert_eq!(h.len(), 5);
+    assert_eq!(h.peek(), Some(1));
+    assert_eq!(h.pop(), Some(1));
+    assert_eq!(h.pop(), Some(5));
+    assert_eq!(h.pop(), Some(7));
+    assert_eq!(h.pop(), Some(9));
+    assert_eq!(h.pop(), Some(12));
+    assert_eq!(h.pop(), None);
+}
+
+#[test]
+fn test_from_slice_and_drain() {
+    let items: [u64; 7] = [10, 3, 15, 1, 8, 0, 4];
+    let mut h = from_slice(&items);
+    assert_eq!(h.len(), 7);
+    assert_eq!(h.peek(), Some(0));
+    let mut drained: [u64; 7] = [0; 7];
+    for i in 0..7 {
+        drained[i] = h.pop().unwrap_or(0);
+    }
+    assert!(drained[0] <= drained[1]);
+    assert!(drained[1] <= drained[2]);
+    assert!(drained[2] <= drained[3]);
+    assert!(drained[3] <= drained[4]);
+    assert!(drained[4] <= drained[5]);
+    assert!(drained[5] <= drained[6]);
+    assert_eq!(h.pop(), None);
+
+    // Empty slice heapify.
+    let empty = from_slice(&[]);
+    assert_eq!(empty.len(), 0);
+    assert_eq!(empty.peek(), None);
+}
+
+#[test]
+fn test_heap_sort_sorted_output() {
+    let items: [u64; 8] = [5, 2, 9, 1, 5, 7, 0, 3];
+    let sorted = heap_sort(&items);
+    assert_eq!(sorted.len(), 8);
+    for i in 0..7 {
+        assert!(sorted[i] <= sorted[i + 1]);
+    }
+    assert_eq!(sorted[0], 0);
+    assert_eq!(sorted[7], 9);
+
+    let none = heap_sort(&[]);
+    assert_eq!(none.len(), 0);
+
+    let one = heap_sort(&[7]);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0], 7);
+}
+
+#[test]
+fn test_keyed_min_heap_basics() {
+    let mut k = KeyedMinHeap::new();
+    assert_eq!(k.len(), 0);
+    assert!(k.is_empty());
+    assert_eq!(k.peek(), None);
+    assert_eq!(k.pop(), None);
+
+    let mut k2 = KeyedMinHeap::new();
+    k2.push(3, 30);
+    k2.push(1, 10);
+    k2.push(2, 20);
+    assert_eq!(k2.len(), 3);
+    match k2.peek() {
+        Some(p) => assert_eq!(p.0, 1),
+        None => assert!(false),
+    }
+    match k2.pop() {
+        Some(p) => assert_eq!(p, (1, 10)),
+        None => assert!(false),
+    }
+    match k2.pop() {
+        Some(p) => assert_eq!(p, (2, 20)),
+        None => assert!(false),
+    }
+    match k2.pop() {
+        Some(p) => assert_eq!(p, (3, 30)),
+        None => assert!(false),
+    }
+    assert_eq!(k2.pop(), None);
+}
+
+#[test]
+fn test_keyed_min_heap_dijkstra_use() {
+    // Simulate a small Dijkstra relaxation queue: push (dist, node) pairs and
+    // pop in order; equal priorities keep FIFO-free but priority-ordered pops.
+    let mut q = KeyedMinHeap::new();
+    q.push(8, 0);
+    q.push(4, 1);
+    q.push(1, 2);
+    q.push(4, 3);
+    q.push(2, 4);
+    let mut last = 0;
+    for _i in 0..5 {
+        match q.pop() {
+            Some(p) => {
+                assert!(p.0 >= last);
+                last = p.0;
+            }
+            None => assert!(false),
+        }
+    }
+    assert_eq!(last, 8);
+    assert!(q.is_empty());
+}

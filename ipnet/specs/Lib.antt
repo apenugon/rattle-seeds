@@ -1,0 +1,46 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for ipnet: a formally verified zero-allocation IPv4 &
+-- IPv6 address / CIDR subnet parser, formatter, bitmask and containment library.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌/◌, ◌≡◌, ◌≤◌, ◌<◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use cond
+
+mod specs where
+
+-- Well-formed IPv4 dotted-quad input framing length (at least 1 byte).
+abbrev pub ipv4_framing_len : ℕ → Type 0
+ipv4_framing_len n = 1 ≤ n
+
+-- Valid IPv4 netmask prefix domain.
+abbrev pub ipv4_prefix_valid : ℕ → Type 0
+ipv4_prefix_valid p = p ≤ 32
+
+-- Valid IPv6 netmask prefix domain.
+abbrev pub ipv6_prefix_valid : ℕ → Type 0
+ipv6_prefix_valid p = p ≤ 128
+
+-- Exact big-endian u32 bit packing of four IPv4 octet values.
+abbrev pub ipv4_pack_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+ipv4_pack_spec o0 o1 o2 o3 = o0 * 16777216 + o1 * 65536 + o2 * 256 + o3
+
+
+-- Exact big-endian 32-bit netmask for a prefix length `p ≤ 32`.
+abbrev pub ipv4_netmask_spec : ℕ → ℕ
+ipv4_netmask_spec p = cond (eqb p 0) 0
+                     (cond (eqb p 32) 4294967295
+                       (2 ^ p * 2 ^ (32 - p) - 2 ^ (32 - p)))
+
+-- Packed big-endian value of an IPv4 octet quadruple.
+abbrev pub ipv4_addr_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+ipv4_addr_spec o0 o1 o2 o3 = ipv4_pack_spec o0 o1 o2 o3
+
+
+-- Exact dotted-quad ASCII framing byte bounds.
+abbrev pub ipv4_ascii_min : ℕ → Type 0
+ipv4_ascii_min n = 7 ≤ n
+
+abbrev pub ipv4_ascii_max : ℕ → Type 0
+ipv4_ascii_max n = n ≤ 15
