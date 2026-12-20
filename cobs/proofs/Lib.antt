@@ -1,0 +1,272 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cobs.crate.needs {𝓁} use
+    contains_zero-loop-rem-preserved-goal, contains_zero-returns-goal,
+    push_slice-loop-i-preserved-goal, push_slice-returns-goal,
+    copy_slice-loop-rem-preserved-goal, copy_slice-returns-goal,
+    scan_nonzero-loop-rem-preserved-goal, scan_nonzero-returns-goal,
+    encode-returns-then-off-n-goal, encode-returns-else-off-n-goal,
+    encode-loop-fuel-preserved-goal, encode-returns-goal,
+    copy_nonzero-returns-then-b-eq0-goal, copy_nonzero-loop-rem-preserved-goal,
+    copy_nonzero-returns-goal,
+    decode-returns-then-off-n-goal, decode-returns-in_err-chunk-goal,
+    decode-loop-fuel-preserved-goal, decode-returns-goal
+from Rattle.cobs.specs use
+    contains_zero_range_spec, copy_slice_spec, scan_nonzero_spec,
+    cobs_encode_go_spec, copy_nonzero_spec, cobs_decode_go_spec, idx
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A)
+  → get_elem? xs i ≡ some v
+  → drop i xs ≡ v ∷ drop (i + 1) xs
+drop_cons [] zero _ h = absurd (grind (default_tactic, h))
+drop_cons [] (suc _) _ h = absurd (grind (default_tactic, h))
+drop_cons (_ ∷ _) zero _ h = grind (default_tactic, h)
+drop_cons (_ ∷ xs) (suc i) v h = grind (default_tactic, drop_cons xs i v h)
+
+drop_all_nil : {A : Type 0} → (xs : List A) → (n : ℕ)
+  → length xs ≤ n
+  → drop n xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega h)
+drop_all_nil (_ ∷ xs) (suc n) h = drop_all_nil xs n (omega h)
+
+list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+
+list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+
+abbrev opt_prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+opt_prepend b r = elim r [ | none ↦ none | some rest ↦ some (b ++ rest) ]
+
+decode_preserve : (a b : List ℕ) → (whole r : Option (List ℕ))
+  → (elim (opt_prepend b r) [
+       | none ↦ whole ≡ none
+       | some t ↦ whole ≡ some (a ++ t)
+     ])
+  → elim r [
+      | none ↦ whole ≡ none
+      | some rest ↦ whole ≡ some ((a ++ b) ++ rest)
+    ]
+decode_preserve _ _ _ none h = h
+decode_preserve a b _ (some rest) h =
+  let ha = list_append_assoc a b rest in
+  grind only (h, ha)
+
+-- Unfolding step lemmas
+cz_step : (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → contains_zero_range_spec xs off rem ≡ (eqb (idx xs off) 0 || contains_zero_range_spec xs (off + 1) (rem - 1))
+unfolding contains_zero_range_spec
+cz_step _ _ zero h = absurd (omega h)
+cz_step _ _ (suc _) _ = grind default_tactic
+
+cs_step : (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → copy_slice_spec xs off rem ≡ idx xs off ∷ copy_slice_spec xs (off + 1) (rem - 1)
+unfolding copy_slice_spec
+cs_step _ _ zero h = absurd (omega h)
+cs_step _ _ (suc _) _ = grind default_tactic
+
+sn_step : (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → scan_nonzero_spec xs off rem
+    ≡ cond (ltb off (length xs) && not (eqb (idx xs off) 0)) (1 + scan_nonzero_spec xs (off + 1) (rem - 1)) 0
+unfolding scan_nonzero_spec
+sn_step _ _ zero h = absurd (omega h)
+sn_step _ _ (suc _) _ = grind default_tactic
+
+enc_step : (xs : List ℕ) → (off fuel : ℕ) → 0 < fuel
+  → cobs_encode_go_spec xs off fuel
+    ≡ cond (leb (length xs) off) []
+        (let run = scan_nonzero_spec xs off 254 in
+         let block = (run + 1) ∷ copy_slice_spec xs off run in
+         cond (eqb run 254)
+           (block ++ cobs_encode_go_spec xs (off + 254) (fuel - 1))
+           (cond (ltb (off + run) (length xs))
+             (cond (eqb (off + run + 1) (length xs))
+               (block ++ (1 ∷ []))
+               (block ++ cobs_encode_go_spec xs (off + run + 1) (fuel - 1)))
+             block))
+unfolding cobs_encode_go_spec
+enc_step _ _ zero h = absurd (omega h)
+enc_step _ _ (suc _) _ = grind default_tactic
+
+enc_done : (xs : List ℕ) → (off fuel : ℕ) → length xs ≤ off → cobs_encode_go_spec xs off fuel ≡ []
+unfolding cobs_encode_go_spec
+enc_done _ _ zero _ = refl
+enc_done xs off (suc _) h = grind (default_tactic, h)
+
+cnz_step : (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → copy_nonzero_spec xs off rem
+    ≡ cond (eqb (idx xs off) 0) none (opt_prepend (idx xs off ∷ []) (copy_nonzero_spec xs (off + 1) (rem - 1)))
+unfolding copy_nonzero_spec
+cnz_step _ _ zero h = absurd (omega h)
+cnz_step _ _ (suc _) _ = grind default_tactic
+
+dec_step : (xs : List ℕ) → (off fuel : ℕ) → 0 < fuel
+  → cobs_decode_go_spec xs off fuel
+    ≡ cond (leb (length xs) off) (some [])
+        (let code = idx xs off in
+         cond (eqb code 0 || ltb (length xs) (off + code)) none
+           (elim (copy_nonzero_spec xs (off + 1) (code - 1)) [
+             | none ↦ none
+             | some chunk ↦
+                 let next_off = off + code in
+                 let piece = cond (ltb code 255 && ltb next_off (length xs)) (chunk ++ (0 ∷ [])) chunk in
+                 opt_prepend piece (cobs_decode_go_spec xs next_off (fuel - 1))
+           ]))
+unfolding cobs_decode_go_spec
+dec_step _ _ zero h = absurd (omega h)
+dec_step _ _ (suc _) _ = grind default_tactic
+
+dec_done : (xs : List ℕ) → (off fuel : ℕ) → length xs ≤ off → cobs_decode_go_spec xs off fuel ≡ some []
+unfolding cobs_decode_go_spec
+dec_done _ _ zero _ = refl
+dec_done xs off (suc _) h = grind (default_tactic, h)
+
+-- Proofs
+pub contains_zero-loop-rem-preserved : contains_zero-loop-rem-preserved-goal
+unfolding contains_zero_range_spec
+contains_zero-loop-rem-preserved known =
+  let hs = cz_step known.args.xs.now known.loop-rem.off known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub contains_zero-returns : contains_zero-returns-goal
+unfolding contains_zero_range_spec
+contains_zero-returns known = grind default_tactic
+
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal
+push_slice-loop-i-preserved known =
+  let hd = drop_cons known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+  let ha = list_append_assoc known.loop-i.dst (known.element-src.value ∷ []) (drop (known.loop-i.i + 1) known.args.src.now) in
+  grind (default_tactic, hd, ha)
+
+pub push_slice-returns : push_slice-returns-goal
+push_slice-returns known =
+  let hd = drop_all_nil known.args.src.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.dst in
+  grind (default_tactic, hd, hn)
+
+pub copy_slice-loop-rem-preserved : copy_slice-loop-rem-preserved-goal
+unfolding copy_slice_spec
+copy_slice-loop-rem-preserved known =
+  let hs = cs_step known.args.xs.now known.loop-rem.cur known.loop-rem.rem (omega) in
+  let ha = list_append_assoc known.loop-rem.out (known.element-xs.value ∷ []) (copy_slice_spec known.args.xs.now (known.loop-rem.cur + 1) (known.loop-rem.rem - 1)) in
+  grind (default_tactic, hs, ha)
+
+pub copy_slice-returns : copy_slice-returns-goal
+unfolding copy_slice_spec
+copy_slice-returns known =
+  let hn = list_append_nil known.loop-rem.out in
+  grind (default_tactic, hn)
+
+sn_zero : (xs : List ℕ) → (off : ℕ) → scan_nonzero_spec xs off 0 ≡ 0
+unfolding scan_nonzero_spec
+sn_zero _ _ = refl
+
+pub scan_nonzero-loop-rem-preserved : scan_nonzero-loop-rem-preserved-goal
+scan_nonzero-loop-rem-preserved known =
+  let hs = sn_step known.args.xs.now known.loop-rem.cur known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub scan_nonzero-returns : scan_nonzero-returns-goal
+scan_nonzero-returns known =
+  let hz = sn_zero known.args.xs.now known.loop-rem.cur in
+  let hs = sn_step known.args.xs.now known.loop-rem.cur known.loop-rem.rem in
+  grind (default_tactic, hz, hs)
+
+pub encode-returns-then-off-n : encode-returns-then-off-n-goal
+unfolding cobs_encode_go_spec
+encode-returns-then-off-n known =
+  let hs = enc_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  let h1 = list_append_assoc known.loop-fuel.out ((known.scan_nonzero-run.result + 1) ∷ []) known.copy_slice-blk.result in
+  let h2 = list_append_assoc known.loop-fuel.out ((known.scan_nonzero-run.result + 1) ∷ known.copy_slice-blk.result) (1 ∷ []) in
+  grind (default_tactic, hs, h1, h2)
+
+pub encode-returns-else-off-n : encode-returns-else-off-n-goal
+unfolding cobs_encode_go_spec
+encode-returns-else-off-n known =
+  let hs = enc_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  let h1 = list_append_assoc known.loop-fuel.out ((known.scan_nonzero-run.result + 1) ∷ []) known.copy_slice-blk.result in
+  grind (default_tactic, hs, h1)
+
+pub encode-loop-fuel-preserved : encode-loop-fuel-preserved-goal
+unfolding cobs_encode_go_spec
+encode-loop-fuel-preserved known =
+  let hs = enc_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  let blk = (known.scan_nonzero-run.result + 1) ∷ known.copy_slice-blk.result in
+  let h1 = list_append_assoc known.loop-fuel.out ((known.scan_nonzero-run.result + 1) ∷ []) known.copy_slice-blk.result in
+  let h2 = list_append_assoc known.loop-fuel.out blk (cobs_encode_go_spec known.args.input.now known.if-run-eq254.off (known.loop-fuel.fuel - 1)) in
+  grind (default_tactic, hs, h1, h2)
+
+pub encode-returns : encode-returns-goal
+unfolding cobs_encode_go_spec
+encode-returns known =
+  let hd = enc_done known.args.input.now known.loop-fuel.off known.loop-fuel.fuel in
+  let hn = list_append_nil known.loop-fuel.out in
+  grind (default_tactic, hd, hn)
+
+pub copy_nonzero-returns-then-b-eq0 : copy_nonzero-returns-then-b-eq0-goal
+unfolding copy_nonzero_spec
+copy_nonzero-returns-then-b-eq0 known =
+  let hs = cnz_step known.args.xs.now known.loop-rem.cur known.loop-rem.rem (omega) in
+  grind only (hs, known.loop-rem.invariant, known.element-xs.is, known.if-b-eq0.is)
+
+pub copy_nonzero-loop-rem-preserved : copy_nonzero-loop-rem-preserved-goal
+unfolding copy_nonzero_spec
+copy_nonzero-loop-rem-preserved known =
+  let hs = cnz_step known.args.xs.now known.loop-rem.cur known.loop-rem.rem (omega) in
+  let hp = decode_preserve known.loop-rem.out (known.element-xs.value ∷ [])
+      (copy_nonzero_spec known.args.xs.now known.args.off known.args.count)
+      (copy_nonzero_spec known.args.xs.now (known.loop-rem.cur + 1) (known.loop-rem.rem - 1)) in
+  grind only (hs, hp, known.loop-rem.invariant, known.element-xs.is, known.if-b-eq0.is, known.push.ensures.value, known.cur.is, known.rem.is)
+
+pub copy_nonzero-returns : copy_nonzero-returns-goal
+unfolding copy_nonzero_spec
+copy_nonzero-returns known =
+  let hn = list_append_nil known.loop-rem.out in
+  grind (default_tactic, hn)
+
+pub decode-returns-then-off-n : decode-returns-then-off-n-goal
+unfolding cobs_decode_go_spec
+decode-returns-then-off-n known =
+  let hs = dec_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  grind (default_tactic, hs)
+
+pub decode-returns-in_err-chunk : decode-returns-in_err-chunk-goal
+unfolding cobs_decode_go_spec
+decode-returns-in_err-chunk known =
+  let hs = dec_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  grind only (hs, known.loop-fuel.invariant, known.len-n.ensures.value, known.if-off-n.is, known.element-input.is, known.code.is, known.if-code-eq0.is, known.if-off-n-else-code-eq0.is, known.copy_nonzero-chunk.ensures.value, known.in_err-chunk.is)
+
+pub decode-loop-fuel-preserved : decode-loop-fuel-preserved-goal
+unfolding cobs_decode_go_spec
+decode-loop-fuel-preserved known =
+  let hs = dec_step known.args.input.now known.loop-fuel.off known.loop-fuel.fuel (omega) in
+  let piece = cond (ltb known.code.result 255 && ltb known.next_off.result known.len-n.result)
+                (known.in_ok-chunk.field-0 ++ (0 ∷ [])) known.in_ok-chunk.field-0 in
+  let hp = decode_preserve known.loop-fuel.out piece
+      (cobs_decode_go_spec known.args.input.now 0 (length known.args.input.now))
+      (cobs_decode_go_spec known.args.input.now known.next_off.result (known.loop-fuel.fuel - 1)) in
+  let ha = list_append_assoc known.loop-fuel.out known.in_ok-chunk.field-0 (0 ∷ []) in
+  grind (default_tactic, hs, hp, ha)
+
+pub decode-returns : decode-returns-goal
+unfolding cobs_decode_go_spec
+decode-returns known =
+  let hd = dec_done known.args.input.now known.loop-fuel.off known.loop-fuel.fuel in
+  let hn = list_append_nil known.loop-fuel.out in
+  grind (default_tactic, hd, hn)

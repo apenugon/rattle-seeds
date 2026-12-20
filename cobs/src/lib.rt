@@ -1,0 +1,309 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** Consistent Overhead Byte Stuffing
+//! (**COBS**, Cheshire & Baker 1999) encoder, strict decoder, and `0x00`-delimited
+//! wire framing for Rattle.
+//!
+//! Every public function carries an exact AnTT `ensures` postcondition tying its
+//! compiled output bit-for-bit to `specs/Lib.antt`. Zero `unsafe`, zero axioms,
+//! zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost {
+    from Rattle.cobs.specs use
+        max_encoded_len_spec, copy_slice_spec, contains_zero_range_spec,
+        contains_zero_spec, scan_nonzero_spec, cobs_encode_go_spec,
+        cobs_encode_spec, copy_nonzero_spec, cobs_decode_go_spec,
+        cobs_decode_spec, cobs_encode_framed_spec, cobs_decode_framed_spec
+};
+
+/// Exact worst-case COBS encoded byte length (without trailing `0x00` delimiter).
+#[total]
+pub fn max_encoded_len(n: usize) -> usize
+    requires { n < 1000000000 }
+    ensures { result ≡ max_encoded_len_spec n }
+{
+    if n == 0 {
+        1
+    } else {
+        n + (n + 253) / 254
+    }
+}
+
+/// Returns `true` iff `xs` contains at least one `0x00` byte.
+#[total]
+pub fn contains_zero(xs: &[u8]) -> bool
+    ensures { result ≡ contains_zero_spec xs.now }
+{
+    let n = xs.len();
+    let mut off: usize = 0;
+    let mut rem: usize = n;
+    let mut found: bool = false;
+    while rem > 0 {
+        if xs[off] == 0 {
+            found = true;
+        }
+        off += 1;
+        rem -= 1;
+    }
+    found
+}
+
+#[total]
+#[inline]
+fn push_slice(dst: &mut Vec<u8>, src: &[u8])
+    ensures { dst.new ≡ dst.old ++ src.now }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+#[total]
+fn copy_slice(xs: &[u8], off: usize, count: usize) -> Vec<u8>
+    requires { off + count ≤ length xs.now }
+    ensures { result ≡ copy_slice_spec xs.now off count }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(count);
+    let mut cur: usize = off;
+    let mut rem: usize = count;
+    while rem > 0 {
+        out.push(xs[cur]);
+        cur += 1;
+        rem -= 1;
+    }
+    out
+}
+
+#[total]
+fn scan_nonzero(xs: &[u8], off: usize) -> usize
+    requires { off ≤ length xs.now }
+    ensures { result ≡ scan_nonzero_spec xs.now off 254 }
+    ensures { result ≤ 254 }
+    ensures { off + result ≤ length xs.now }
+{
+    let n = xs.len();
+    let mut cur: usize = off;
+    let mut rem: usize = 254;
+    let mut acc: usize = 0;
+    while rem > 0 && cur < n && xs[cur] != 0 {
+        acc += 1;
+        cur += 1;
+        rem -= 1;
+    }
+    acc
+}
+
+/// Cheshire & Baker COBS encoder (without trailing `0x00` delimiter).
+/// Output is guaranteed free of `0x00` bytes.
+#[total]
+pub fn encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ cobs_encode_spec input.now }
+{
+    let n = input.len();
+    if n == 0 {
+        let mut out: Vec<u8> = Vec::with_capacity(1);
+        out.push(1);
+        return out;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(n + (n + 253) / 254);
+    let mut off: usize = 0;
+    let mut fuel: usize = n;
+    while fuel > 0 && off < n {
+        let run = scan_nonzero(input, off);
+        out.push((run + 1) as u8);
+        let blk = copy_slice(input, off, run);
+        push_slice(&mut out, blk.as_slice());
+        if run == 254 {
+            off += 254;
+            fuel -= 1;
+        } else if off + run < n {
+            if off + run + 1 == n {
+                out.push(1);
+                return out;
+            }
+            off = off + run + 1;
+            fuel -= 1;
+        } else {
+            return out;
+        }
+    }
+    out
+}
+
+#[total]
+fn copy_nonzero(xs: &[u8], off: usize, count: usize) -> Option<Vec<u8>>
+    requires { off + count ≤ length xs.now }
+    ensures { result ≡ copy_nonzero_spec xs.now off count }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(count);
+    let mut cur: usize = off;
+    let mut rem: usize = count;
+    while rem > 0 {
+        let b = xs[cur];
+        if b == 0 {
+            return None;
+        }
+        out.push(b);
+        cur += 1;
+        rem -= 1;
+    }
+    Some(out)
+}
+
+/// Strict Cheshire & Baker COBS decoder (without trailing `0x00` delimiter).
+/// Rejects empty input, any `0x00` byte, and truncated blocks.
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ cobs_decode_spec input.now }
+{
+    let n = input.len();
+    if n == 0 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut off: usize = 0;
+    let mut fuel: usize = n;
+    while fuel > 0 && off < n {
+        let code = input[off] as usize;
+        if code == 0 || off + code > n {
+            return None;
+        }
+        let chunk = copy_nonzero(input, off + 1, code - 1)?;
+        push_slice(&mut out, chunk.as_slice());
+        let next_off = off + code;
+        if code < 255 && next_off < n {
+            out.push(0);
+        }
+        off = next_off;
+        fuel -= 1;
+    }
+    Some(out)
+}
+
+/// Wire-ready COBS frame encoder: `encode(input) ++ [0x00]`.
+#[total]
+pub fn encode_framed(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ cobs_encode_framed_spec input.now }
+{
+    let mut out = encode(input);
+    out.push(0);
+    out
+}
+
+/// Strict `0x00`-delimited COBS frame decoder.
+#[total]
+pub fn decode_framed(frame: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ cobs_decode_framed_spec frame.now }
+{
+    let n = frame.len();
+    if n < 2 || frame[n - 1] != 0 {
+        return None;
+    }
+    let payload = copy_slice(frame, 0, n - 1);
+    decode(payload.as_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    #[test]
+    fn test_cheshire_baker_vectors() {
+        assert!(eq_bytes(encode(b"").as_slice(), b"\x01"));
+        assert!(eq_bytes(encode(b"\x00").as_slice(), b"\x01\x01"));
+        assert!(eq_bytes(encode(b"\x00\x00").as_slice(), b"\x01\x01\x01"));
+        assert!(eq_bytes(encode(b"\x11\x22\x00\x33").as_slice(), b"\x03\x11\x22\x02\x33"));
+        assert!(eq_bytes(encode(b"\x11\x22\x33\x44").as_slice(), b"\x05\x11\x22\x33\x44"));
+        assert!(eq_bytes(encode(b"\x11\x00\x00\x00").as_slice(), b"\x02\x11\x01\x01\x01"));
+
+        assert!(eq_bytes(decode(b"\x01").unwrap().as_slice(), b""));
+        assert!(eq_bytes(decode(b"\x01\x01").unwrap().as_slice(), b"\x00"));
+        assert!(eq_bytes(decode(b"\x01\x01\x01").unwrap().as_slice(), b"\x00\x00"));
+        assert!(eq_bytes(decode(b"\x03\x11\x22\x02\x33").unwrap().as_slice(), b"\x11\x22\x00\x33"));
+        assert!(eq_bytes(decode(b"\x05\x11\x22\x33\x44").unwrap().as_slice(), b"\x11\x22\x33\x44"));
+        assert!(eq_bytes(decode(b"\x02\x11\x01\x01\x01").unwrap().as_slice(), b"\x11\x00\x00\x00"));
+    }
+
+    #[test]
+    fn test_254_255_and_trailing_zero_blocks() {
+        let mut b254: Vec<u8> = Vec::with_capacity(254);
+        let mut i: usize = 1;
+        while i <= 254 {
+            b254.push(i as u8);
+            i += 1;
+        }
+        let e254 = encode(b254.as_slice());
+        assert_eq!(e254.len(), 255);
+        assert_eq!(e254[0], 0xff);
+        assert!(!contains_zero(e254.as_slice()));
+        assert!(eq_bytes(decode(e254.as_slice()).unwrap().as_slice(), b254.as_slice()));
+
+        // 255 non-zero bytes -> 257 encoded bytes
+        b254.push(0xff);
+        let e255 = encode(b254.as_slice());
+        assert_eq!(e255.len(), 257);
+        assert_eq!(e255[0], 0xff);
+        assert_eq!(e255[255], 0x02);
+        assert_eq!(e255[256], 0xff);
+        assert!(!contains_zero(e255.as_slice()));
+        assert!(eq_bytes(decode(e255.as_slice()).unwrap().as_slice(), b254.as_slice()));
+
+        // 254 non-zero bytes followed by 0x00 -> 257 encoded bytes ending in [0x01, 0x01]
+        let mut b254z: Vec<u8> = Vec::with_capacity(255);
+        let mut j: usize = 2;
+        while j <= 255 {
+            b254z.push(j as u8);
+            j += 1;
+        }
+        b254z.push(0);
+        let e254z = encode(b254z.as_slice());
+        assert_eq!(e254z.len(), 257);
+        assert_eq!(e254z[255], 0x01);
+        assert_eq!(e254z[256], 0x01);
+        assert!(eq_bytes(decode(e254z.as_slice()).unwrap().as_slice(), b254z.as_slice()));
+    }
+
+    #[test]
+    fn test_framed_and_strict_rejections() {
+        let fr = encode_framed(b"hi\x00there");
+        assert_eq!(fr[fr.len() - 1], 0);
+        assert!(eq_bytes(decode_framed(fr.as_slice()).unwrap().as_slice(), b"hi\x00there"));
+
+        assert!(decode(b"").is_none());
+        assert!(decode(b"\x00").is_none());
+        assert!(decode(b"\x03\x11").is_none());       // truncated block
+        assert!(decode(b"\x03\x11\x00").is_none());   // interior zero byte
+        assert!(decode_framed(b"").is_none());
+        assert!(decode_framed(b"\x00").is_none());
+        assert!(decode_framed(b"\x01\x01").is_none()); // missing trailing 0x00
+
+        assert_eq!(max_encoded_len(0), 1);
+        assert_eq!(max_encoded_len(1), 2);
+        assert_eq!(max_encoded_len(254), 255);
+        assert_eq!(max_encoded_len(255), 257);
+        assert!(contains_zero(b"a\x00b"));
+        assert!(!contains_zero(b"abc"));
+    }
+}

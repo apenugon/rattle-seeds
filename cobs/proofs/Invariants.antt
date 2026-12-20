@@ -1,0 +1,85 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.cobs.crate.given {𝓁} use
+    contains_zero-given, push_slice-given, copy_slice-given,
+    scan_nonzero-given, encode-given, copy_nonzero-given, decode-given
+from Rattle.cobs.specs use
+    contains_zero_range_spec, copy_slice_spec, scan_nonzero_spec,
+    cobs_encode_go_spec, copy_nonzero_spec, cobs_decode_go_spec
+from native.List use drop, length
+from std.Bool use ◌||◌
+from std.List use ◌++◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub contains_zero : contains_zero-given
+contains_zero = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.xs.now)
+      × ((now.found || contains_zero_range_spec now.args.xs.now now.off now.rem)
+         ≡ contains_zero_range_spec now.args.xs.now 0 (length now.args.xs.now));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub push_slice : push_slice-given
+push_slice = record {
+  loop-i = λ now.
+      now.dst.old ++ drop now.i now.args.src.now
+      ≡ now.args.dst.old ++ now.args.src.now;
+  loop-i-measure = λ now. length now.args.src - now.i;
+}
+
+abbrev pub copy_slice : copy_slice-given
+copy_slice = record {
+  loop-rem = λ now.
+      (now.cur + now.rem ≡ now.args.off + now.args.count)
+      × (now.out ++ copy_slice_spec now.args.xs.now now.cur now.rem
+         ≡ copy_slice_spec now.args.xs.now now.args.off now.args.count);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub scan_nonzero : scan_nonzero-given
+scan_nonzero = record {
+  loop-rem = λ now.
+      (now.acc + now.rem ≡ 254)
+      × (now.cur ≡ now.args.off + now.acc)
+      × (now.cur ≤ length now.args.xs.now)
+      × (now.acc + scan_nonzero_spec now.args.xs.now now.cur now.rem
+         ≡ scan_nonzero_spec now.args.xs.now now.args.off 254);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub encode : encode-given
+encode = record {
+  loop-fuel = λ now.
+      (now.off ≤ length now.args.input.now)
+      × (now.out ++ cobs_encode_go_spec now.args.input.now now.off now.fuel
+         ≡ cobs_encode_go_spec now.args.input.now 0 (length now.args.input.now));
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub copy_nonzero : copy_nonzero-given
+copy_nonzero = record {
+  loop-rem = λ now.
+      (now.cur + now.rem ≡ now.args.off + now.args.count)
+      × (elim (copy_nonzero_spec now.args.xs.now now.cur now.rem) [
+           | none ↦ copy_nonzero_spec now.args.xs.now now.args.off now.args.count ≡ none
+           | some rest ↦ copy_nonzero_spec now.args.xs.now now.args.off now.args.count ≡ some (now.out ++ rest)
+         ]);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub decode : decode-given
+decode = record {
+  loop-fuel = λ now.
+      (now.off ≤ length now.args.input.now)
+      × (elim (cobs_decode_go_spec now.args.input.now now.off now.fuel) [
+           | none ↦ cobs_decode_go_spec now.args.input.now 0 (length now.args.input.now) ≡ none
+           | some rest ↦ cobs_decode_go_spec now.args.input.now 0 (length now.args.input.now) ≡ some (now.out ++ rest)
+         ]);
+  loop-fuel-measure = λ now. now.fuel;
+}

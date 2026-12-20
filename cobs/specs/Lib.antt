@@ -1,0 +1,115 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical Consistent Overhead Byte Stuffing (COBS — Cheshire &
+-- Baker, IEEE/ACM Transactions on Networking, 1999) specification:
+--   - Exact worst-case encoded length bound
+--   - Zero-byte presence predicate
+--   - Full COBS encoding (incl. 254-byte non-zero blocks & trailing zero edge cases)
+--   - Strict COBS decoding (rejects empty input, interior 0x00, truncated blocks)
+--   - Wire-ready 0x00-delimited frame encoding & decoding
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Exact worst-case COBS encoded length (without trailing 0x00 frame delimiter)
+abbrev pub max_encoded_len_spec : ℕ → ℕ
+max_encoded_len_spec n =
+  cond (eqb n 0) 1 (n + (n + 253) / 254)
+
+-- Exact byte-slice copy: xs[off .. off + count]
+unfoldable pub copy_slice_spec : List ℕ → ℕ → ℕ → List ℕ
+copy_slice_spec _ _ zero = []
+copy_slice_spec xs off (suc rem) =
+  idx xs off ∷ copy_slice_spec xs (off + 1) rem
+
+-- Check whether any byte in xs[off .. off + rem] is 0x00
+unfoldable pub contains_zero_range_spec : List ℕ → ℕ → ℕ → Bool
+contains_zero_range_spec _ _ zero = false
+contains_zero_range_spec xs off (suc rem) =
+  eqb (idx xs off) 0 || contains_zero_range_spec xs (off + 1) rem
+
+abbrev pub contains_zero_spec : List ℕ → Bool
+contains_zero_spec xs = contains_zero_range_spec xs 0 (length xs)
+
+-- Scan up to `limit` consecutive non-zero bytes starting at `off` in `xs`
+unfoldable pub scan_nonzero_spec : List ℕ → ℕ → ℕ → ℕ
+scan_nonzero_spec _ _ zero = 0
+scan_nonzero_spec xs off (suc rem) =
+  cond (ltb off (length xs) && not (eqb (idx xs off) 0))
+    (1 + scan_nonzero_spec xs (off + 1) rem)
+    0
+
+-- COBS encode loop over `xs` from `off` with structural fuel `fuel`
+unfoldable pub cobs_encode_go_spec : List ℕ → ℕ → ℕ → List ℕ
+cobs_encode_go_spec _ _ zero = []
+cobs_encode_go_spec xs off (suc fuel) =
+  cond (leb (length xs) off) []
+    (let run = scan_nonzero_spec xs off 254 in
+     let block = (run + 1) ∷ copy_slice_spec xs off run in
+     cond (eqb run 254)
+       (block ++ cobs_encode_go_spec xs (off + 254) fuel)
+       (cond (ltb (off + run) (length xs))
+         (cond (eqb (off + run + 1) (length xs))
+           (block ++ (1 ∷ []))
+           (block ++ cobs_encode_go_spec xs (off + run + 1) fuel))
+         block))
+
+-- Complete Cheshire & Baker COBS encoder spec
+abbrev pub cobs_encode_spec : List ℕ → List ℕ
+cobs_encode_spec xs =
+  cond (eqb (length xs) 0) (1 ∷ []) (cobs_encode_go_spec xs 0 (length xs))
+
+-- Copy `count` non-zero payload bytes starting at `off`, returning `none` if any byte is 0x00
+unfoldable pub copy_nonzero_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+copy_nonzero_spec _ _ zero = some []
+copy_nonzero_spec xs off (suc rem) =
+  let b = idx xs off in
+  cond (eqb b 0) none
+    (elim (copy_nonzero_spec xs (off + 1) rem) [
+      | none ↦ none
+      | some rest ↦ some (b ∷ rest)
+    ])
+
+-- COBS decode loop over `xs` from `off` with structural fuel `fuel`
+unfoldable pub cobs_decode_go_spec : List ℕ → ℕ → ℕ → Option (List ℕ)
+cobs_decode_go_spec _ _ zero = some []
+cobs_decode_go_spec xs off (suc fuel) =
+  cond (leb (length xs) off) (some [])
+    (let code = idx xs off in
+     cond (eqb code 0 || ltb (length xs) (off + code)) none
+       (elim (copy_nonzero_spec xs (off + 1) (code - 1)) [
+         | none ↦ none
+         | some chunk ↦
+             let next_off = off + code in
+             let piece = cond (ltb code 255 && ltb next_off (length xs)) (chunk ++ (0 ∷ [])) chunk in
+             elim (cobs_decode_go_spec xs next_off fuel) [
+               | none ↦ none
+               | some rest ↦ some (piece ++ rest)
+             ]
+       ]))
+
+-- Complete strict COBS decoder spec
+abbrev pub cobs_decode_spec : List ℕ → Option (List ℕ)
+cobs_decode_spec xs =
+  cond (eqb (length xs) 0) none (cobs_decode_go_spec xs 0 (length xs))
+
+-- Wire-ready 0x00-delimited COBS frame encoder
+abbrev pub cobs_encode_framed_spec : List ℕ → List ℕ
+cobs_encode_framed_spec xs = cobs_encode_spec xs ++ (0 ∷ [])
+
+-- Strict 0x00-delimited COBS frame decoder
+abbrev pub cobs_decode_framed_spec : List ℕ → Option (List ℕ)
+cobs_decode_framed_spec frame =
+  let n = length frame in
+  cond (ltb n 2) none
+    (cond (eqb (idx frame (n - 1)) 0)
+      (cobs_decode_spec (copy_slice_spec frame 0 (n - 1)))
+      none)
