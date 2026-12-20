@@ -1,14 +1,15 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Mathematical FIPS 180-4 SHA-512/SHA-384 64-bit specification in AnTT.
--- Every public primitive in `src/lib.rt` carries an `ensures` contract tying its
--- compiled behavior to these definitions across all inputs.
+-- Complete end-to-end mathematical FIPS 180-4 SHA-384 / SHA-512 & lowercase hex
+-- specification in AnTT. Every single public function in `src/lib.rt` carries a
+-- machine-checked `ensures` contract tying its compiled behavior bit-for-bit to
+-- these definitions across all inputs.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use rotate_right
-from native.Bool use ltb
-from native.List use get_or, length
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length, take
 from std.Bool use cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌
@@ -20,6 +21,9 @@ add64 a b = (a + b) % 2 ^ 64
 
 abbrev pub not64 : ℕ → ℕ
 not64 x = (2 ^ 64 - 1) - x
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
 -- FIPS 180-4 Section 4.1.3 logical functions
 abbrev pub ch64 : ℕ → ℕ → ℕ → ℕ
@@ -68,7 +72,33 @@ be_u64 b0 b1 b2 b3 b4 b5 b6 b7 =
   b0 * 2 ^ 56 + b1 * 2 ^ 48 + b2 * 2 ^ 40 + b3 * 2 ^ 32 +
   b4 * 2 ^ 24 + b5 * 2 ^ 16 + b6 * 2 ^ 8 + b7
 
--- FIPS 180-4 Section 5.3.5 initial hash values H^(0)
+abbrev pub be_u64_at : List ℕ → ℕ → ℕ
+be_u64_at bs off =
+  be_u64
+    (idx bs off) (idx bs (off + 1)) (idx bs (off + 2)) (idx bs (off + 3))
+    (idx bs (off + 4)) (idx bs (off + 5)) (idx bs (off + 6)) (idx bs (off + 7))
+
+-- Big-endian 8-byte serialization of a 64-bit word
+abbrev pub word64_be_bytes : ℕ → List ℕ
+word64_be_bytes w =
+  (w / 2 ^ 56) % 256 ∷ (w / 2 ^ 48) % 256 ∷ (w / 2 ^ 40) % 256 ∷ (w / 2 ^ 32) % 256 ∷
+  (w / 2 ^ 24) % 256 ∷ (w / 2 ^ 16) % 256 ∷ (w / 2 ^ 8) % 256 ∷ w % 256 ∷ []
+
+-- Big-endian 64-byte serialization of 8 SHA-512 state words
+abbrev pub words8_be_bytes64 : List ℕ → List ℕ
+words8_be_bytes64 (h0 ∷ h1 ∷ h2 ∷ h3 ∷ h4 ∷ h5 ∷ h6 ∷ h7 ∷ []) =
+  word64_be_bytes h0 ++ word64_be_bytes h1 ++ word64_be_bytes h2 ++ word64_be_bytes h3 ++
+  word64_be_bytes h4 ++ word64_be_bytes h5 ++ word64_be_bytes h6 ++ word64_be_bytes h7
+words8_be_bytes64 _ = []
+
+-- Big-endian 48-byte serialization of the first 6 SHA-384 state words
+abbrev pub words6_be_bytes64 : List ℕ → List ℕ
+words6_be_bytes64 (h0 ∷ h1 ∷ h2 ∷ h3 ∷ h4 ∷ h5 ∷ _ ∷ _ ∷ []) =
+  word64_be_bytes h0 ++ word64_be_bytes h1 ++ word64_be_bytes h2 ++
+  word64_be_bytes h3 ++ word64_be_bytes h4 ++ word64_be_bytes h5
+words6_be_bytes64 _ = []
+
+-- FIPS 180-4 Section 5.3.4 / 5.3.5 initial hash values H^(0)
 abbrev pub iv384 : List ℕ
 iv384 =
   0xcbbb9d5dc1059ed8 ∷ 0x629a292a367cd507 ∷ 0x9159015a3070dd17 ∷ 0x152fecd8f70e5939 ∷
@@ -78,6 +108,168 @@ abbrev pub iv512 : List ℕ
 iv512 =
   0x6a09e667f3bcc908 ∷ 0xbb67ae8584caa73b ∷ 0x3c6ef372fe94f82b ∷ 0xa54ff53a5f1d36f1 ∷
   0x510e527fade682d1 ∷ 0x9b05688c2b3e6c1f ∷ 0x1f83d9abfb41bd6b ∷ 0x5be0cd19137e2179 ∷ []
+
+-- ===========================================================================
+-- End-to-end FIPS 180-4 80-round SHA-512/SHA-384 compression & padding specs
+-- ===========================================================================
+
+abbrev pub load4_64_spec : List ℕ → ℕ → List ℕ
+load4_64_spec blk off =
+  be_u64_at blk off ∷ be_u64_at blk (off + 8) ∷ be_u64_at blk (off + 16) ∷ be_u64_at blk (off + 24) ∷ []
+
+abbrev pub sched4_64_spec : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+sched4_64_spec x0 x1 x2 x3 =
+  let w0 = schedule_word64 (idx x0 0) (idx x0 1) (idx x2 1) (idx x3 2) in
+  let w1 = schedule_word64 (idx x0 1) (idx x0 2) (idx x2 2) (idx x3 3) in
+  let w2 = schedule_word64 (idx x0 2) (idx x0 3) (idx x2 3) w0 in
+  let w3 = schedule_word64 (idx x0 3) (idx x1 0) (idx x3 0) w1 in
+  w0 ∷ w1 ∷ w2 ∷ w3 ∷ []
+
+abbrev pub round4_64_spec : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+round4_64_spec st w k0 k1 k2 k3 =
+  let s1 = compress_round64 (idx st 0) (idx st 1) (idx st 2) (idx st 3) (idx st 4) (idx st 5) (idx st 6) (idx st 7) k0 (idx w 0) in
+  let s2 = compress_round64 (idx s1 0) (idx s1 1) (idx s1 2) (idx s1 3) (idx s1 4) (idx s1 5) (idx s1 6) (idx s1 7) k1 (idx w 1) in
+  let s3 = compress_round64 (idx s2 0) (idx s2 1) (idx s2 2) (idx s2 3) (idx s2 4) (idx s2 5) (idx s2 6) (idx s2 7) k2 (idx w 2) in
+  compress_round64 (idx s3 0) (idx s3 1) (idx s3 2) (idx s3 3) (idx s3 4) (idx s3 5) (idx s3 6) (idx s3 7) k3 (idx w 3)
+
+unfoldable pub sha512_compress_words_spec : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+sha512_compress_words_spec h x0 x1 x2 x3 =
+  -- Rounds 0..16
+  let s1  = round4_64_spec h   x0 0x428a2f98d728ae22 0x7137449123ef65cd 0xb5c0fbcfec4d3b2f 0xe9b5dba58189dbbc in
+  let x0_1 = sched4_64_spec x0 x1 x2 x3 in
+  let s2  = round4_64_spec s1  x1 0x3956c25bf348b538 0x59f111f1b605d019 0x923f82a4af194f9b 0xab1c5ed5da6d8118 in
+  let x1_1 = sched4_64_spec x1 x2 x3 x0_1 in
+  let s3  = round4_64_spec s2  x2 0xd807aa98a3030242 0x12835b0145706fbe 0x243185be4ee4b28c 0x550c7dc3d5ffb4e2 in
+  let x2_1 = sched4_64_spec x2 x3 x0_1 x1_1 in
+  let s4  = round4_64_spec s3  x3 0x72be5d74f27b896f 0x80deb1fe3b1696b1 0x9bdc06a725c71235 0xc19bf174cf692694 in
+  let x3_1 = sched4_64_spec x3 x0_1 x1_1 x2_1 in
+  -- Rounds 16..32
+  let s5  = round4_64_spec s4  x0_1 0xe49b69c19ef14ad2 0xefbe4786384f25e3 0x0fc19dc68b8cd5b5 0x240ca1cc77ac9c65 in
+  let x0_2 = sched4_64_spec x0_1 x1_1 x2_1 x3_1 in
+  let s6  = round4_64_spec s5  x1_1 0x2de92c6f592b0275 0x4a7484aa6ea6e483 0x5cb0a9dcbd41fbd4 0x76f988da831153b5 in
+  let x1_2 = sched4_64_spec x1_1 x2_1 x3_1 x0_2 in
+  let s7  = round4_64_spec s6  x2_1 0x983e5152ee66dfab 0xa831c66d2db43210 0xb00327c898fb213f 0xbf597fc7beef0ee4 in
+  let x2_2 = sched4_64_spec x2_1 x3_1 x0_2 x1_2 in
+  let s8  = round4_64_spec s7  x3_1 0xc6e00bf33da88fc2 0xd5a79147930aa725 0x06ca6351e003826f 0x142929670a0e6e70 in
+  let x3_2 = sched4_64_spec x3_1 x0_2 x1_2 x2_2 in
+  -- Rounds 32..48
+  let s9  = round4_64_spec s8  x0_2 0x27b70a8546d22ffc 0x2e1b21385c26c926 0x4d2c6dfc5ac42aed 0x53380d139d95b3df in
+  let x0_3 = sched4_64_spec x0_2 x1_2 x2_2 x3_2 in
+  let s10 = round4_64_spec s9  x1_2 0x650a73548baf63de 0x766a0abb3c77b2a8 0x81c2c92e47edaee6 0x92722c851482353b in
+  let x1_3 = sched4_64_spec x1_2 x2_2 x3_2 x0_3 in
+  let s11 = round4_64_spec s10 x2_2 0xa2bfe8a14cf10364 0xa81a664bbc423001 0xc24b8b70d0f89791 0xc76c51a30654be30 in
+  let x2_3 = sched4_64_spec x2_2 x3_2 x0_3 x1_3 in
+  let s12 = round4_64_spec s11 x3_2 0xd192e819d6ef5218 0xd69906245565a910 0xf40e35855771202a 0x106aa07032bbd1b8 in
+  let x3_3 = sched4_64_spec x3_2 x0_3 x1_3 x2_3 in
+  -- Rounds 48..64
+  let s13 = round4_64_spec s12 x0_3 0x19a4c116b8d2d0c8 0x1e376c085141ab53 0x2748774cdf8eeb99 0x34b0bcb5e19b48a8 in
+  let x0_4 = sched4_64_spec x0_3 x1_3 x2_3 x3_3 in
+  let s14 = round4_64_spec s13 x1_3 0x391c0cb3c5c95a63 0x4ed8aa4ae3418acb 0x5b9cca4f7763e373 0x682e6ff3d6b2b8a3 in
+  let x1_4 = sched4_64_spec x1_3 x2_3 x3_3 x0_4 in
+  let s15 = round4_64_spec s14 x2_3 0x748f82ee5defb2fc 0x78a5636f43172f60 0x84c87814a1f0ab72 0x8cc702081a6439ec in
+  let x2_4 = sched4_64_spec x2_3 x3_3 x0_4 x1_4 in
+  let s16 = round4_64_spec s15 x3_3 0x90befffa23631e28 0xa4506cebde82bde9 0xbef9a3f7b2c67915 0xc67178f2e372532b in
+  let x3_4 = sched4_64_spec x3_3 x0_4 x1_4 x2_4 in
+  -- Rounds 64..80
+  let s17 = round4_64_spec s16 x0_4 0xca273eceea26619c 0xd186b8c721c0c207 0xeada7dd6cde0eb1e 0xf57d4f7fee6ed178 in
+  let s18 = round4_64_spec s17 x1_4 0x06f067aa72176fba 0x0a637dc5a2c898a6 0x113f9804bef90dae 0x1b710b35131c471b in
+  let s19 = round4_64_spec s18 x2_4 0x28db77f523047d84 0x32caab7b40c72493 0x3c9ebe0a15c9bebc 0x431d67c49c100d4c in
+  let s20 = round4_64_spec s19 x3_4 0x4cc5d4becb3e42b6 0x597f299cfc657e2a 0x5fcb6fab3ad6faec 0x6c44198c4a475817 in
+  feed_forward64
+    (idx h 0) (idx h 1) (idx h 2) (idx h 3) (idx h 4) (idx h 5) (idx h 6) (idx h 7)
+    (idx s20 0) (idx s20 1) (idx s20 2) (idx s20 3) (idx s20 4) (idx s20 5) (idx s20 6) (idx s20 7)
+
+abbrev pub sha512_compress_spec : List ℕ → List ℕ → List ℕ
+sha512_compress_spec h blk =
+  sha512_compress_words_spec h
+    (load4_64_spec blk 0) (load4_64_spec blk 32) (load4_64_spec blk 64) (load4_64_spec blk 96)
+
+-- FIPS 180-4 Section 5.1.2 padding byte at position `pos` (0..256) with 128-bit big-endian bit length
+unfoldable pub sha512_pad_byte : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+sha512_pad_byte rem bit_len_hi bit_len_lo len_pos pos =
+  cond (ltb pos (length rem)) (idx rem pos)
+    (cond (eqb pos (length rem)) 128
+      (cond (ltb pos len_pos) 0
+        (cond (ltb pos (len_pos + 8))
+          ((bit_len_hi / 2 ^ (8 * (7 - (pos - len_pos)))) % 256)
+          (cond (ltb pos (len_pos + 16))
+            ((bit_len_lo / 2 ^ (8 * (7 - (pos - (len_pos + 8))))) % 256)
+            0))))
+
+abbrev pub sha512_pad_u64 : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+sha512_pad_u64 rem bit_len_hi bit_len_lo len_pos off =
+  be_u64
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos off)
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 1))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 2))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 3))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 4))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 5))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 6))
+    (sha512_pad_byte rem bit_len_hi bit_len_lo len_pos (off + 7))
+
+abbrev pub sha512_pad_load4 : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+sha512_pad_load4 rem bit_len_hi bit_len_lo len_pos off =
+  sha512_pad_u64 rem bit_len_hi bit_len_lo len_pos off ∷
+  sha512_pad_u64 rem bit_len_hi bit_len_lo len_pos (off + 8) ∷
+  sha512_pad_u64 rem bit_len_hi bit_len_lo len_pos (off + 16) ∷
+  sha512_pad_u64 rem bit_len_hi bit_len_lo len_pos (off + 24) ∷ []
+
+abbrev pub sha512_compress_pad_spec : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+sha512_compress_pad_spec h rem bit_len_hi bit_len_lo len_pos base =
+  sha512_compress_words_spec h
+    (sha512_pad_load4 rem bit_len_hi bit_len_lo len_pos base)
+    (sha512_pad_load4 rem bit_len_hi bit_len_lo len_pos (base + 32))
+    (sha512_pad_load4 rem bit_len_hi bit_len_lo len_pos (base + 64))
+    (sha512_pad_load4 rem bit_len_hi bit_len_lo len_pos (base + 96))
+
+unfoldable pub sha512_finalize_state : List ℕ → List ℕ → ℕ → List ℕ
+sha512_finalize_state h rem total_bytes =
+  let bit_len_hi = total_bytes / 2 ^ 61 in
+  let bit_len_lo = (total_bytes * 8) % 2 ^ 64 in
+  cond (ltb (length rem) 112)
+    (sha512_compress_pad_spec h rem bit_len_hi bit_len_lo 112 0)
+    (sha512_compress_pad_spec
+      (sha512_compress_pad_spec h rem bit_len_hi bit_len_lo 240 0)
+      rem bit_len_hi bit_len_lo 240 128)
+
+abbrev pub sha512_finalize_rem : List ℕ → List ℕ → ℕ → List ℕ
+sha512_finalize_rem h rem total_bytes =
+  words8_be_bytes64 (sha512_finalize_state h rem total_bytes)
+
+abbrev pub sha384_finalize_rem : List ℕ → List ℕ → ℕ → List ℕ
+sha384_finalize_rem h rem total_bytes =
+  words6_be_bytes64 (sha512_finalize_state h rem total_bytes)
+
+unfoldable pub sha512_loop_fuel : ℕ → List ℕ → List ℕ → ℕ → List ℕ
+sha512_loop_fuel zero h rem total_bytes = sha512_finalize_state h rem total_bytes
+sha512_loop_fuel (suc fuel) h rem total_bytes =
+  cond (ltb (length rem) 128)
+    (sha512_finalize_state h rem total_bytes)
+    (sha512_loop_fuel fuel (sha512_compress_spec h (take 128 rem)) (drop 128 rem) total_bytes)
+
+-- Complete end-to-end FIPS 180-4 SHA-384 and SHA-512 specifications on arbitrary byte messages.
+abbrev pub sha384_spec : List ℕ → List ℕ
+sha384_spec msg = words6_be_bytes64 (sha512_loop_fuel (length msg) iv384 msg (length msg % 2 ^ 64))
+
+abbrev pub sha512_spec : List ℕ → List ℕ
+sha512_spec msg = words8_be_bytes64 (sha512_loop_fuel (length msg) iv512 msg (length msg % 2 ^ 64))
+
+-- Streaming finalization specifications for `Sha384::finalize` and `Sha512::finalize`.
+abbrev pub min_nat : ℕ → ℕ → ℕ
+min_nat a b = cond (ltb a b) a b
+
+abbrev pub sha384_finalize_spec : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+sha384_finalize_spec h buf buflen total_len =
+  sha384_finalize_rem h (take (min_nat (min_nat buflen 127) (length buf)) buf) total_len
+
+abbrev pub sha512_finalize_spec : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+sha512_finalize_spec h buf buflen total_len =
+  sha512_finalize_rem h (take (min_nat (min_nat buflen 127) (length buf)) buf) total_len
+
+-- ===========================================================================
+-- Hexadecimal codec specifications
+-- ===========================================================================
 
 -- Lowercase ASCII hexadecimal encoding of a nibble (0..15)
 abbrev pub hex_digit : ℕ → ℕ

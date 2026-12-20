@@ -1,19 +1,53 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌*◌, ◌+◌
-from Rattle.sha384.crate.given {𝓁} use to_hex_bytes-given
-from Rattle.sha384.specs use to_hex_acc as fold_spec
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌%◌, ◌^◌
+from Rattle.sha384.crate.given {𝓁} use
+    digest384-given, digest512-given, to_hex_bytes-given,
+    impl-Sha384-update-given, impl-Sha512-update-given
+from Rattle.sha384.specs use iv384, iv512, sha512_loop_fuel, to_hex_acc
 from native.List use length
 from std.List use []
 from std.Path use ◌≡◌
 
+abbrev pub digest384 : digest384-given
+digest384 = record {
+  loop-rest = λ now.
+      sha512_loop_fuel (length now.rest.now) now.h now.rest.now (length now.args.data.now % 2 ^ 64)
+        ≡ sha512_loop_fuel (length now.args.data.now) iv384 now.args.data.now (length now.args.data.now % 2 ^ 64);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub digest512 : digest512-given
+digest512 = record {
+  loop-rest = λ now.
+      sha512_loop_fuel (length now.rest.now) now.h now.rest.now (length now.args.data.now % 2 ^ 64)
+        ≡ sha512_loop_fuel (length now.args.data.now) iv512 now.args.data.now (length now.args.data.now % 2 ^ 64);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub impl-Sha384-update : impl-Sha384-update-given
+impl-Sha384-update = record {
+  loop-i = λ _. ⊤;
+  loop-rest = λ _. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-i-2 = λ _. ⊤;
+}
+
+abbrev pub impl-Sha512-update : impl-Sha512-update-given
+impl-Sha512-update = record {
+  loop-i = λ _. ⊤;
+  loop-rest = λ _. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-i-2 = λ _. ⊤;
+}
+
 abbrev pub to_hex_bytes : to_hex_bytes-given
 to_hex_bytes = record {
   loop-rest = λ now.
-      (fold_spec now.out now.rest.now ≡ fold_spec [] now.args.bytes.now)
+      (to_hex_acc now.out now.rest.now ≡ to_hex_acc [] now.args.bytes.now)
       × (length now.out + 2 * length now.rest.now ≡ 2 * length now.args.bytes.now);
   loop-rest-measure = λ now. length now.rest;
 }

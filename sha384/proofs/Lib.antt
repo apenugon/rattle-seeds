@@ -3,15 +3,295 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from Rattle.core.specs.Lemmas.Text.Utf8 use utf8_empty, utf8_encode, utf8_append
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
 from Rattle.sha384.crate.needs {𝓁} use
-    to_hex_bytes-loop-rest-preserved-goal, to_hex_bytes-returns-goal
-from Rattle.sha384.specs use to_hex_acc as fold_spec
+    rotr4-returns-goal,
+    rotr2-returns-goal,
+    sched4_64-returns-goal,
+    round_step_wk-returns-goal,
+    round4_64-returns-goal,
+    compress_words64-returns-goal,
+    pad_byte64-returns-goal,
+    finalize_state64-returns-goal,
+    digest384-loop-rest-preserved-goal,
+    digest384-returns-goal,
+    digest512-loop-rest-preserved-goal,
+    digest512-returns-goal,
+    to_hex_bytes-loop-rest-preserved-goal,
+    to_hex_bytes-returns-goal,
+    to_hex-returns-goal
+from Rattle.sha384.specs use
+    sha512_compress_words_spec, sha512_compress_spec, sha512_pad_byte,
+    sha512_finalize_state, sha512_loop_fuel,
+    to_hex_acc, hex_digit
+from native.Bits use
+    bit_or_comm, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, mod-eq_of_lt, mul-add-div, pow-add
+from native.List use drop, length, replicate, take
+from std.List use List, [], zip_with, ◌∷◌, ◌++◌
+from std.Path use refl, subst, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
+-- ---------------------------------------------------------------------------
+-- Fuel irrelevance for sha512_loop_fuel when length rem ≤ fuel
+-- ---------------------------------------------------------------------------
+
+length_drop : (n : ℕ) → (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+length_drop zero xs = omega
+length_drop (suc n) [] = omega
+length_drop (suc n) (_ ∷ xs) = omega (length_drop n xs)
+
+sha512_loop_fuel_irrel : (f1 f2 : ℕ) → (h rem : List ℕ) → (tot : ℕ)
+  → length rem ≤ f1
+  → length rem ≤ f2
+  → sha512_loop_fuel f1 h rem tot ≡ sha512_loop_fuel f2 h rem tot
+unfolding sha512_loop_fuel
+sha512_loop_fuel_irrel zero zero _ _ _ _ _ = refl
+sha512_loop_fuel_irrel zero (suc _) _ [] _ _ _ = refl
+sha512_loop_fuel_irrel zero (suc _) _ (_ ∷ _) _ h1 _ = absurd (omega h1)
+sha512_loop_fuel_irrel (suc _) zero _ [] _ _ _ = refl
+sha512_loop_fuel_irrel (suc _) zero _ (_ ∷ _) _ _ h2 = absurd (omega h2)
+sha512_loop_fuel_irrel (suc f1) (suc f2) h rem tot h1 h2 =
+  let hlen = length_drop 128 rem in
+  let ih = sha512_loop_fuel_irrel f1 f2 (sha512_compress_spec h (take 128 rem)) (drop 128 rem) tot (omega (h1, hlen)) (omega (h2, hlen)) in
+  grind (default_tactic, ih)
+
+sha512_loop_lt128 : (f : ℕ) → (h rem : List ℕ) → (tot : ℕ)
+  → length rem < 128
+  → sha512_loop_fuel f h rem tot ≡ sha512_finalize_state h rem tot
+unfolding sha512_loop_fuel
+sha512_loop_lt128 zero _ _ _ _ = refl
+sha512_loop_lt128 (suc _) h rem tot hlt = grind (default_tactic, hlt)
+
+-- ---------------------------------------------------------------------------
+-- AVX2 rotate_right, sched4_64, and optimized majority function equivalence
+-- ---------------------------------------------------------------------------
+
+pow2_pos : (n : ℕ) → 0 < 2 ^ n
+pow2_pos zero = omega
+pow2_pos (suc n) = let ih = pow2_pos n in omega
+
+mul_lt_mono_l : (a b c : ℕ) → (a < b) → (0 < c) → a * c < b * c
+mul_lt_mono_l a b zero hab hc = absurd (omega hc)
+mul_lt_mono_l a b (suc zero) hab hc = omega
+mul_lt_mono_l a b (suc (suc k)) hab hc =
+  let ih = mul_lt_mono_l a b (suc k) hab (omega) in omega
+
+mul_le_mono_l : (a b c : ℕ) → (a ≤ b) → a * c ≤ b * c
+mul_le_mono_l a b zero hab = omega
+mul_le_mono_l a b (suc c) hab = let ih = mul_le_mono_l a b c hab in omega
+
+mul_add_div_mod : (q r m : ℕ) → (r < m) → (q * m + r) % m ≡ r
+mul_add_div_mod q r m hr =
+  let hdiv = mul-add-div {m = m} (omega hr) q r in
+  let hda = div-add-mod (q * m + r) m in
+  let hiff = div-lt_iff_lt-mul {k = m} {x = r} {y = 1} (omega hr) in
+  let hrz : r / m ≡ 0 = grind_qf in
+  grind_qf
+
+rotr64_bit_or : (x r : ℕ) → (x < 2 ^ 64) → (1 ≤ r) → (r < 64)
+  → bit_or (x / 2 ^ r) ((x * 2 ^ (64 - r)) % 2 ^ 64) ≡ rotate_right 64 x r
+rotr64_bit_or x r hx h1 h64 =
+  let p1 = pow2_pos r in
+  let p2 = pow2_pos (64 - r) in
+  let hpow = pow-add 2 (64 - r) r in
+  let hprod : 2 ^ (64 - r) * 2 ^ r ≡ 2 ^ 64 = grind_qf in
+  let hlo : x / 2 ^ r < 2 ^ (64 - r) =
+    let hiff = div-lt_iff_lt-mul {k = 2 ^ r} {x = x} {y = 2 ^ (64 - r)} p1 in
+    grind_qf
+  in
+  let hda = div-add-mod x (2 ^ r) in
+  let hrem_lt : x % 2 ^ r < 2 ^ r = grind_qf in
+  let hrem_mul_lt : (x % 2 ^ r) * 2 ^ (64 - r) < 2 ^ 64 =
+    let hm = mul_lt_mono_l (x % 2 ^ r) (2 ^ r) (2 ^ (64 - r)) hrem_lt p2 in
+    grind_qf
+  in
+  let hsum_lt : (x % 2 ^ r) * 2 ^ (64 - r) + x / 2 ^ r < 2 ^ 64 =
+    let hle2 = mul_le_mono_l (x % 2 ^ r + 1) (2 ^ r) (2 ^ (64 - r)) (omega hrem_lt) in
+    grind_qf
+  in
+  let hm1 = mul_add_div_mod (x / 2 ^ r) ((x % 2 ^ r) * 2 ^ (64 - r)) (2 ^ 64) hrem_mul_lt in
+  let hm2 = mul_add_div_mod (x / 2 ^ r) ((x % 2 ^ r) * 2 ^ (64 - r) + x / 2 ^ r) (2 ^ 64) hsum_lt in
+  let hxeq : x * 2 ^ (64 - r) ≡ (x / 2 ^ r) * 2 ^ 64 + (x % 2 ^ r) * 2 ^ (64 - r) =
+    let h1 : (2 ^ r * (x / 2 ^ r) + x % 2 ^ r) * 2 ^ (64 - r)
+           ≡ (x / 2 ^ r) * (2 ^ (64 - r) * 2 ^ r) + (x % 2 ^ r) * 2 ^ (64 - r) = grind default_tactic in
+    grind_qf
+  in
+  let hmod1 : (x * 2 ^ (64 - r)) % 2 ^ 64 ≡ (x % 2 ^ r) * 2 ^ (64 - r) = grind_qf in
+  let hmod2 : (x * 2 ^ (64 - r) + x / 2 ^ r) % 2 ^ 64 ≡ (x % 2 ^ r) * 2 ^ (64 - r) + x / 2 ^ r = grind_qf in
+  let hor = mul-two-pow-bit_or (64 - r) (x % 2 ^ r) (x / 2 ^ r) hlo in
+  let hcomm = bit_or_comm (x / 2 ^ r) ((x % 2 ^ r) * 2 ^ (64 - r)) in
+  grind_qf
+
+list4_decomp : (xs : List ℕ) → length xs ≡ 4
+  → xs ≡ Rattle.sha384.specs.idx xs 0 ∷ Rattle.sha384.specs.idx xs 1 ∷ Rattle.sha384.specs.idx xs 2 ∷ Rattle.sha384.specs.idx xs 3 ∷ []
+list4_decomp (a ∷ b ∷ c ∷ d ∷ []) _ = refl
+list4_decomp _ h = absurd (omega h)
+
+pub sched4_64-returns : sched4_64-returns-goal
+unfolding zip_with replicate
+sched4_64-returns known =
+  let hx0 = list4_decomp known.args.x0 known.ranges.x0-length in
+  let hx1 = list4_decomp known.args.x1 known.ranges.x1-length in
+  let hx2 = list4_decomp known.args.x2 known.ranges.x2-length in
+  let hx3 = list4_decomp known.args.x3 known.ranges.x3-length in
+  grind_qf
+
+maj64_alt : (a b c : ℕ)
+  → bit_or (bit_and a (bit_or b c)) (bit_and b c) ≡ bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c)
+maj64_alt a b c =
+  eq_of_test_bit-eq _ _ (λ i.
+    let h1 = test_bit-bit_or (bit_and a (bit_or b c)) (bit_and b c) i in
+    let h2 = test_bit-bit_and a (bit_or b c) i in
+    let h3 = test_bit-bit_or b c i in
+    let h4 = test_bit-bit_and b c i in
+    let h5 = test_bit-bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c) i in
+    let h6 = test_bit-bit_xor (bit_and a b) (bit_and a c) i in
+    let h7 = test_bit-bit_and a b i in
+    let h8 = test_bit-bit_and a c i in
+    grind_qf)
+
+list2_decomp : (xs : List ℕ) → length xs ≡ 2
+  → xs ≡ Rattle.sha384.specs.idx xs 0 ∷ Rattle.sha384.specs.idx xs 1 ∷ []
+list2_decomp (a ∷ b ∷ []) _ = refl
+list2_decomp _ h = absurd (omega h)
+
+pub rotr4-returns : rotr4-returns-goal
+unfolding zip_with replicate
+rotr4-returns known =
+  let hv = list4_decomp known.args.v known.ranges.v-length in
+  let r = known.args.r in
+  let r0 = known.ranges.v-lanes 0 (grind_qf) in
+  let r1 = known.ranges.v-lanes 1 (grind_qf) in
+  let r2 = known.ranges.v-lanes 2 (grind_qf) in
+  let r3 = known.ranges.v-lanes 3 (grind_qf) in
+  let h0 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 0) r (grind_qf) (grind_qf) (grind_qf) in
+  let h1 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 1) r (grind_qf) (grind_qf) (grind_qf) in
+  let h2 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 2) r (grind_qf) (grind_qf) (grind_qf) in
+  let h3 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 3) r (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub rotr2-returns : rotr2-returns-goal
+unfolding zip_with replicate
+rotr2-returns known =
+  let hv = list2_decomp known.args.v known.ranges.v-length in
+  let r = known.args.r in
+  let r0 = known.ranges.v-lanes 0 (grind_qf) in
+  let r1 = known.ranges.v-lanes 1 (grind_qf) in
+  let h0 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 0) r (grind_qf) (grind_qf) (grind_qf) in
+  let h1 = rotr64_bit_or (Rattle.sha384.specs.idx known.args.v 1) r (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub round_step_wk-returns : round_step_wk-returns-goal
+round_step_wk-returns known =
+  let hm = maj64_alt known.args.a known.args.b known.args.c in
+  grind (default_tactic, hm)
+
+pub round4_64-returns : round4_64-returns-goal
+unfolding zip_with
+round4_64-returns known =
+  let hw = list4_decomp known.args.w known.ranges.w-length in
+  grind_qf
+
+-- ---------------------------------------------------------------------------
+-- Compress, pad, finalize, digest384, digest512
+-- ---------------------------------------------------------------------------
+
+pub compress_words64-returns : compress_words64-returns-goal
+unfolding sha512_compress_words_spec
+compress_words64-returns known = grind default_tactic
+
+pub pad_byte64-returns : pad_byte64-returns-goal
+unfolding sha512_pad_byte
+pad_byte64-returns known = grind default_tactic
+
+pub finalize_state64-returns : finalize_state64-returns-goal
+unfolding sha512_finalize_state
+finalize_state64-returns known = grind default_tactic
+
+pub digest384-loop-rest-preserved : digest384-loop-rest-preserved-goal
+unfolding sha512_loop_fuel
+digest384-loop-rest-preserved known =
+  let hlen = length_drop 128 known.loop-rest.rest.now in
+  let hir = sha512_loop_fuel_irrel
+        (length (drop 128 known.loop-rest.rest.now))
+        (length known.loop-rest.rest.now - 1)
+        (sha512_compress_spec known.loop-rest.h (take 128 known.loop-rest.rest.now))
+        (drop 128 known.loop-rest.rest.now)
+        (length known.args.data.now % 2 ^ 64)
+        (omega)
+        (omega hlen) in
+  grind (default_tactic, hir)
+
+pub digest384-returns : digest384-returns-goal
+digest384-returns known =
+  let hlt = sha512_loop_lt128
+        (length known.loop-rest.rest.now)
+        known.loop-rest.h
+        known.loop-rest.rest.now
+        (length known.args.data.now % 2 ^ 64)
+        (omega) in
+  grind (default_tactic, hlt)
+
+pub digest512-loop-rest-preserved : digest512-loop-rest-preserved-goal
+unfolding sha512_loop_fuel
+digest512-loop-rest-preserved known =
+  let hlen = length_drop 128 known.loop-rest.rest.now in
+  let hir = sha512_loop_fuel_irrel
+        (length (drop 128 known.loop-rest.rest.now))
+        (length known.loop-rest.rest.now - 1)
+        (sha512_compress_spec known.loop-rest.h (take 128 known.loop-rest.rest.now))
+        (drop 128 known.loop-rest.rest.now)
+        (length known.args.data.now % 2 ^ 64)
+        (omega)
+        (omega hlen) in
+  grind (default_tactic, hir)
+
+pub digest512-returns : digest512-returns-goal
+digest512-returns known =
+  let hlt = sha512_loop_lt128
+        (length known.loop-rest.rest.now)
+        known.loop-rest.h
+        known.loop-rest.rest.now
+        (length known.args.data.now % 2 ^ 64)
+        (omega) in
+  grind (default_tactic, hlt)
+
+-- ---------------------------------------------------------------------------
+-- Hex codec & UTF-8 proof for to_hex
+-- ---------------------------------------------------------------------------
+
+ascii_encode : (c : ℕ) → c < 128 → encode c ≡ c ∷ []
+ascii_encode c hc = grind (default_tactic, hc)
+
+hex_digit_is_utf8 : (n : ℕ) → IsUtf8 (hex_digit n ∷ [])
+hex_digit_is_utf8 n =
+  let hlt : hex_digit n < 128 = grind default_tactic in
+  let hsc = utf8_encode (hex_digit n) (grind (default_tactic, hlt)) in
+  subst IsUtf8 (ascii_encode (hex_digit n) hlt) hsc
+
+to_hex_acc_is_utf8 : (acc bs : List ℕ) → IsUtf8 acc → IsUtf8 (to_hex_acc acc bs)
+unfolding to_hex_acc
+to_hex_acc_is_utf8 acc [] hacc = hacc
+to_hex_acc_is_utf8 acc (b ∷ rest) hacc =
+  to_hex_acc_is_utf8
+    ((acc ++ (hex_digit (b / 16) ∷ [])) ++ (hex_digit (bit_and b 15) ∷ []))
+    rest
+    (utf8_append (utf8_append hacc (hex_digit_is_utf8 (b / 16))) (hex_digit_is_utf8 (bit_and b 15)))
+
+pub to_hex-returns : to_hex-returns-goal
+to_hex-returns known =
+  let hu = to_hex_acc_is_utf8 [] known.args.bytes.now utf8_empty in
+  grind (default_tactic, hu)
+
 pub to_hex_bytes-loop-rest-preserved : to_hex_bytes-loop-rest-preserved-goal
-unfolding fold_spec
+unfolding to_hex_acc
 to_hex_bytes-loop-rest-preserved known = grind default_tactic
 
 pub to_hex_bytes-returns : to_hex_bytes-returns-goal
-unfolding fold_spec
+unfolding to_hex_acc
 to_hex_bytes-returns known = grind default_tactic

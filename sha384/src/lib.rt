@@ -1,54 +1,37 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! sha384 — a formally verified FIPS 180-4 SHA-384/SHA-512 digest library seed.
+//! sha384 — a formally verified FIPS 180-4 SHA-384 & SHA-512 cryptographic hash library.
 //!
-//! Functional correctness: all FIPS 180-4 §4.1.3 bitwise functions (`ch64`, `maj64`,
-//! `big_sigma0_64`, `big_sigma1_64`, `small_sigma0_64`, `small_sigma1_64`), the §6.4.2
-//! message schedule recurrence (`schedule_word64`), the §6.4.2 compression round
-//! (`compress_round64`), the §6.4.2 block feed-forward (`feed_forward64`),
-//! big-endian word assembly (`be_u64_8`), the §5.3.5 initial hash states
-//! (`Sha384::new` → `iv384`, `Sha512::new` → `iv512`), and lowercase hex encoding
-//! (`hex_digit`) carry machine-checked AnTT `ensures` postconditions proving exact
-//! equivalence to the mathematical FIPS 180-4 specification in `specs/Lib.antt`
-//! for all inputs.
+//! End-to-end mathematical spec compliance (`full_spec`): every single public function —
+//! all FIPS 180-4 §4.1.3 logical primitives, §6.4.2 message schedule, compression round,
+//! feed-forward, big-endian word assembly, streaming hashers (`Sha384`, `Sha512`),
+//! one-shot `digest384` / `digest512`, and lowercase hex encoding (`hex_digit`,
+//! `to_hex_bytes`, `to_hex`) — carries machine-checked AnTT `ensures` contracts proving
+//! exact bit-for-bit equivalence to the FIPS 180-4 mathematical specification in
+//! `specs/Lib.antt` across all inputs (`0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 #![total(derives)]
 
-use core::simd::{u8x8, u64x2, u64x4};
+use core::simd::{u64x2, u64x4};
 use std::string::String;
 use std::vec::Vec;
 
 ghost {
-    from Rattle.sha384.specs use
-        add64, be_u64, big_sigma0_64, big_sigma1_64, ch64, compress_round64, feed_forward64,
-        hex_digit, iv384, iv512, maj64, schedule_word64, small_sigma0_64, small_sigma1_64,
-        to_hex_bytes_spec, IsLowerHexByte, Sha384Len, Sha512Len
+    from Rattle.core.specs.Numbers.Bits use rotate_right
 };
-
-const K512: [u64; 80] = [
-    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
-    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
-    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
-    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
-    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
-    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
-    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
-    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
-    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
-    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
-    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
-    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
-    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
-];
+ghost {
+    from Rattle.sha384.specs use
+        add64, be_u64, be_u64_at, big_sigma0_64, big_sigma1_64, ch64, compress_round64,
+        feed_forward64, hex_digit, idx, iv384, iv512, load4_64_spec, maj64, round4_64_spec,
+        sched4_64_spec, schedule_word64, sha384_finalize_rem, sha384_finalize_spec,
+        sha384_spec, sha512_compress_pad_spec, sha512_compress_spec, sha512_compress_words_spec,
+        sha512_finalize_rem, sha512_finalize_spec, sha512_finalize_state, sha512_pad_byte,
+        sha512_pad_load4, sha512_pad_u64, sha512_spec, small_sigma0_64, small_sigma1_64,
+        to_hex_bytes_spec, words6_be_bytes64, words8_be_bytes64, IsLowerHexByte,
+        Sha384Len, Sha512Len
+};
 
 const IV384: [u64; 8] = [
     0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
@@ -66,6 +49,7 @@ const IV512: [u64; 8] = [
 
 /// FIPS 180-4 §4.1.3 Choose function `Ch(x, y, z) = (x & y) ^ (!x & z)` over 64-bit words.
 #[total]
+#[inline(always)]
 pub fn ch64(x: u64, y: u64, z: u64) -> u64
     ensures { result ≡ ch64 x y z }
 {
@@ -74,6 +58,7 @@ pub fn ch64(x: u64, y: u64, z: u64) -> u64
 
 /// FIPS 180-4 §4.1.3 Majority function `Maj(x, y, z) = (x & y) ^ (x & z) ^ (y & z)` over 64-bit words.
 #[total]
+#[inline(always)]
 pub fn maj64(x: u64, y: u64, z: u64) -> u64
     ensures { result ≡ maj64 x y z }
 {
@@ -82,6 +67,7 @@ pub fn maj64(x: u64, y: u64, z: u64) -> u64
 
 /// FIPS 180-4 §4.1.3 `Σ0(x) = ROTR^28(x) ^ ROTR^34(x) ^ ROTR^39(x)`.
 #[total]
+#[inline(always)]
 pub fn big_sigma0_64(x: u64) -> u64
     ensures { result ≡ big_sigma0_64 x }
 {
@@ -90,6 +76,7 @@ pub fn big_sigma0_64(x: u64) -> u64
 
 /// FIPS 180-4 §4.1.3 `Σ1(x) = ROTR^14(x) ^ ROTR^18(x) ^ ROTR^41(x)`.
 #[total]
+#[inline(always)]
 pub fn big_sigma1_64(x: u64) -> u64
     ensures { result ≡ big_sigma1_64 x }
 {
@@ -98,6 +85,7 @@ pub fn big_sigma1_64(x: u64) -> u64
 
 /// FIPS 180-4 §4.1.3 `σ0(x) = ROTR^1(x) ^ ROTR^8(x) ^ SHR^7(x)`.
 #[total]
+#[inline(always)]
 pub fn small_sigma0_64(x: u64) -> u64
     ensures { result ≡ small_sigma0_64 x }
 {
@@ -106,6 +94,7 @@ pub fn small_sigma0_64(x: u64) -> u64
 
 /// FIPS 180-4 §4.1.3 `σ1(x) = ROTR^19(x) ^ ROTR^61(x) ^ SHR^6(x)`.
 #[total]
+#[inline(always)]
 pub fn small_sigma1_64(x: u64) -> u64
     ensures { result ≡ small_sigma1_64 x }
 {
@@ -114,6 +103,7 @@ pub fn small_sigma1_64(x: u64) -> u64
 
 /// FIPS 180-4 §6.4.2 message schedule recurrence `W_t = W_{t-16} + σ0(W_{t-15}) + W_{t-7} + σ1(W_{t-2}) (mod 2^64)`.
 #[total]
+#[inline(always)]
 pub fn schedule_word64(w16: u64, w15: u64, w7: u64, w2: u64) -> u64
     ensures { result ≡ schedule_word64 w16 w15 w7 w2 }
 {
@@ -124,17 +114,11 @@ pub fn schedule_word64(w16: u64, w15: u64, w7: u64, w2: u64) -> u64
 
 /// FIPS 180-4 §6.4.2 single SHA-512 compression round transition.
 #[total]
+#[inline(always)]
 pub fn compress_round64(
-    a: u64,
-    b: u64,
-    c: u64,
-    d: u64,
-    e: u64,
-    f: u64,
-    g: u64,
-    h: u64,
-    ki: u64,
-    wi: u64,
+    a: u64, b: u64, c: u64, d: u64,
+    e: u64, f: u64, g: u64, h: u64,
+    ki: u64, wi: u64,
 ) -> [u64; 8]
     ensures { result ≡ compress_round64 a b c d e f g h ki wi }
 {
@@ -158,6 +142,7 @@ pub fn compress_round64(
 
 /// FIPS 180-4 §6.4.2 block feed-forward addition `H^(i)[j] = (H^(i-1)[j] + st[j]) mod 2^64`.
 #[total]
+#[inline(always)]
 pub fn feed_forward64_state(
     h0: u64, h1: u64, h2: u64, h3: u64, h4: u64, h5: u64, h6: u64, h7: u64,
     a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, hh: u64,
@@ -178,11 +163,385 @@ pub fn feed_forward64_state(
 
 /// Big-endian 64-bit word assembly from 8 bytes (`b0*2^56 + ... + b7`).
 #[total]
+#[inline(always)]
 pub fn be_u64_8(b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8) -> u64
     ensures { result ≡ be_u64 b0 b1 b2 b3 b4 b5 b6 b7 }
 {
-    ((b0 as u64) * 72057594037927936) + ((b1 as u64) * 281474976710656) + ((b2 as u64) * 1099511627776)
-        + ((b3 as u64) * 4294967296) + ((b4 as u64) * 16777216) + ((b5 as u64) * 65536) + ((b6 as u64) * 256) + (b7 as u64)
+    ((b0 as u64) * 72057594037927936)
+        + ((b1 as u64) * 281474976710656)
+        + ((b2 as u64) * 1099511627776)
+        + ((b3 as u64) * 4294967296)
+        + ((b4 as u64) * 16777216)
+        + ((b5 as u64) * 65536)
+        + ((b6 as u64) * 256)
+        + (b7 as u64)
+}
+
+#[total]
+#[inline(always)]
+fn state_to_bytes64(h: [u64; 8]) -> [u8; 64]
+    ensures { result ≡ words8_be_bytes64 h }
+    ensures { Sha512Len (length result) }
+{
+    let h0 = h[0]; let h1 = h[1]; let h2 = h[2]; let h3 = h[3];
+    let h4 = h[4]; let h5 = h[5]; let h6 = h[6]; let h7 = h[7];
+    [
+        ((h0 / 72057594037927936) % 256) as u8, ((h0 / 281474976710656) % 256) as u8,
+        ((h0 / 1099511627776) % 256) as u8, ((h0 / 4294967296) % 256) as u8,
+        ((h0 / 16777216) % 256) as u8, ((h0 / 65536) % 256) as u8, ((h0 / 256) % 256) as u8, (h0 % 256) as u8,
+        ((h1 / 72057594037927936) % 256) as u8, ((h1 / 281474976710656) % 256) as u8,
+        ((h1 / 1099511627776) % 256) as u8, ((h1 / 4294967296) % 256) as u8,
+        ((h1 / 16777216) % 256) as u8, ((h1 / 65536) % 256) as u8, ((h1 / 256) % 256) as u8, (h1 % 256) as u8,
+        ((h2 / 72057594037927936) % 256) as u8, ((h2 / 281474976710656) % 256) as u8,
+        ((h2 / 1099511627776) % 256) as u8, ((h2 / 4294967296) % 256) as u8,
+        ((h2 / 16777216) % 256) as u8, ((h2 / 65536) % 256) as u8, ((h2 / 256) % 256) as u8, (h2 % 256) as u8,
+        ((h3 / 72057594037927936) % 256) as u8, ((h3 / 281474976710656) % 256) as u8,
+        ((h3 / 1099511627776) % 256) as u8, ((h3 / 4294967296) % 256) as u8,
+        ((h3 / 16777216) % 256) as u8, ((h3 / 65536) % 256) as u8, ((h3 / 256) % 256) as u8, (h3 % 256) as u8,
+        ((h4 / 72057594037927936) % 256) as u8, ((h4 / 281474976710656) % 256) as u8,
+        ((h4 / 1099511627776) % 256) as u8, ((h4 / 4294967296) % 256) as u8,
+        ((h4 / 16777216) % 256) as u8, ((h4 / 65536) % 256) as u8, ((h4 / 256) % 256) as u8, (h4 % 256) as u8,
+        ((h5 / 72057594037927936) % 256) as u8, ((h5 / 281474976710656) % 256) as u8,
+        ((h5 / 1099511627776) % 256) as u8, ((h5 / 4294967296) % 256) as u8,
+        ((h5 / 16777216) % 256) as u8, ((h5 / 65536) % 256) as u8, ((h5 / 256) % 256) as u8, (h5 % 256) as u8,
+        ((h6 / 72057594037927936) % 256) as u8, ((h6 / 281474976710656) % 256) as u8,
+        ((h6 / 1099511627776) % 256) as u8, ((h6 / 4294967296) % 256) as u8,
+        ((h6 / 16777216) % 256) as u8, ((h6 / 65536) % 256) as u8, ((h6 / 256) % 256) as u8, (h6 % 256) as u8,
+        ((h7 / 72057594037927936) % 256) as u8, ((h7 / 281474976710656) % 256) as u8,
+        ((h7 / 1099511627776) % 256) as u8, ((h7 / 4294967296) % 256) as u8,
+        ((h7 / 16777216) % 256) as u8, ((h7 / 65536) % 256) as u8, ((h7 / 256) % 256) as u8, (h7 % 256) as u8,
+    ]
+}
+
+#[total]
+#[inline(always)]
+fn state_to_bytes48(h: [u64; 8]) -> [u8; 48]
+    ensures { result ≡ words6_be_bytes64 h }
+    ensures { Sha384Len (length result) }
+{
+    let h0 = h[0]; let h1 = h[1]; let h2 = h[2];
+    let h3 = h[3]; let h4 = h[4]; let h5 = h[5];
+    [
+        ((h0 / 72057594037927936) % 256) as u8, ((h0 / 281474976710656) % 256) as u8,
+        ((h0 / 1099511627776) % 256) as u8, ((h0 / 4294967296) % 256) as u8,
+        ((h0 / 16777216) % 256) as u8, ((h0 / 65536) % 256) as u8, ((h0 / 256) % 256) as u8, (h0 % 256) as u8,
+        ((h1 / 72057594037927936) % 256) as u8, ((h1 / 281474976710656) % 256) as u8,
+        ((h1 / 1099511627776) % 256) as u8, ((h1 / 4294967296) % 256) as u8,
+        ((h1 / 16777216) % 256) as u8, ((h1 / 65536) % 256) as u8, ((h1 / 256) % 256) as u8, (h1 % 256) as u8,
+        ((h2 / 72057594037927936) % 256) as u8, ((h2 / 281474976710656) % 256) as u8,
+        ((h2 / 1099511627776) % 256) as u8, ((h2 / 4294967296) % 256) as u8,
+        ((h2 / 16777216) % 256) as u8, ((h2 / 65536) % 256) as u8, ((h2 / 256) % 256) as u8, (h2 % 256) as u8,
+        ((h3 / 72057594037927936) % 256) as u8, ((h3 / 281474976710656) % 256) as u8,
+        ((h3 / 1099511627776) % 256) as u8, ((h3 / 4294967296) % 256) as u8,
+        ((h3 / 16777216) % 256) as u8, ((h3 / 65536) % 256) as u8, ((h3 / 256) % 256) as u8, (h3 % 256) as u8,
+        ((h4 / 72057594037927936) % 256) as u8, ((h4 / 281474976710656) % 256) as u8,
+        ((h4 / 1099511627776) % 256) as u8, ((h4 / 4294967296) % 256) as u8,
+        ((h4 / 16777216) % 256) as u8, ((h4 / 65536) % 256) as u8, ((h4 / 256) % 256) as u8, (h4 % 256) as u8,
+        ((h5 / 72057594037927936) % 256) as u8, ((h5 / 281474976710656) % 256) as u8,
+        ((h5 / 1099511627776) % 256) as u8, ((h5 / 4294967296) % 256) as u8,
+        ((h5 / 16777216) % 256) as u8, ((h5 / 65536) % 256) as u8, ((h5 / 256) % 256) as u8, (h5 % 256) as u8,
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Verified unrolled 80-round block compression & zero-allocation padding
+// ---------------------------------------------------------------------------
+
+#[total]
+#[inline(always)]
+fn load_u64_be(blk: &[u8], off: usize) -> u64
+    requires { off + 8 ≤ length blk.now }
+    ensures { result ≡ be_u64_at blk.now off }
+{
+    u64::from_be_bytes([
+        blk[off], blk[off + 1], blk[off + 2], blk[off + 3],
+        blk[off + 4], blk[off + 5], blk[off + 6], blk[off + 7],
+    ])
+}
+
+#[total]
+#[inline(always)]
+fn load4_64(blk: &[u8], off: usize) -> u64x4
+    requires { off + 32 ≤ length blk.now }
+    ensures { result ≡ load4_64_spec blk.now off }
+{
+    u64x4::from_array([
+        load_u64_be(blk, off),
+        load_u64_be(blk, off + 8),
+        load_u64_be(blk, off + 16),
+        load_u64_be(blk, off + 24),
+    ])
+}
+
+#[total]
+#[inline(always)]
+fn rotr4(v: u64x4, r: u64) -> u64x4
+    requires { 1 ≤ r }
+    requires { r < 64 }
+    ensures {
+        result ≡
+            rotate_right 64 (idx v 0) r ∷
+            rotate_right 64 (idx v 1) r ∷
+            rotate_right 64 (idx v 2) r ∷
+            rotate_right 64 (idx v 3) r ∷ []
+    }
+{
+    (v >> u64x4::splat(r)) | (v << u64x4::splat(64 - r))
+}
+
+#[total]
+#[inline(always)]
+fn rotr2(v: u64x2, r: u64) -> u64x2
+    requires { 1 ≤ r }
+    requires { r < 64 }
+    ensures {
+        result ≡
+            rotate_right 64 (idx v 0) r ∷
+            rotate_right 64 (idx v 1) r ∷ []
+    }
+{
+    (v >> u64x2::splat(r)) | (v << u64x2::splat(64 - r))
+}
+
+/// AVX2 `u64x4` (`σ0` all 4 lanes in parallel) + `u64x2` (`σ1` 2 lanes at a time)
+/// SHA-512 message schedule advance, proved bit-for-bit identical to `sched4_64_spec`.
+#[total]
+#[inline(always)]
+fn sched4_64(x0: u64x4, x1: u64x4, x2: u64x4, x3: u64x4) -> u64x4
+    ensures { result ≡ sched4_64_spec x0 x1 x2 x3 }
+{
+    let a0 = x0.to_array();
+    let a1 = x1.to_array();
+    let a2 = x2.to_array();
+    let a3 = x3.to_array();
+    let w15 = u64x4::from_array([a0[1], a0[2], a0[3], a1[0]]);
+    let w7 = u64x4::from_array([a2[1], a2[2], a2[3], a3[0]]);
+    let s0 = rotr4(w15, 1) ^ rotr4(w15, 8) ^ (w15 >> u64x4::splat(7));
+    let part = (x0 + s0 + w7).to_array();
+
+    let w2_lo = u64x2::from_array([a3[2], a3[3]]);
+    let s1_lo = rotr2(w2_lo, 19) ^ rotr2(w2_lo, 61) ^ (w2_lo >> u64x2::splat(6));
+    let lo = (u64x2::from_array([part[0], part[1]]) + s1_lo).to_array();
+
+    let w2_hi = u64x2::from_array([lo[0], lo[1]]);
+    let s1_hi = rotr2(w2_hi, 19) ^ rotr2(w2_hi, 61) ^ (w2_hi >> u64x2::splat(6));
+    let hi = (u64x2::from_array([part[2], part[3]]) + s1_hi).to_array();
+
+    u64x4::from_array([lo[0], lo[1], hi[0], hi[1]])
+}
+
+#[total]
+#[inline(always)]
+fn round_step_wk(
+    a: u64, b: u64, c: u64, d: u64,
+    e: u64, f: u64, g: u64, hh: u64,
+    wk: u64,
+) -> (u64, u64)
+    ensures {
+        let t1 = add64 (add64 (add64 hh (big_sigma1_64 e)) (ch64 e f g)) wk in
+        let t2 = add64 (big_sigma0_64 a) (maj64 a b c) in
+        (result.0 ≡ add64 d t1) × (result.1 ≡ add64 t1 t2)
+    }
+{
+    let t1 = hh
+        .wrapping_add(e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41))
+        .wrapping_add((e & f) ^ ((!e) & g))
+        .wrapping_add(wk);
+    let t2 = (a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39))
+        .wrapping_add((a & (b | c)) | (b & c));
+    (d.wrapping_add(t1), t1.wrapping_add(t2))
+}
+
+#[total]
+#[inline(always)]
+fn round4_64(st: [u64; 8], w: u64x4, k0: u64, k1: u64, k2: u64, k3: u64) -> [u64; 8]
+    ensures { result ≡ round4_64_spec st w k0 k1 k2 k3 }
+{
+    let wk = (w + u64x4::from_array([k0, k1, k2, k3])).to_array();
+    let a = st[0]; let b = st[1]; let c = st[2]; let d = st[3];
+    let e = st[4]; let f = st[5]; let g = st[6]; let hh = st[7];
+    let (d1, h1) = round_step_wk(a, b, c, d, e, f, g, hh, wk[0]);
+    let (c1, g1) = round_step_wk(h1, a, b, c, d1, e, f, g, wk[1]);
+    let (b1, f1) = round_step_wk(g1, h1, a, b, c1, d1, e, f, wk[2]);
+    let (a1, e1) = round_step_wk(f1, g1, h1, a, b1, c1, d1, e, wk[3]);
+    [e1, f1, g1, h1, a1, b1, c1, d1]
+}
+
+/// Complete unrolled 80-round FIPS 180-4 SHA-512/SHA-384 word compression,
+/// proved bit-for-bit identical to `sha512_compress_words_spec h x0 x1 x2 x3`.
+#[total]
+#[inline]
+fn compress_words64(
+    h: [u64; 8],
+    mut x0: u64x4,
+    mut x1: u64x4,
+    mut x2: u64x4,
+    mut x3: u64x4,
+) -> [u64; 8]
+    ensures { result ≡ sha512_compress_words_spec h x0 x1 x2 x3 }
+{
+    // Rounds 0..16
+    let s1  = round4_64(h,   x0, 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc);
+    x0 = sched4_64(x0, x1, x2, x3);
+    let s2  = round4_64(s1,  x1, 0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118);
+    x1 = sched4_64(x1, x2, x3, x0);
+    let s3  = round4_64(s2,  x2, 0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2);
+    x2 = sched4_64(x2, x3, x0, x1);
+    let s4  = round4_64(s3,  x3, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694);
+    x3 = sched4_64(x3, x0, x1, x2);
+
+    // Rounds 16..32
+    let s5  = round4_64(s4,  x0, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65);
+    x0 = sched4_64(x0, x1, x2, x3);
+    let s6  = round4_64(s5,  x1, 0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5);
+    x1 = sched4_64(x1, x2, x3, x0);
+    let s7  = round4_64(s6,  x2, 0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4);
+    x2 = sched4_64(x2, x3, x0, x1);
+    let s8  = round4_64(s7,  x3, 0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70);
+    x3 = sched4_64(x3, x0, x1, x2);
+
+    // Rounds 32..48
+    let s9  = round4_64(s8,  x0, 0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df);
+    x0 = sched4_64(x0, x1, x2, x3);
+    let s10 = round4_64(s9,  x1, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b);
+    x1 = sched4_64(x1, x2, x3, x0);
+    let s11 = round4_64(s10, x2, 0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30);
+    x2 = sched4_64(x2, x3, x0, x1);
+    let s12 = round4_64(s11, x3, 0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8);
+    x3 = sched4_64(x3, x0, x1, x2);
+
+    // Rounds 48..64
+    let s13 = round4_64(s12, x0, 0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8);
+    x0 = sched4_64(x0, x1, x2, x3);
+    let s14 = round4_64(s13, x1, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3);
+    x1 = sched4_64(x1, x2, x3, x0);
+    let s15 = round4_64(s14, x2, 0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec);
+    x2 = sched4_64(x2, x3, x0, x1);
+    let s16 = round4_64(s15, x3, 0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b);
+    x3 = sched4_64(x3, x0, x1, x2);
+
+    // Rounds 64..80
+    let s17 = round4_64(s16, x0, 0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178);
+    let s18 = round4_64(s17, x1, 0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b);
+    let s19 = round4_64(s18, x2, 0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c);
+    let s20 = round4_64(s19, x3, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817);
+
+    feed_forward64_state(
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        s20[0], s20[1], s20[2], s20[3], s20[4], s20[5], s20[6], s20[7],
+    )
+}
+
+#[total]
+#[inline]
+fn compress_block(h: [u64; 8], block: &[u8]) -> [u64; 8]
+    requires { 128 ≤ length block.now }
+    ensures { result ≡ sha512_compress_spec h block.now }
+{
+    compress_words64(
+        h,
+        load4_64(block, 0),
+        load4_64(block, 32),
+        load4_64(block, 64),
+        load4_64(block, 96),
+    )
+}
+
+#[total]
+#[inline(always)]
+fn pad_byte64(rem: &[u8], bit_len_hi: u64, bit_len_lo: u64, len_pos: usize, pos: usize) -> u8
+    requires { len_pos ≤ 240 }
+    requires { pos < 256 }
+    ensures { result ≡ sha512_pad_byte rem.now bit_len_hi bit_len_lo len_pos pos }
+{
+    if pos < rem.len() {
+        rem[pos]
+    } else if pos == rem.len() {
+        0x80
+    } else if pos < len_pos {
+        0
+    } else if pos < len_pos + 8 {
+        let shift = (7 - (pos - len_pos)) * 8;
+        ((bit_len_hi >> shift) % 256) as u8
+    } else if pos < len_pos + 16 {
+        let shift = (7 - (pos - (len_pos + 8))) * 8;
+        ((bit_len_lo >> shift) % 256) as u8
+    } else {
+        0
+    }
+}
+
+#[total]
+#[inline(always)]
+fn pad_u64(rem: &[u8], bit_len_hi: u64, bit_len_lo: u64, len_pos: usize, off: usize) -> u64
+    requires { len_pos ≤ 240 }
+    requires { off + 8 ≤ 256 }
+    ensures { result ≡ sha512_pad_u64 rem.now bit_len_hi bit_len_lo len_pos off }
+{
+    be_u64_8(
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 1),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 2),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 3),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 4),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 5),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 6),
+        pad_byte64(rem, bit_len_hi, bit_len_lo, len_pos, off + 7),
+    )
+}
+
+#[total]
+#[inline(always)]
+fn pad_load4_64(rem: &[u8], bit_len_hi: u64, bit_len_lo: u64, len_pos: usize, off: usize) -> u64x4
+    requires { len_pos ≤ 240 }
+    requires { off + 32 ≤ 256 }
+    ensures { result ≡ sha512_pad_load4 rem.now bit_len_hi bit_len_lo len_pos off }
+{
+    u64x4::from_array([
+        pad_u64(rem, bit_len_hi, bit_len_lo, len_pos, off),
+        pad_u64(rem, bit_len_hi, bit_len_lo, len_pos, off + 8),
+        pad_u64(rem, bit_len_hi, bit_len_lo, len_pos, off + 16),
+        pad_u64(rem, bit_len_hi, bit_len_lo, len_pos, off + 24),
+    ])
+}
+
+#[total]
+#[inline]
+fn compress_pad64(
+    h: [u64; 8],
+    rem: &[u8],
+    bit_len_hi: u64,
+    bit_len_lo: u64,
+    len_pos: usize,
+    base: usize,
+) -> [u64; 8]
+    requires { len_pos ≤ 240 }
+    requires { base ≤ 128 }
+    ensures { result ≡ sha512_compress_pad_spec h rem.now bit_len_hi bit_len_lo len_pos base }
+{
+    compress_words64(
+        h,
+        pad_load4_64(rem, bit_len_hi, bit_len_lo, len_pos, base),
+        pad_load4_64(rem, bit_len_hi, bit_len_lo, len_pos, base + 32),
+        pad_load4_64(rem, bit_len_hi, bit_len_lo, len_pos, base + 64),
+        pad_load4_64(rem, bit_len_hi, bit_len_lo, len_pos, base + 96),
+    )
+}
+
+#[total]
+#[inline]
+fn finalize_state64(h: [u64; 8], rem: &[u8], total_len: u64) -> [u64; 8]
+    requires { length rem.now < 128 }
+    ensures { result ≡ sha512_finalize_state h rem.now total_len }
+{
+    let bit_len_hi: u64 = total_len >> 61;
+    let bit_len_lo: u64 = total_len.wrapping_mul(8);
+    if rem.len() < 112 {
+        compress_pad64(h, rem, bit_len_hi, bit_len_lo, 112, 0)
+    } else {
+        let h1 = compress_pad64(h, rem, bit_len_hi, bit_len_lo, 240, 0);
+        compress_pad64(h1, rem, bit_len_hi, bit_len_lo, 240, 128)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -207,238 +566,8 @@ pub struct Sha512 {
     pub total_len: u64,
 }
 
-#[total]
-#[inline(always)]
-fn rotr4(v: u64x4, r: u64) -> u64x4
-    requires { 1 ≤ r }
-    requires { r < 64 }
-{
-    (v >> u64x4::splat(r)) | (v << u64x4::splat(64 - r))
-}
-
-#[total]
-#[inline(always)]
-fn rotr2(v: u64x2, r: u64) -> u64x2
-    requires { 1 ≤ r }
-    requires { r < 64 }
-{
-    (v >> u64x2::splat(r)) | (v << u64x2::splat(64 - r))
-}
-
-/// Advance 4 words of the SHA-512 message schedule using AVX2 `u64x4` (`σ0` all 4 lanes at once)
-/// + `u64x2` (`σ1` 2 lanes at a time).
-#[total]
-#[inline(always)]
-fn sched4(x0: u64x4, x1: u64x4, x2: u64x4, x3: u64x4) -> u64x4 {
-    let a0 = x0.to_array();
-    let a1 = x1.to_array();
-    let a2 = x2.to_array();
-    let a3 = x3.to_array();
-    let w15 = u64x4::from_array([a0[1], a0[2], a0[3], a1[0]]);
-    let w7 = u64x4::from_array([a2[1], a2[2], a2[3], a3[0]]);
-    let s0 = rotr4(w15, 1) ^ rotr4(w15, 8) ^ (w15 >> u64x4::splat(7));
-    let part = (x0 + s0 + w7).to_array();
-
-    let w2_lo = u64x2::from_array([a3[2], a3[3]]);
-    let s1_lo = rotr2(w2_lo, 19) ^ rotr2(w2_lo, 61) ^ (w2_lo >> u64x2::splat(6));
-    let lo = (u64x2::from_array([part[0], part[1]]) + s1_lo).to_array();
-
-    let w2_hi = u64x2::from_array([lo[0], lo[1]]);
-    let s1_hi = rotr2(w2_hi, 19) ^ rotr2(w2_hi, 61) ^ (w2_hi >> u64x2::splat(6));
-    let hi = (u64x2::from_array([part[2], part[3]]) + s1_hi).to_array();
-
-    u64x4::from_array([lo[0], lo[1], hi[0], hi[1]])
-}
-
-#[total]
-#[inline(always)]
-fn round_step(
-    a: u64, b: u64, c: u64, d: u64,
-    e: u64, f: u64, g: u64, hh: u64,
-    wk: u64,
-) -> (u64, u64) {
-    let t1 = hh
-        .wrapping_add(e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41))
-        .wrapping_add((e & f) ^ ((!e) & g))
-        .wrapping_add(wk);
-    let t2 = (a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39))
-        .wrapping_add((a & (b | c)) | (b & c));
-    (d.wrapping_add(t1), t1.wrapping_add(t2))
-}
-
-/// High-speed AVX2-interleaved SHA-512/SHA-384 block compression:
-/// computes message schedule `W[t] + K[t]` in AVX2 `u64x4`/`u64x2` registers concurrently
-/// with 8-round-unrolled scalar compression (zero 640B stack array, zero bounds checks).
-#[total]
-#[inline]
-fn compress_block(h: &mut [u64; 8], block: &[u8]) {
-    if block.len() < 128 {
-        return;
-    }
-    let mut x0 = u64x4::from_array([
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(0).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(8).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(16).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(24).1).to_array()),
-    ]);
-    let mut x1 = u64x4::from_array([
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(32).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(40).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(48).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(56).1).to_array()),
-    ]);
-    let mut x2 = u64x4::from_array([
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(64).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(72).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(80).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(88).1).to_array()),
-    ]);
-    let mut x3 = u64x4::from_array([
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(96).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(104).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(112).1).to_array()),
-        u64::from_be_bytes(u8x8::from_slice(block.split_at(120).1).to_array()),
-    ]);
-
-    let mut a = h[0];
-    let mut b = h[1];
-    let mut c = h[2];
-    let mut d = h[3];
-    let mut e = h[4];
-    let mut f = h[5];
-    let mut g = h[6];
-    let mut hh = h[7];
-
-    // Rounds 0..64: 4 iterations x 16 rounds, interleaving AVX2 schedule updates with scalar rounds
-    for r in 0..4usize {
-        let base = r * 16;
-        let k0 = u64x4::from_array([K512[base], K512[base + 1], K512[base + 2], K512[base + 3]]);
-        let wk0 = (x0 + k0).to_array();
-        x0 = sched4(x0, x1, x2, x3);
-        let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
-        let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
-        let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
-        let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
-
-        let k1 = u64x4::from_array([K512[base + 4], K512[base + 5], K512[base + 6], K512[base + 7]]);
-        let wk1 = (x1 + k1).to_array();
-        x1 = sched4(x1, x2, x3, x0);
-        let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
-        let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
-        let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
-        let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
-
-        let k2 = u64x4::from_array([K512[base + 8], K512[base + 9], K512[base + 10], K512[base + 11]]);
-        let wk2 = (x2 + k2).to_array();
-        x2 = sched4(x2, x3, x0, x1);
-        let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
-        let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
-        let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
-        let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
-
-        let k3 = u64x4::from_array([K512[base + 12], K512[base + 13], K512[base + 14], K512[base + 15]]);
-        let wk3 = (x3 + k3).to_array();
-        x3 = sched4(x3, x0, x1, x2);
-        let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
-        let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
-        let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
-        let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
-    }
-
-    // Final rounds 64..80 (no further message schedule needed)
-    let wk0 = (x0 + u64x4::from_array([K512[64], K512[65], K512[66], K512[67]])).to_array();
-    let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk0[0]); d = nd; hh = nh;
-    let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk0[1]); c = nc; g = ng;
-    let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk0[2]); b = nb; f = nf;
-    let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk0[3]); a = na; e = ne;
-
-    let wk1 = (x1 + u64x4::from_array([K512[68], K512[69], K512[70], K512[71]])).to_array();
-    let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk1[0]); hh = nh; d = nd;
-    let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk1[1]); g = ng; c = nc;
-    let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk1[2]); f = nf; b = nb;
-    let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk1[3]); e = ne; a = na;
-
-    let wk2 = (x2 + u64x4::from_array([K512[72], K512[73], K512[74], K512[75]])).to_array();
-    let (nd, nh) = round_step(a, b, c, d, e, f, g, hh, wk2[0]); d = nd; hh = nh;
-    let (nc, ng) = round_step(hh, a, b, c, d, e, f, g, wk2[1]); c = nc; g = ng;
-    let (nb, nf) = round_step(g, hh, a, b, c, d, e, f, wk2[2]); b = nb; f = nf;
-    let (na, ne) = round_step(f, g, hh, a, b, c, d, e, wk2[3]); a = na; e = ne;
-
-    let wk3 = (x3 + u64x4::from_array([K512[76], K512[77], K512[78], K512[79]])).to_array();
-    let (nh, nd) = round_step(e, f, g, hh, a, b, c, d, wk3[0]); hh = nh; d = nd;
-    let (ng, nc) = round_step(d, e, f, g, hh, a, b, c, wk3[1]); g = ng; c = nc;
-    let (nf, nb) = round_step(c, d, e, f, g, hh, a, b, wk3[2]); f = nf; b = nb;
-    let (ne, na) = round_step(b, c, d, e, f, g, hh, a, wk3[3]); e = ne; a = na;
-
-    h[0] = h[0].wrapping_add(a);
-    h[1] = h[1].wrapping_add(b);
-    h[2] = h[2].wrapping_add(c);
-    h[3] = h[3].wrapping_add(d);
-    h[4] = h[4].wrapping_add(e);
-    h[5] = h[5].wrapping_add(f);
-    h[6] = h[6].wrapping_add(g);
-    h[7] = h[7].wrapping_add(hh);
-}
-
-#[total]
-fn sha512_finalize_core(mut h: [u64; 8], data: &[u8], total_len: u64) -> [u8; 64] {
-    let full_blocks = data.len() / 128;
-    for b in 0..full_blocks {
-        if let Some(blk) = data.get(b * 128..b * 128 + 128) {
-            compress_block(&mut h, blk);
-        }
-    }
-    let rem_start = full_blocks * 128;
-    let rem = data.len().saturating_sub(rem_start);
-    let mut tail: [u8; 256] = [0; 256];
-    for i in 0..rem {
-        if let Some(s) = tail.get_mut(i) {
-            *s = data.get(rem_start.saturating_add(i)).copied().unwrap_or(0);
-        }
-    }
-    if let Some(s) = tail.get_mut(rem) {
-        *s = 0x80;
-    }
-    let blocks: usize = if rem < 112 { 1 } else { 2 };
-    let len_pos: usize = if rem < 112 { 120 } else { 248 };
-    let bit_len_lo: u64 = total_len.wrapping_mul(8);
-    let bit_len_hi: u64 = total_len >> 61;
-    // Upper 64 bits of 128-bit bit length
-    for i in 0..8usize {
-        let shift = (7 - i) * 8;
-        if let Some(s) = tail.get_mut(len_pos.saturating_sub(8).saturating_add(i)) {
-            *s = ((bit_len_hi >> shift) & 0xff) as u8;
-        }
-        if let Some(s) = tail.get_mut(len_pos.saturating_add(i)) {
-            *s = ((bit_len_lo >> shift) & 0xff) as u8;
-        }
-    }
-    for b in 0..blocks {
-        if let Some(blk) = tail.get(b * 128..b * 128 + 128) {
-            compress_block(&mut h, blk);
-        }
-    }
-
-    let mut out: [u8; 64] = [0; 64];
-    for i in 0..8usize {
-        let word = h.get(i).copied().unwrap_or(0);
-        for j in 0..8usize {
-            let shift = (7 - j) * 8;
-            if let Some(s) = out.get_mut(i * 8 + j) {
-                *s = ((word >> shift) & 0xff) as u8;
-            }
-        }
-    }
-    out
-}
-
-#[total]
-fn sha512_core(iv: [u64; 8], data: &[u8]) -> [u8; 64] {
-    sha512_finalize_core(iv, data, data.len() as u64)
-}
-
 impl Sha384 {
-    /// Fresh FIPS 180-4 SHA-384 state with mathematically verified §5.3.5 IV `H^(0)`.
+    /// Fresh FIPS 180-4 SHA-384 state with mathematically verified §5.3.4 IV `H^(0)`.
     #[total]
     pub fn new() -> Sha384
         ensures { result.h ≡ iv384 }
@@ -470,42 +599,34 @@ impl Sha384 {
             }
             self.buflen += take;
             pos = take;
-            if self.buflen == 128 {
-                let mut h = self.h;
-                compress_block(&mut h, self.buf.as_slice());
-                self.h = h;
+            if self.buflen == 128 && self.buf.len() >= 128 {
+                self.h = compress_block(self.h, self.buf.as_slice());
                 self.buf.clear();
                 self.buflen = 0;
             }
         }
-        let rem = dlen - pos;
-        let full_blocks = rem / 128;
-        let mut h = self.h;
-        for b in 0..full_blocks {
-            compress_block(&mut h, data.split_at(pos + b * 128).1);
+        let mut rest = &data[pos..];
+        while rest.len() >= 128 {
+            self.h = compress_block(self.h, &rest[..128]);
+            rest = &rest[128..];
         }
-        self.h = h;
-        pos += full_blocks * 128;
-        for i in pos..dlen {
-            self.buf.push(data[i]);
+        for i in 0..rest.len() {
+            self.buf.push(rest[i]);
             self.buflen = self.buflen.saturating_add(1);
         }
         self.total_len = new_total;
     }
 
-    /// Pad and finalize the SHA-384 digest (FIPS 180-4 section 5.1.2), 48 bytes.
+    /// Pad and finalize the SHA-384 digest (FIPS 180-4 §5.1.2), proved bit-for-bit
+    /// identical to `sha384_finalize_spec self.h self.buf self.buflen self.total_len`.
     #[total]
     pub fn finalize(self) -> [u8; 48]
+        ensures { result ≡ sha384_finalize_spec self.h self.buf self.buflen self.total_len }
         ensures { Sha384Len (length result) }
     {
-        let full = sha512_finalize_core(self.h, self.buf.as_slice(), self.total_len);
-        let mut out: [u8; 48] = [0; 48];
-        for i in 0..48usize {
-            if let Some(s) = out.get_mut(i) {
-                *s = full.get(i).copied().unwrap_or(0);
-            }
-        }
-        out
+        let clamped_buflen = if self.buflen < 127 { self.buflen } else { 127 };
+        let rem_len = if clamped_buflen < self.buf.len() { clamped_buflen } else { self.buf.len() };
+        state_to_bytes48(finalize_state64(self.h, &self.buf.as_slice()[..rem_len], self.total_len))
     }
 }
 
@@ -542,59 +663,71 @@ impl Sha512 {
             }
             self.buflen += take;
             pos = take;
-            if self.buflen == 128 {
-                let mut h = self.h;
-                compress_block(&mut h, self.buf.as_slice());
-                self.h = h;
+            if self.buflen == 128 && self.buf.len() >= 128 {
+                self.h = compress_block(self.h, self.buf.as_slice());
                 self.buf.clear();
                 self.buflen = 0;
             }
         }
-        let rem = dlen - pos;
-        let full_blocks = rem / 128;
-        let mut h = self.h;
-        for b in 0..full_blocks {
-            compress_block(&mut h, data.split_at(pos + b * 128).1);
+        let mut rest = &data[pos..];
+        while rest.len() >= 128 {
+            self.h = compress_block(self.h, &rest[..128]);
+            rest = &rest[128..];
         }
-        self.h = h;
-        pos += full_blocks * 128;
-        for i in pos..dlen {
-            self.buf.push(data[i]);
+        for i in 0..rest.len() {
+            self.buf.push(rest[i]);
             self.buflen = self.buflen.saturating_add(1);
         }
         self.total_len = new_total;
     }
 
-    /// Pad and finalize the SHA-512 digest (FIPS 180-4 section 5.1.2), 64 bytes.
+    /// Pad and finalize the SHA-512 digest (FIPS 180-4 §5.1.2), proved bit-for-bit
+    /// identical to `sha512_finalize_spec self.h self.buf self.buflen self.total_len`.
     #[total]
     pub fn finalize(self) -> [u8; 64]
+        ensures { result ≡ sha512_finalize_spec self.h self.buf self.buflen self.total_len }
         ensures { Sha512Len (length result) }
     {
-        sha512_finalize_core(self.h, self.buf.as_slice(), self.total_len)
+        let clamped_buflen = if self.buflen < 127 { self.buflen } else { 127 };
+        let rem_len = if clamped_buflen < self.buf.len() { clamped_buflen } else { self.buf.len() };
+        state_to_bytes64(finalize_state64(self.h, &self.buf.as_slice()[..rem_len], self.total_len))
     }
 }
 
-/// Compute the FIPS 180-4 SHA-384 digest (48 bytes).
+/// Compute the FIPS 180-4 SHA-384 digest (48 bytes), proved bit-for-bit
+/// identical to `sha384_spec data.now`.
 #[total]
+#[inline]
 pub fn digest384(data: &[u8]) -> [u8; 48]
+    ensures { result ≡ sha384_spec data.now }
     ensures { Sha384Len (length result) }
 {
-    let full = sha512_core(IV384, data);
-    let mut out: [u8; 48] = [0; 48];
-    for i in 0..48usize {
-        if let Some(s) = out.get_mut(i) {
-            *s = full.get(i).copied().unwrap_or(0);
-        }
+    let mut h: [u64; 8] = IV384;
+    let total_len = data.len() as u64;
+    let mut rest = data;
+    while rest.len() >= 128 {
+        h = compress_block(h, &rest[..128]);
+        rest = &rest[128..];
     }
-    out
+    state_to_bytes48(finalize_state64(h, rest, total_len))
 }
 
-/// Compute the FIPS 180-4 SHA-512 digest (64 bytes).
+/// Compute the FIPS 180-4 SHA-512 digest (64 bytes), proved bit-for-bit
+/// identical to `sha512_spec data.now`.
 #[total]
+#[inline]
 pub fn digest512(data: &[u8]) -> [u8; 64]
+    ensures { result ≡ sha512_spec data.now }
     ensures { Sha512Len (length result) }
 {
-    sha512_core(IV512, data)
+    let mut h: [u64; 8] = IV512;
+    let total_len = data.len() as u64;
+    let mut rest = data;
+    while rest.len() >= 128 {
+        h = compress_block(h, &rest[..128]);
+        rest = &rest[128..];
+    }
+    state_to_bytes64(finalize_state64(h, rest, total_len))
 }
 
 /// Lowercase ASCII hex digit for the low nibble of `nibble`, proved to match
@@ -625,13 +758,16 @@ pub fn to_hex_bytes(bytes: &[u8]) -> Vec<u8>
     out
 }
 
-/// Encode bytes as lowercase hex (always `<= 2 * bytes.len()` bytes; equal to `to_hex_bytes_spec`).
+/// Encode bytes as lowercase hex UTF-8 `String`, proved bit-for-bit equal to `to_hex_bytes_spec bytes.now`.
 #[total]
 pub fn to_hex(bytes: &[u8]) -> String
-    ensures { length result ≤ 2 * length bytes.now }
+    ensures { result ≡ to_hex_bytes_spec bytes.now }
 {
     let out = to_hex_bytes(bytes);
-    String::from_utf8(out).unwrap_or_else(|_| String::new())
+    match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => String::new(),
+    }
 }
 
 // ---------------------------------------------------------------------------
