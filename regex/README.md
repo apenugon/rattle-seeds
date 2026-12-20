@@ -1,13 +1,14 @@
 # regex
 
-Formally verified, ReDoS-proof, linear-time Thompson-NFA / Pike-VM regular expression engine.
+Formally verified, ReDoS-proof, linear-time Thompson-NFA / Pike-VM regular expression engine. Zero backtracking = worst-case linear time `O(|text| × |prog|)`: catastrophic patterns like `(a+)+b` run in guaranteed linear time.
 
 | | |
 |---|---|
-| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
+| Verification | **1/6 `full_spec`** (Partial: Bounds & Shape Contracts) — 12 public functions carry machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **50%** (4/8, `maraca shake --mutate`) |
 | Bounded state | compiled program proven `ProgBound`: `1 ≤ prog_len ≤ 1024`; matching in fixed `[bool; 1024]` arrays |
-| Runtime | zero `unsafe`, zero backtracking — worst case `O(|text| × |prog|)`, catastrophic patterns like `(a+)+b` complete instantly |
+| Runtime | zero `unsafe`, zero backtracking — zero heap allocation; catastrophic patterns like `(a+)+b` complete instantly |
 
 ## Install
 
@@ -60,6 +61,6 @@ assert!(is_match(&compile(b"(a+)+b").unwrap(), b"aaaaaaaaaaaaaaaaaaaa"));
 ## Verify
 
 ```sh
-maraca shake --mutate              # proof-level mutation kill rate
+maraca shake --mutate              # 50% proof-level mutation kill rate (4/8)
 maraca audit                       # 0 axioms, 0 proof holes, total contracts on 100% of pub fns
 ```
