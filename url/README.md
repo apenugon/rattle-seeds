@@ -5,7 +5,7 @@ Fast, formally verified (`8/8 full_spec`) single-pass RFC 3986 URL parser, valid
 | | |
 |---|---|
 | Verification | **8/8 `full_spec`** (`[policy] level = "full_spec"`) — 100% exact value-level specs |
-| Mutation testing | **6/6 mutants killed (100.0%)** via `maraca audit --mutate` |
+| Mutation testing | **8/8 mutants killed (100.0%)** via `maraca audit --mutate` |
 | Axioms / proof holes | **0 / 0** (12/12 tests passed) |
 | Runtime | zero `unsafe`, zero dependencies; single-pass byte scan, segment-stack normalization |
 
