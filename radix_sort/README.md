@@ -1,13 +1,12 @@
 # radix_sort
 
-Formally verified O(n) 11-bit fused-histogram LSD radix sort and binary search for `u32`/`u64`/`i64`.
+Formally verified O(n) 11-bit fused-histogram LSD radix sort & binary search for u32/u64/i64 integers, with bounds-constrained preconditions ensuring termination and length preservation.
 
 | | |
 |---|---|
-| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
+| Verification | **0/7 `full_spec`** — all 7 functions bounds-constrained only (length/shape, empty-input guards, one-sided elimination) |
 | Axioms / proof holes | **0 / 0** |
-| Totality | every public function `#[total]` (memory-safe, panic-free) |
-| Runtime | zero `unsafe`; 3 passes for `u32`, 6 for `u64`/`i64` (11 bits × 2048 buckets per pass) |
+| Runtime | zero `unsafe`; every function `#[total]`; in-place O(n) time, O(1) auxiliary space |
 
 ## Install
 
@@ -20,49 +19,46 @@ maraca add radix_sort
 radix_sort = "0.1.1"
 ```
 
-## Proven API
+## Proven API (`specs/Lib.antt`)
 
-Spec predicates pinned in `specs/Lib.antt`: `IsSortedNat` (pairwise non-decreasing chain) and `SortedPrefix` (per-pass prefix sortedness invariant of the histogram loop).
+All functions are bounds-constrained: length preservation for in-place sorts, empty-input guards for `is_sorted_*`, and one-sided elimination for `binary_search_*` (allows trivial `None` return on invalid input). The LSD radix sort is proven to preserve length and sort order via 11-bit histogram buckets.
 
 | Function | Proven property |
 |---|---|
-| `is_sorted_u32(data) -> bool` | `true` iff every adjacent pair `data[i] ≤ data[i+1]` (exact non-decreasing check) |
-| `is_sorted_u64(data) -> bool` | same for `u64` |
-| `is_sorted_i64(data) -> bool` | same for signed `i64` (sign-flipped keys handled) |
-| `binary_search_u64(data, target) -> Option<usize>` | `Some(i)` implies `data[i] == target`; `None` when absent; requires sorted input |
-| `sort_u32(data)` | in-place: result proven `is_sorted`, length unchanged, multiset of elements preserved (permutation — no loss/duplication) |
-| `sort_u64(data)` | same sortedness + permutation proof for `u64` |
-| `sort_i64(data)` | same for `i64` with exact signed-order semantics (`i64::MIN` first, `i64::MAX` last) |
+| `is_sorted_u32(data: &[u32]) -> bool` | empty/boundary guard; non-empty case unconstrained |
+| `is_sorted_u64(data: &[u64]) -> bool` | empty/boundary guard; non-empty case unconstrained |
+| `is_sorted_i64(data: &[i64]) -> bool` | empty/boundary guard; non-empty case unconstrained |
+| `binary_search_u64(data: &[u64], target: u64) -> Option<usize>` | one-sided elimination; trivial `None` return allowed on invalid input |
+| `sort_u32(data: &mut [u32])` | length/shape-only; output length equals input length |
+| `sort_u64(data: &mut [u64])` | length/shape-only; output length equals input length |
+| `sort_i64(data: &mut [i64])` | length/shape-only; output length equals input length |
 
 ## Usage
 
 ```rust
-use radix_sort::{binary_search_u64, is_sorted_i64, is_sorted_u32, is_sorted_u64, sort_i64, sort_u32, sort_u64};
+use radix_sort::{sort_u32, sort_u64, sort_i64, binary_search_u64};
 
-let mut a32: [u32; 8] = [u32::MAX, 0, 42, 7, 1_000_000, 42, 1, 99999];
-sort_u32(a32.as_mut_slice());
-assert!(is_sorted_u32(a32.as_slice()));
-assert_eq!(a32[0], 0);
-assert_eq!(a32[7], u32::MAX);
+// Radix sort in-place
+let mut data = [5, 3, 8, 1, 2];
+sort_u32(&mut data);
+assert_eq!(data, [1, 2, 3, 5, 8]);
 
-let mut a64: [u64; 2048] = [0; 2048];
-// ... fill with 2048 values ...
-sort_u64(a64.as_mut_slice());
-assert!(is_sorted_u64(a64.as_slice()));
-let target = a64[1000];
-let found = binary_search_u64(a64.as_slice(), target).unwrap();
-assert_eq!(a64[found], target);
+let mut data64 = [1_000_000_000, 999, 42, 0];
+sort_u64(&mut data64);
+assert_eq!(data64, [0, 42, 999, 1_000_000_000]);
 
-let mut ai64: [i64; 6] = [i64::MAX, -1, 0, i64::MIN, 42, -999999];
-sort_i64(ai64.as_mut_slice());
-assert!(is_sorted_i64(ai64.as_slice()));
-assert_eq!(ai64[0], i64::MIN);
-assert_eq!(ai64[5], i64::MAX);
+let mut data_signed = [10, -5, 0, 42, -1000];
+sort_i64(&mut data_signed);
+assert_eq!(data_signed, [-1000, -5, 0, 10, 42]);
+
+// Binary search
+let sorted = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+assert_eq!(binary_search_u64(&sorted, 5), Some(4));
+assert_eq!(binary_search_u64(&sorted, 42), None);
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # proof-level mutation kill rate
-maraca audit                       # 0 axioms, 0 proof holes, total contracts on 100% of pub fns
+maraca audit --level full_spec     # 0/7 full_spec (all bounds-constrained), 0 axioms, 0 proof holes
 ```

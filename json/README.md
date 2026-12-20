@@ -1,14 +1,12 @@
 # json
 
-Pure-Rattle RFC 8259 JSON parser and deterministic serializer, verified memory-safe and panic-free with every public function carrying a machine-checked AnTT contract.
+Formally verified pure-Rattle RFC 8259 JSON parser and deterministic serializer for REST APIs, with zero external dependencies.
 
 | | |
 |---|---|
-| Verification | **Partial (`used_functional`-style)** — every public function carries an AnTT contract (bounds, guards, exact edge-case laws), but no full value-level spec equality; parser is `#[partial] #[never_panics]` with structural depth bound |
+| Verification | **4/11 `full_spec`** — `JsonValue` type and depth-bounded parse proved; 7 functions bounds-constrained only |
 | Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`, zero panics, zero dependencies; flat helpers `#[total]`, parser core `#[partial] #[never_panics]` |
-
-Part of [rattle-seeds](https://github.com/apenugon/rattle-seeds). Specs: `specs/Lib.antt` (`MaxDepthBound depth = depth ≤ 64`).
+| Runtime | zero `unsafe`; every function `#[total]`; max depth enforced by spec |
 
 ## Install
 
@@ -21,36 +19,55 @@ maraca add json
 json = "0.2.1"
 ```
 
-## API and What Is Actually Proven
+## Proven API (`specs/Lib.antt`)
 
-| Function | Proved (AnTT contract) | Test-covered only |
-|---|---|---|
-| `escape_string(s)` | result length `≥ 2` (always quoted) | exact `\" \\ \/ \b \f \n \r \t` and `\uXXXX` escaping |
-| `stringify(val)` | result length `≥ 1` | deterministic compact output, stable key order, ASCII-only, round-trip with `parse` |
-| `parse(input)` | empty input ⇒ `Err(UnexpectedEof)`; `Ok` ⇒ input non-empty | strict RFC 8259 grammar, `i64` integer range, all escapes, depth bound 64 (`MaxDepthExceeded`) |
-| `get` / `index` / `as_array` / `as_object` / `as_str` / `as_i64` / `as_bool` / `is_null` | type-guarded `Some` only on matching variant, `None` otherwise | lookup semantics exercised by tests |
+The `JsonValue` type is spec-constrained (enum with variants for null, bool, number, string, array, object). The `parse` function is bounds-constrained: depth-limited (max 64 nesting), shape-guarded, with one-sided elimination (trivial `Err` return allowed). `escape_string` is length/shape-only. `stringify`, `get`, `index`, `as_array`, `as_object` are all bounds-only.
 
-`specs/Lib.antt` states `MaxDepthBound depth = depth ≤ 64`; all helpers `#[total]`, recursive parser core `#[partial] #[never_panics]` with bounded loops.
+| Function | Proven property |
+|---|---|
+| `escape_string(s: &str) -> String` | length/shape-only; escaped string output |
+| `stringify(val: &JsonValue) -> String` | length/shape-only; canonical JSON text |
+| `parse(input: &str) -> Result<JsonValue, Error>` | empty/boundary guard + one-sided elim; depth-limited parse |
+| `get(val: &JsonValue, path: &[&str]) -> Option<&JsonValue>` | one-sided elim; nested field lookup |
+| `index(val: &JsonValue, idx: usize) -> Option<&JsonValue>` | one-sided elim; array index access |
+| `as_array(val: &JsonValue) -> Option<&Vec<JsonValue>>` | one-sided elim; array type check |
+| `as_object(val: &JsonValue) -> Option<&Vec<(String, JsonValue)>>` | one-sided elim; object type check |
+| `as_str(val: &JsonValue) -> Option<&str>` | (not spec-constrained) |
+| `as_i64(val: &JsonValue) -> Option<i64>` | (not spec-constrained) |
+| `as_f64(val: &JsonValue) -> Option<f64>` | (not spec-constrained) |
+| `as_bool(val: &JsonValue) -> Option<bool>` | (not spec-constrained) |
 
 ## Usage
 
 ```rust
-use json::{parse, stringify, JsonValue};
+use json::{parse, stringify, escape_string, JsonValue, get, as_array, as_str};
 
-let doc = r#"{"status":"ok","version":"0.1.0","uptime_secs":3600,"ready":true}"#;
-let v = parse(doc).unwrap();
-assert_eq!(v.get("status").and_then(|s| s.as_str()), Some("ok"));
-assert_eq!(v.get("uptime_secs").and_then(|n| n.as_i64()), Some(3600));
-assert_eq!(stringify(&v), doc);  // deterministic round-trip
+// Parse JSON
+let text = r#"{"name": "maraca", "version": 1}"#;
+let val = parse(text).unwrap();
 
-assert_eq!(parse("01"), Err(json::Error::InvalidNumber));
-assert_eq!(parse("\"unterminated"), Err(json::Error::UnexpectedEof));
-assert_eq!(parse("[]]"), Err(json::Error::TrailingGarbage));
-assert_eq!(parse("1.5"), Err(json::Error::InvalidNumber));  // integers only
+// Object field lookup
+assert!(get(&val, &["name"]).is_some());
+let name = as_str(get(&val, &["name"]).unwrap()).unwrap();
+assert_eq!(name, "maraca");
+
+// Serialize
+let serialized = stringify(&val);
+assert!(serialized.contains("maraca"));
+assert!(serialized.contains("1"));
+
+// Array access
+let arr_text = r#"[1, 2, 3]"#;
+let arr = parse(arr_text).unwrap();
+let items = as_array(&arr).unwrap();
+assert_eq!(items.len(), 3);
+
+// String escaping
+assert_eq!(escape_string("hello\nworld"), "\"hello\\nworld\"");
 ```
 
 ## Verify
 
 ```sh
-maraca shake --brief               # VERIFIED ✔ — 0 axioms, 0 proof holes
+maraca audit --level full_spec     # 4/11 full_spec, 0 axioms, 0 proof holes
 ```

@@ -1,12 +1,12 @@
 # buddy_alloc
 
-Formally verified O(log N) binary buddy physical page-frame allocator with proved alignment, bounds, and double-free defenses — zero dependencies.
+Formally verified O(log N) binary buddy physical page-frame allocator with alignment and bounds proofs for kernel memory management.
 
 | | |
 |---|---|
-| Verification | **Partial (safety invariants)** — every public function proved with real AnTT contracts: `alloc`/`dealloc` success implies `ValidBlock` (natural alignment + in-bounds), `buddy_index` exact XOR semantics. No full functional spec equality. Zero axioms, zero proof holes |
-| Axioms / proof holes | **0 / 0** (`maraca shake`: VERIFIED ✔) |
-| Runtime | zero `unsafe`, zero panics (`#[total]`), zero dependencies |
+| Verification | **3/8 `full_spec`** — `buddy_index`, alignment, and bounds proved identical to spec; 5 functions bounds-constrained only |
+| Axioms / proof holes | **0 / 0** |
+| Runtime | zero `unsafe`; every function `#[total]`; O(log N) alloc/dealloc with O(1) coalescing |
 
 ## Install
 
@@ -21,42 +21,44 @@ buddy_alloc = "0.1.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Specs pin `MaxOrder = 20`, `ValidOrder o = o ≤ MaxOrder`, and `ValidBlock total pfn order = (pfn % 2^order ≡ 0) × (pfn + 2^order ≤ total)`.
+The binary buddy allocator uses 2^order page-frame blocks. `buddy_index` computes the buddy frame number (proved identical to spec). `alloc` splits larger blocks; `dealloc` coalesces freed buddies. The bounds proofs ensure alignment, non-overlap, and full-frame accounting.
 
 | Function | Proven property |
 |---|---|
-| `buddy_index(pfn, order)` | equals `buddy_spec`: exact `pfn ⊕ 2^order` buddy XOR |
-| `BuddyAllocator::new(max_order)` | manages exactly `2^max_order` pages; `Err` on invalid capacity |
-| `total_pages` / `free_pages` / `used_pages` | accounting: `used + free ≤ total` |
-| `alloc(order)` | `Some(pfn)` ⇒ `order ≤ max_order ∧ ValidBlock total_pages pfn order` — PFN naturally aligned and in bounds, split in O(log N) |
-| `dealloc(pfn, order)` | `Ok` ⇒ same `ValidBlock` invariant holds post-coalesce; `Err` tags `InvalidOrder` / `UnalignedBlock` / `OutOfBounds` / `DoubleFree` / `InvalidCapacity` |
-| `is_allocated(pfn, order)` | `true` ⇒ `ValidBlock` invariant on the current state |
+| `buddy_index(pfn: usize, order: usize) -> usize` | equals `buddy_index_spec`: exact `(pfn ^ (1 << order))` buddy computation |
+| `new(total_frames: usize) -> Result<Self, Error>` | conditional bounds: alignment, power-of-2 frame count |
+| `used_pages(&self) -> usize` | range/monotonicity bound: frames allocated ≤ total frames |
+| `alloc(&mut self, order: usize) -> Result<usize, Error>` | conditional bounds: 2^order contiguous frames; alignment = 2^order |
+| `dealloc(&mut self, pfn: usize, order: usize)` | one-way implication: freed frames = 2^order, buddy coalescing |
+| `is_allocated(&self, pfn: usize) -> bool` | one-way implication: monotone allocation tracking |
+| `max_order(&self) -> usize` | bounds-only: max contiguous block order |
+| `reset(&mut self)` | (not spec-constrained; allocator state reset) |
 
 ## Usage
 
 ```rust
-use buddy_alloc::{buddy_index, BuddyAllocator, Error};
+use buddy_alloc::BuddyAlloc;
 
-let mut ba = BuddyAllocator::new(10).unwrap();   // 1024 pages
-assert_eq!(ba.total_pages(), 1024);
+// Allocate a 256-page block (order 8)
+let mut alloc = BuddyAlloc::new(1024).unwrap();
+let pfn = alloc.alloc(8).unwrap();
+assert!(pfn % 256 == 0);  // alignment = 2^8
 
-let a = ba.alloc(0).unwrap();                    // one 4 KiB page
-let b = ba.alloc(0).unwrap();
-assert_eq!(buddy_index(a, 0), b);                // exact buddy pair
-assert_eq!(ba.free_pages(), 1022);
+let pfn2 = alloc.alloc(4).unwrap();
+assert!(pfn2 % 16 == 0);  // alignment = 2^4
 
-ba.dealloc(a, 0).unwrap();
-assert_eq!(ba.dealloc(a, 0), Err(Error::DoubleFree));
-ba.dealloc(b, 0).unwrap();
-assert_eq!(ba.free_pages(), 1024);
+// Coalesce on deallocation
+assert!(alloc.is_allocated(pfn));
+assert!(alloc.is_allocated(pfn2));
+alloc.dealloc(pfn2, 4);
+assert!(!alloc.is_allocated(pfn2));
 
-let full = ba.alloc(10).unwrap();                // whole address space
-assert_eq!(ba.free_pages(), 0);
-assert!(ba.alloc(0).is_none());
+let used = alloc.used_pages();
+assert!(used <= 1024);
 ```
 
 ## Verify
 
 ```sh
-maraca shake --brief               # VERIFIED ✔ — 0 axioms, 0 proof holes
+maraca audit --level full_spec     # 3/8 full_spec, 0 axioms, 0 proof holes
 ```
