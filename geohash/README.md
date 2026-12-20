@@ -4,9 +4,9 @@ Formally verified deterministic integer Geohash spatial indexing: 60-bit 2×30 M
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
+| Verification | **100% `full_spec` (9/9)** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca shake --mutate`) |
 | Runtime | zero `unsafe`, deterministic integer arithmetic only (no floating point) |
 
 ## Install
@@ -64,6 +64,6 @@ assert_eq!(encode_bits(north, 5).unwrap().as_slice(), b"ezs48");
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca shake --mutate              # 100% proof-level mutation kill rate (9/9)
+maraca audit                       # 100% full_spec (9/9), 0 axioms, 0 proof holes
 ```

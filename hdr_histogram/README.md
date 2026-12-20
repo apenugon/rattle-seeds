@@ -4,9 +4,9 @@ Formally verified, zero-floating-point, bounded-memory HDR-style logarithmic-buc
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` |
+| Verification | **100% `full_spec` (11/11)** — every public function proved equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca shake --mutate`) |
 | Runtime | zero `unsafe`, zero floating point, zero panics |
 
 ## Install
@@ -70,6 +70,6 @@ assert_eq!(bucket_index(8), bucket_index(9)); // same octave
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca shake --mutate              # 100% proof-level mutation kill rate (10/10)
+maraca audit                       # 100% full_spec (11/11), 0 axioms, 0 proof holes
 ```

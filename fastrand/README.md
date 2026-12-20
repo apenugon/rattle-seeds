@@ -4,9 +4,9 @@
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact mathematical spec in `specs/Lib.antt` |
+| Verification | **100% `full_spec` (8/8)** — every public function proved bit-for-bit equal to the exact mathematical spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (8/8, `maraca shake --mutate`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
@@ -67,6 +67,6 @@ assert_eq!(block[15], 0x4E3C_50A2);
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca shake --mutate              # 100% proof-level mutation kill rate (8/8)
+maraca audit                       # 100% full_spec (8/8), 0 axioms, 0 proof holes
 ```

@@ -4,9 +4,9 @@ Formally verified time-series and columnar compression primitives: ZigZag64, 1st
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact modular-arithmetic spec in `specs/Lib.antt` (10/10) |
+| Verification | **100% `full_spec` (10/10)** — every public function proved bit-for-bit equal to the exact modular-arithmetic spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca shake --mutate`) |
 | Runtime | zero `unsafe` |
 
 ## Install
@@ -67,6 +67,6 @@ assert!(rle_decode(&[0, b'A']).is_none());     // zero run rejected
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca shake --mutate              # 100% proof-level mutation kill rate (10/10)
+maraca audit                       # 100% full_spec (10/10), 0 axioms, 0 proof holes
 ```
