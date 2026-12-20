@@ -1,0 +1,377 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** IPv4 CIDR subnet arithmetic, overlap/containment
+//! checks, RFC 1918/1122/3927 classification, and SSRF-safe strict dotted-quad / CIDR
+//! parser (rejecting leading zeros to eliminate CVE-2021-28918 octal-IP bypasses).
+//!
+//! Zero heap allocation, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.cidr.specs use
+        U32_MAX_SPEC, idx_u8, pow2_spec, is_digit_b,
+        ipv4_from_octets_spec, ipv4_to_octets_spec,
+        ipv4_mask_val, ipv4_mask_spec,
+        ipv4_network_spec, ipv4_broadcast_spec,
+        ipv4_contains_spec, ipv4_host_count_spec,
+        ipv4_overlaps_spec, ipv4_is_subset_spec,
+        ipv4_is_private_spec, ipv4_is_loopback_spec, ipv4_is_link_local_spec,
+        parse_dec_3_spec, parse_ipv4_at_spec, parse_ipv4_spec, parse_ipv4_cidr_spec
+};
+
+#[total]
+#[inline(always)]
+fn pow2_u64(k: u8) -> u64
+    requires { k ≤ 32 }
+    ensures { (result ≡ pow2_spec k) × (1 ≤ result) × (k ≤ 31 → result ≤ 2147483648) }
+{
+    let tbl: [u64; 33] = [
+        1, 2, 4, 8, 16, 32, 64, 128,
+        256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
+        65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608,
+        16777216, 33554432, 67108864, 134217728, 268435456, 536870912, 1073741824, 2147483648,
+        4294967296,
+    ];
+    tbl[k as usize]
+}
+
+#[total]
+#[inline(always)]
+fn mask_unchecked(prefix_len: u8) -> u32
+    requires { prefix_len ≤ 32 }
+    ensures { result ≡ ipv4_mask_val prefix_len }
+{
+    if prefix_len == 0 {
+        0u32
+    } else {
+        let host_bits = (pow2_u64(32 - prefix_len) - 1) as u32;
+        0xFFFF_FFFFu32 - host_bits
+    }
+}
+
+/// Pack 4 octets `(a, b, c, d)` into big-endian network byte order `u32`.
+#[total]
+#[inline(always)]
+pub fn ipv4_from_octets(a: u8, b: u8, c: u8, d: u8) -> u32
+    ensures { result ≡ ipv4_from_octets_spec a b c d }
+{
+    (a as u32) * 16777216u32 + (b as u32) * 65536u32 + (c as u32) * 256u32 + (d as u32)
+}
+
+/// Unpack a big-endian `u32` IPv4 address into `[a, b, c, d]` octets.
+#[total]
+#[inline(always)]
+pub fn ipv4_to_octets(ip: u32) -> [u8; 4]
+    ensures { result ≡ ipv4_to_octets_spec ip }
+{
+    [
+        ((ip / 16777216u32) % 256u32) as u8,
+        ((ip / 65536u32) % 256u32) as u8,
+        ((ip / 256u32) % 256u32) as u8,
+        (ip % 256u32) as u8,
+    ]
+}
+
+/// Compute the 32-bit IPv4 subnet mask for `prefix_len` (`0..=32`), or `None` if `prefix_len > 32`.
+#[total]
+#[inline(always)]
+pub fn ipv4_mask(prefix_len: u8) -> Option<u32>
+    ensures { result ≡ ipv4_mask_spec prefix_len }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    Some(mask_unchecked(prefix_len))
+}
+
+/// Compute the canonical CIDR network address (`ip & mask(prefix_len)`), or `None` if `prefix_len > 32`.
+#[total]
+#[inline(always)]
+pub fn ipv4_network(ip: u32, prefix_len: u8) -> Option<u32>
+    ensures { result ≡ ipv4_network_spec ip prefix_len }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    Some(ip & mask_unchecked(prefix_len))
+}
+
+/// Compute the CIDR broadcast address (`(ip & mask) | !mask`), or `None` if `prefix_len > 32`.
+#[total]
+#[inline(always)]
+pub fn ipv4_broadcast(ip: u32, prefix_len: u8) -> Option<u32>
+    ensures { result ≡ ipv4_broadcast_spec ip prefix_len }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    let m = mask_unchecked(prefix_len);
+    Some((ip & m) | (0xFFFF_FFFFu32 ^ m))
+}
+
+/// Return `Some(true)` iff `addr` belongs to `net_ip/prefix_len`, or `None` if `prefix_len > 32`.
+#[total]
+#[inline(always)]
+pub fn ipv4_contains(net_ip: u32, prefix_len: u8, addr: u32) -> Option<bool>
+    ensures { result ≡ ipv4_contains_spec net_ip prefix_len addr }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    let m = mask_unchecked(prefix_len);
+    Some((addr & m) == (net_ip & m))
+}
+
+/// Exact total number of IPv4 addresses in a `/prefix_len` block (`2^(32 - prefix_len)`),
+/// returning `u64` so `/0` (`4_294_967_296`) never overflows.
+#[total]
+#[inline(always)]
+pub fn ipv4_host_count(prefix_len: u8) -> Option<u64>
+    ensures { result ≡ ipv4_host_count_spec prefix_len }
+{
+    if prefix_len > 32 {
+        return None;
+    }
+    Some(pow2_u64(32 - prefix_len))
+}
+
+/// Return `Some(true)` iff CIDR blocks `ip1/p1` and `ip2/p2` share at least one IPv4 address.
+#[total]
+#[inline(always)]
+pub fn ipv4_overlaps(ip1: u32, p1: u8, ip2: u32, p2: u8) -> Option<bool>
+    ensures { result ≡ ipv4_overlaps_spec ip1 p1 ip2 p2 }
+{
+    if p1 > 32 || p2 > 32 {
+        return None;
+    }
+    let mp = if p1 <= p2 { p1 } else { p2 };
+    let m = mask_unchecked(mp);
+    Some((ip1 & m) == (ip2 & m))
+}
+
+/// Return `Some(true)` iff `sub_ip/sub_p` is wholly contained within `sup_ip/sup_p`.
+#[total]
+#[inline(always)]
+pub fn ipv4_is_subset(sub_ip: u32, sub_p: u8, sup_ip: u32, sup_p: u8) -> Option<bool>
+    ensures { result ≡ ipv4_is_subset_spec sub_ip sub_p sup_ip sup_p }
+{
+    if sub_p > 32 || sup_p > 32 {
+        return None;
+    }
+    let m = mask_unchecked(sup_p);
+    Some(sup_p <= sub_p && (sub_ip & m) == (sup_ip & m))
+}
+
+/// RFC 1918 private IPv4 ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+#[total]
+#[inline(always)]
+pub fn ipv4_is_private(ip: u32) -> bool
+    ensures { result ≡ ipv4_is_private_spec ip }
+{
+    let m8 = mask_unchecked(8);
+    let m12 = mask_unchecked(12);
+    let m16 = mask_unchecked(16);
+    (ip & m8) == ipv4_from_octets(10, 0, 0, 0)
+        || (ip & m12) == ipv4_from_octets(172, 16, 0, 0)
+        || (ip & m16) == ipv4_from_octets(192, 168, 0, 0)
+}
+
+/// RFC 1122 loopback range (`127.0.0.0/8`).
+#[total]
+#[inline(always)]
+pub fn ipv4_is_loopback(ip: u32) -> bool
+    ensures { result ≡ ipv4_is_loopback_spec ip }
+{
+    (ip & mask_unchecked(8)) == ipv4_from_octets(127, 0, 0, 0)
+}
+
+/// RFC 3927 link-local range (`169.254.0.0/16`, including cloud metadata `169.254.169.254`).
+#[total]
+#[inline(always)]
+pub fn ipv4_is_link_local(ip: u32) -> bool
+    ensures { result ≡ ipv4_is_link_local_spec ip }
+{
+    (ip & mask_unchecked(16)) == ipv4_from_octets(169, 254, 0, 0)
+}
+
+#[total]
+#[inline]
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ is_digit_b b }
+{
+    b >= 48 && b <= 57
+}
+
+#[total]
+#[inline]
+fn parse_dec_3(bs: &[u8], start: usize, max_val: u16) -> Option<(u16, usize)>
+    requires { max_val ≤ 255 }
+    ensures { result ≡ parse_dec_3_spec bs.now start max_val }
+{
+    let n = bs.len();
+    if start >= n {
+        return None;
+    }
+    let b0 = bs[start];
+    if !is_digit(b0) {
+        return None;
+    }
+    let d0 = (b0 - 48) as u16;
+    if d0 == 0 {
+        if start + 1 < n && is_digit(bs[start + 1]) {
+            return None;
+        }
+        return Some((0, start + 1));
+    }
+    if start + 1 < n && is_digit(bs[start + 1]) {
+        let v1 = d0 * 10 + ((bs[start + 1] - 48) as u16);
+        if start + 2 < n && is_digit(bs[start + 2]) {
+            let v2 = v1 * 10 + ((bs[start + 2] - 48) as u16);
+            if start + 3 < n && is_digit(bs[start + 3]) {
+                return None;
+            }
+            if v2 <= max_val {
+                Some((v2, start + 3))
+            } else {
+                None
+            }
+        } else if v1 <= max_val {
+            Some((v1, start + 2))
+        } else {
+            None
+        }
+    } else if d0 <= max_val {
+        Some((d0, start + 1))
+    } else {
+        None
+    }
+}
+
+#[total]
+#[inline]
+fn parse_ipv4_at(bs: &[u8], start: usize) -> Option<(u32, usize)>
+    ensures { result ≡ parse_ipv4_at_spec bs.now start }
+{
+    let n = bs.len();
+    let (a, i1) = match parse_dec_3(bs, start, 255) {
+        Some(p) => p,
+        None => return None,
+    };
+    if i1 >= n || bs[i1] != 46 {
+        return None;
+    }
+    let (b, i2) = match parse_dec_3(bs, i1 + 1, 255) {
+        Some(p) => p,
+        None => return None,
+    };
+    if i2 >= n || bs[i2] != 46 {
+        return None;
+    }
+    let (c, i3) = match parse_dec_3(bs, i2 + 1, 255) {
+        Some(p) => p,
+        None => return None,
+    };
+    if i3 >= n || bs[i3] != 46 {
+        return None;
+    }
+    let (d, i4) = match parse_dec_3(bs, i3 + 1, 255) {
+        Some(p) => p,
+        None => return None,
+    };
+    Some((ipv4_from_octets(a as u8, b as u8, c as u8, d as u8), i4))
+}
+
+/// Strict dotted-quad IPv4 parser (`a.b.c.d`).
+/// Rejects leading zeros (`010.0.0.1`), out-of-range octets (`256.0.0.1`), and trailing junk
+/// to prevent CVE-2021-28918 octal-IP SSRF bypasses.
+#[total]
+#[inline]
+pub fn parse_ipv4(s: &[u8]) -> Option<u32>
+    ensures { result ≡ parse_ipv4_spec s.now }
+{
+    match parse_ipv4_at(s, 0) {
+        Some((ip, end)) => {
+            if end == s.len() {
+                Some(ip)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+/// Strict IPv4 CIDR parser (`a.b.c.d/prefix`), returning `(canonical_network_ip, prefix_len)`.
+/// Rejects leading zeros in both octets and prefix length, and rejects `prefix > 32`.
+#[total]
+#[inline]
+pub fn parse_ipv4_cidr(s: &[u8]) -> Option<(u32, u8)>
+    ensures { result ≡ parse_ipv4_cidr_spec s.now }
+{
+    let n = s.len();
+    let (ip, sep) = match parse_ipv4_at(s, 0) {
+        Some(r) => r,
+        None => return None,
+    };
+    if sep >= n || s[sep] != 47 {
+        return None;
+    }
+    let (prefix, end) = match parse_dec_3(s, sep + 1, 32) {
+        Some(p) => p,
+        None => return None,
+    };
+    if end != n {
+        return None;
+    }
+    let p8 = prefix as u8;
+    Some((ip & mask_unchecked(p8), p8))
+}
+
+#[test]
+#[unconfined]
+pub fn test_cidr_math_and_ssrf_safe_parser() {
+    let ip = ipv4_from_octets(192, 168, 1, 42);
+    assert_eq!(ipv4_to_octets(ip), [192, 168, 1, 42]);
+    assert_eq!(ipv4_mask(24), Some(0xFFFF_FF00));
+    assert_eq!(ipv4_mask(0), Some(0));
+    assert_eq!(ipv4_mask(32), Some(0xFFFF_FFFF));
+    assert_eq!(ipv4_mask(33), None);
+
+    assert_eq!(ipv4_network(ip, 24), Some(ipv4_from_octets(192, 168, 1, 0)));
+    assert_eq!(ipv4_broadcast(ip, 24), Some(ipv4_from_octets(192, 168, 1, 255)));
+    assert_eq!(ipv4_contains(ipv4_from_octets(192, 168, 1, 0), 24, ip), Some(true));
+    assert_eq!(ipv4_contains(ipv4_from_octets(192, 168, 2, 0), 24, ip), Some(false));
+    assert_eq!(ipv4_host_count(24), Some(256));
+    assert_eq!(ipv4_host_count(0), Some(4_294_967_296));
+
+    // Overlap & subset
+    let net16 = ipv4_from_octets(10, 20, 0, 0);
+    let net24 = ipv4_from_octets(10, 20, 3, 0);
+    assert_eq!(ipv4_overlaps(net16, 16, net24, 24), Some(true));
+    assert_eq!(ipv4_is_subset(net24, 24, net16, 16), Some(true));
+    assert_eq!(ipv4_is_subset(net16, 16, net24, 24), Some(false));
+
+    // Classification (RFC 1918 / 1122 / 3927)
+    assert!(ipv4_is_private(ip));
+    assert!(ipv4_is_private(ipv4_from_octets(10, 0, 0, 1)));
+    assert!(ipv4_is_private(ipv4_from_octets(172, 16, 5, 1)));
+    assert!(!ipv4_is_private(ipv4_from_octets(172, 32, 0, 1)));
+    assert!(ipv4_is_loopback(ipv4_from_octets(127, 0, 0, 1)));
+    assert!(ipv4_is_link_local(ipv4_from_octets(169, 254, 169, 254)));
+
+    // Strict SSRF-safe parsing (CVE-2021-28918)
+    assert_eq!(parse_ipv4(b"192.168.1.42"), Some(ip));
+    assert_eq!(parse_ipv4(b"0.0.0.0"), Some(0));
+    assert_eq!(parse_ipv4(b"255.255.255.255"), Some(0xFFFF_FFFF));
+    assert_eq!(parse_ipv4(b"0177.0.0.1"), None); // octal SSRF bypass rejected!
+    assert_eq!(parse_ipv4(b"127.00.0.1"), None); // leading zero rejected!
+    assert_eq!(parse_ipv4(b"256.0.0.1"), None);
+    assert_eq!(parse_ipv4(b"1.2.3"), None);
+    assert_eq!(parse_ipv4_cidr(b"10.20.3.42/24"), Some((ipv4_from_octets(10, 20, 3, 0), 24)));
+    assert_eq!(parse_ipv4_cidr(b"0.0.0.0/0"), Some((0, 0)));
+    assert_eq!(parse_ipv4_cidr(b"10.0.0.0/08"), None); // leading zero in prefix rejected!
+    assert_eq!(parse_ipv4_cidr(b"10.0.0.0/33"), None);
+}

@@ -1,0 +1,77 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `rate_limiter`:
+--   1. GCRA (Generic Cell Rate Algorithm) exact integer admission & retry-after math
+--   2. Token Bucket exact monotonic saturating refill & atomic acquisition
+--   3. Sliding Window Counter exact integer weighted admission (zero float drift)
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub MAX_SAFE : ℕ
+MAX_SAFE = 1000000000
+
+abbrev pub min_n : ℕ → ℕ → ℕ
+min_n a b = cond (leb a b) a b
+
+abbrev pub max_n : ℕ → ℕ → ℕ
+max_n a b = cond (leb a b) b a
+
+-- GCRA specification:
+-- `emission_interval >= 1`, `burst >= 1`, `dvl = (burst - 1) * emission_interval`
+-- Given `(em, dvl, tat, now, cost)` with `1 <= cost`:
+--   base = max(now, tat)
+--   inc = cost * em
+--   new_tat = base + inc
+--   limit = now + dvl + em
+--   If `new_tat <= limit`: allowed = true, retry_after = 0, next_tat = new_tat
+--   Else:                  allowed = false, retry_after = new_tat - limit, next_tat = tat
+abbrev pub gcra_check_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Bool × ℕ × ℕ
+gcra_check_spec em dvl tat now cost =
+  cond (eqb cost 0)
+    (true, 0, tat)
+    (let base = max_n now tat in
+     let inc = cost * em in
+     let new_tat = base + inc in
+     let lim = now + dvl + em in
+     cond (leb new_tat lim)
+       (true, 0, new_tat)
+       (false, new_tat - lim, tat))
+
+-- Token Bucket refill:
+-- If `now_tick <= last_tick`: unchanged `(tokens, last_tick)`
+-- Else: `dt = now_tick - last_tick`, `added = dt * refill_per_tick`, `tokens' = min(capacity, tokens + added)`, `last_tick' = now_tick`
+abbrev pub tb_refill_tokens : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+tb_refill_tokens cap rate tokens last_tick now_tick =
+  cond (leb now_tick last_tick)
+    tokens
+    (min_n cap (tokens + (now_tick - last_tick) * rate))
+
+abbrev pub tb_refill_tick : ℕ → ℕ → ℕ
+tb_refill_tick last_tick now_tick = max_n last_tick now_tick
+
+abbrev pub tb_acquire_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool × ℕ × ℕ
+tb_acquire_spec cap rate tokens last_tick now_tick cost =
+  let refilled = tb_refill_tokens cap rate tokens last_tick now_tick in
+  let new_tick = tb_refill_tick last_tick now_tick in
+  cond (leb cost refilled)
+    (true, refilled - cost, new_tick)
+    (false, refilled, new_tick)
+
+-- Sliding Window Counter exact integer weighted rate check:
+-- Rejects invalid parameters (`window_size == 0` or `elapsed > window_size`) with `none`.
+-- Otherwise computes exact integer cross-multiplied weighted count:
+--   `prev_count * (window_size - elapsed) + (curr_count + 1) * window_size <= limit * window_size`
+abbrev pub sliding_window_allow_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Option Bool
+sliding_window_allow_spec prev_count curr_count elapsed window_size limit =
+  cond (eqb window_size 0)
+    none
+    (cond (ltb window_size elapsed)
+      none
+      (some (leb (prev_count * (window_size - elapsed) + (curr_count + 1) * window_size)
+                 (limit * window_size))))

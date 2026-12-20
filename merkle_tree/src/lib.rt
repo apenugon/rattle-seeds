@@ -1,0 +1,273 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** domain-separated SHA-256 binary Merkle tree
+//! (RFC 6962 Certificate Transparency style with anti-malleability odd-node promotion).
+//!
+//! **Verified Together (2):** composes the 100% end-to-end FIPS 180-4 verified
+//! `sha256` (`^0.4.0`) seed from `maraca.dev`. Every public function is proven equal
+//! to its exact mathematical specification in `specs/Lib.antt`. Zero `unsafe`, zero
+//! axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use sha256::digest;
+use std::vec::Vec;
+
+ghost {
+    from Rattle.sha256.specs use sha256_spec
+};
+ghost {
+    from Rattle.merkle_tree.specs use
+        LEAF_PREFIX, NODE_PREFIX, idx_u8, idx_hash, idx_bool,
+        leaf_hash_spec, node_hash_spec, empty_root_spec,
+        ct_diff_go, ct_eq_hash_spec,
+        merkle_level_go, merkle_level_spec,
+        merkle_root_go, merkle_root_spec,
+        proof_root_go, compute_proof_root_spec, verify_inclusion_spec,
+        build_proof_go, build_proof_spec
+};
+
+#[total]
+#[inline]
+fn push_slice(dst: &mut Vec<u8>, src: &[u8])
+    ensures { dst.new ≡ dst.old ++ src.now }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        dst.push(src[i]);
+        i = i + 1;
+    }
+}
+
+/// Domain-separated leaf hash `SHA-256(0x00 || payload)` (RFC 6962 §2.1).
+/// Prevents second-preimage ambiguity between leaves and internal nodes.
+#[total]
+#[inline]
+pub fn leaf_hash(payload: &[u8]) -> [u8; 32]
+    ensures { result ≡ leaf_hash_spec payload.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(1 + payload.len());
+    buf.push(0x00u8);
+    push_slice(&mut buf, payload);
+    digest(buf.as_slice())
+}
+
+/// Domain-separated internal node hash `SHA-256(0x01 || left || right)` (RFC 6962 §2.1).
+#[total]
+#[inline]
+pub fn node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ node_hash_spec left.now right.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(65);
+    buf.push(0x01u8);
+    push_slice(&mut buf, left.as_slice());
+    push_slice(&mut buf, right.as_slice());
+    digest(buf.as_slice())
+}
+
+/// RFC 6962 empty tree root hash `SHA-256([])`.
+#[total]
+#[inline]
+pub fn empty_root() -> [u8; 32]
+    ensures { result ≡ empty_root_spec }
+{
+    let empty: [u8; 0] = [];
+    digest(empty.as_slice())
+}
+
+/// Constant-time 32-byte digest comparison (no early exit).
+#[total]
+#[inline]
+pub fn ct_eq_hash(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures { result ≡ ct_eq_hash_spec a.now b.now }
+{
+    let mut acc: u8 = 0;
+    let mut i: usize = 0;
+    while i < 32 {
+        acc = acc | (a[i] ^ b[i]);
+        i = i + 1;
+    }
+    acc == 0
+}
+
+/// Compute one parent layer of a Merkle tree from `nodes`: pairs `(2k, 2k+1)` with
+/// `node_hash` and promotes an unpaired trailing odd node unchanged (anti-CVE-2012-2459).
+#[total]
+#[inline]
+pub fn merkle_level(nodes: &[[u8; 32]]) -> Vec<[u8; 32]>
+    requires { length nodes.now < 1000000000 }
+    ensures { (result ≡ merkle_level_spec nodes.now) × (length result ≡ (length nodes.now + 1) / 2) }
+{
+    let n = nodes.len();
+    let pairs = (n + 1) / 2;
+    let mut out: Vec<[u8; 32]> = Vec::with_capacity(pairs);
+    let mut i: usize = 0;
+    let mut rem: usize = pairs;
+    while rem > 0 {
+        if i + 1 < n {
+            out.push(node_hash(&nodes[i], &nodes[i + 1]));
+            i = i + 2;
+        } else {
+            out.push(nodes[i]);
+            return out;
+        }
+        rem = rem - 1;
+    }
+    out
+}
+
+/// Compute the Merkle root of `leaves`.
+/// Returns `empty_root()` for empty input, `leaves[0]` for a single leaf, and iteratively
+/// hashes pairs up to the single root otherwise.
+#[total]
+#[inline]
+pub fn merkle_root(leaves: &[[u8; 32]]) -> [u8; 32]
+    requires { length leaves.now < 1000000000 }
+    ensures { result ≡ merkle_root_spec leaves.now }
+{
+    let n = leaves.len();
+    if n == 0 {
+        return empty_root();
+    }
+    let mut cur: Vec<[u8; 32]> = Vec::with_capacity(n);
+    let mut k: usize = 0;
+    while k < n {
+        cur.push(leaves[k]);
+        k = k + 1;
+    }
+    let mut rem: usize = n;
+    while rem > 0 {
+        if cur.len() > 1 {
+            cur = merkle_level(cur.as_slice());
+        } else {
+            return cur[0];
+        }
+        rem = rem - 1;
+    }
+    cur[0]
+}
+
+/// Fold an inclusion proof `(siblings, is_right)` upward from `leaf` to its implied root.
+/// `is_right[i] == true` means `siblings[i]` is the RIGHT child (`node_hash(cur, sib)`);
+/// `is_right[i] == false` means `siblings[i]` is the LEFT child (`node_hash(sib, cur)`).
+#[total]
+#[inline]
+pub fn compute_proof_root(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    is_right: &[bool],
+) -> [u8; 32]
+    requires { length siblings.now ≡ length is_right.now }
+    ensures { result ≡ compute_proof_root_spec leaf.now siblings.now is_right.now }
+{
+    let n = siblings.len();
+    let mut cur: [u8; 32] = *leaf;
+    let mut i: usize = 0;
+    while i < n {
+        if is_right[i] {
+            cur = node_hash(&cur, &siblings[i]);
+        } else {
+            cur = node_hash(&siblings[i], &cur);
+        }
+        i = i + 1;
+    }
+    cur
+}
+
+/// Constant-time Merkle inclusion proof verification against `expected_root`.
+#[total]
+#[inline]
+pub fn verify_inclusion(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    is_right: &[bool],
+    expected_root: &[u8; 32],
+) -> bool
+    ensures { result ≡ verify_inclusion_spec leaf.now siblings.now is_right.now expected_root.now }
+{
+    if siblings.len() != is_right.len() {
+        return false;
+    }
+    let computed = compute_proof_root(leaf, siblings, is_right);
+    ct_eq_hash(&computed, expected_root)
+}
+
+/// Construct an inclusion proof `(siblings, is_right)` for leaf at `index` in `leaves`.
+/// Returns `None` iff `index >= leaves.len()`.
+#[total]
+#[inline]
+pub fn build_proof(
+    leaves: &[[u8; 32]],
+    index: usize,
+) -> Option<(Vec<[u8; 32]>, Vec<bool>)>
+    requires { length leaves.now < 1000000000 }
+    ensures { result ≡ build_proof_spec leaves.now index }
+{
+    let n = leaves.len();
+    if index >= n {
+        return None;
+    }
+    let mut cur: Vec<[u8; 32]> = Vec::with_capacity(n);
+    let mut k: usize = 0;
+    while k < n {
+        cur.push(leaves[k]);
+        k = k + 1;
+    }
+    let mut idx = index;
+    let mut sibs: Vec<[u8; 32]> = Vec::new();
+    let mut dirs: Vec<bool> = Vec::new();
+    let mut rem: usize = n;
+    while rem > 0 {
+        if cur.len() > 1 {
+            let is_even = (idx % 2) == 0;
+            let sib_idx = if is_even { idx + 1 } else { idx - 1 };
+            if sib_idx < cur.len() {
+                sibs.push(cur[sib_idx]);
+                dirs.push(is_even);
+            }
+            cur = merkle_level(cur.as_slice());
+            idx = idx / 2;
+        } else {
+            return Some((sibs, dirs));
+        }
+        rem = rem - 1;
+    }
+    Some((sibs, dirs))
+}
+
+#[test]
+#[unconfined]
+pub fn test_merkle_tree_and_inclusion_proofs() {
+    // Empty root = SHA-256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    let er = empty_root();
+    assert_eq!(er[0], 0xe3);
+    assert_eq!(er[1], 0xb0);
+    assert_eq!(er[31], 0x55);
+    assert!(ct_eq_hash(&merkle_root(&[]), &er));
+
+    // Domain separation: leaf_hash(a || b) != node_hash(a, b)
+    let l0 = leaf_hash(b"tx0");
+    let l1 = leaf_hash(b"tx1");
+    let l2 = leaf_hash(b"tx2");
+    let l3 = leaf_hash(b"tx3");
+    let l4 = leaf_hash(b"tx4");
+    let n01 = node_hash(&l0, &l1);
+    let mut concat: Vec<u8> = Vec::new();
+    concat.extend_from_slice(&l0);
+    concat.extend_from_slice(&l1);
+    assert!(!ct_eq_hash(&leaf_hash(concat.as_slice()), &n01));
+
+    // 5-leaf (odd count!) tree: verify every leaf's inclusion proof against merkle_root
+    let leaves = [l0, l1, l2, l3, l4];
+    let root = merkle_root(&leaves);
+    for i in 0..5usize {
+        let (sibs, dirs) = build_proof(&leaves, i).unwrap();
+        assert!(verify_inclusion(&leaves[i], sibs.as_slice(), dirs.as_slice(), &root));
+        // Tampered leaf must fail verification
+        let bad = leaf_hash(b"tampered");
+        assert!(!verify_inclusion(&bad, sibs.as_slice(), dirs.as_slice(), &root));
+    }
+    assert_eq!(build_proof(&leaves, 5), None);
+}

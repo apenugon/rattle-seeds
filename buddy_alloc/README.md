@@ -1,60 +1,62 @@
 # buddy_alloc
 
-Formally verified O(log N) binary buddy physical page-frame allocator with alignment and bounds proofs.
+Formally verified O(log N) binary buddy physical page-frame allocator with proved alignment, bounds, and double-free defenses — zero dependencies.
 
-```
+| | |
+|---|---|
+| Verification | **Partial (safety invariants)** — every public function proved with real AnTT contracts: `alloc`/`dealloc` success implies `ValidBlock` (natural alignment + in-bounds), `buddy_index` exact XOR semantics. No full functional spec equality. Zero axioms, zero proof holes |
+| Axioms / proof holes | **0 / 0** (`maraca shake`: VERIFIED ✔) |
+| Runtime | zero `unsafe`, zero panics (`#[total]`), zero dependencies |
+
+## Install
+
+```sh
 maraca add buddy_alloc
 ```
 
-Part of [rattle-seeds](https://github.com/apenugon/rattle-seeds): zero-overhead, `#[total]` Rattle seeds
-for OS kernels, hypervisors, bootloaders, and device drivers, with every public function
-machine-checked in AnTT (`0` axioms, `0` proof holes).
-
-## Use cases
-
-- Kernel physical page managers: order-indexed PFN allocation up to 2^20 pages (4 GiB).
-- Huge-page backing: order 9 (2 MiB) and order 18 (1 GiB) contiguous blocks.
-- Bootloaders: early physical memory carve-outs before the main allocator exists.
-- Hypervisors / VMMs: guest RAM slot allocation with alignment guarantees.
-
-## Public API
-
-| Item | Description |
-| --- | --- |
-| `MAX_ORDER: usize` | maximum order (20 → up to 1M pages) |
-| `Error` | `InvalidCapacity`, `InvalidOrder`, `UnalignedBlock`, `OutOfBounds`, `DoubleFree` |
-| `buddy_index(pfn, order) -> usize` | O(1) buddy lookup `pfn ^ (1 << order)` |
-| `BuddyAllocator { … }` | implicit binary tree + per-order free lists |
-| `BuddyAllocator::new(max_order)` | manage `2^max_order` pages |
-| `total_pages` / `free_pages` / `used_pages` | accounting queries |
-| `alloc(order) -> Option<usize>` | allocate aligned `2^order` block in O(log N) |
-| `dealloc(pfn, order) -> Result<(), Error>` | free + coalesce free buddies in O(log N) |
-| `is_allocated(pfn, order) -> bool` | live-block query |
-
-## Formal verification guarantees
-
-AnTT specifications live in `specs/Lib.antt` (`MaxOrder`, `ValidOrder`, `ValidBlock`,
-`buddy_spec`); every public function is verified:
-
-- `alloc` ensures `order ≤ max_order ∧ ValidBlock total_pages pfn order`, i.e. the returned PFN
-  is naturally aligned (`pfn % 2^order ≡ 0`) and in bounds (`pfn + 2^order ≤ total`).
-- `dealloc` ensures the same `ValidBlock` invariant on success and rejects double frees.
-- `buddy_index` ensures exact `bit_xor pfn (2^order)` buddy semantics.
-- Accounting: `used_pages + free_pages ≤ total_pages`.
-
-**100% of public functions functionally verified — `0` axioms, `0` proof holes, zero panics.**
-
-## Quick usage
-
-```rust
-let mut ba = BuddyAllocator::new(10).unwrap(); // 1024 pages
-let pfn = ba.alloc(0).unwrap();                // one 4 KiB page
-let b = ba.alloc(0).unwrap();
-assert_eq!(buddy_index(pfn, 0), b);            // pfn and its buddy
-ba.dealloc(pfn, 0).unwrap();
-assert_eq!(ba.dealloc(pfn, 0), Err(Error::DoubleFree));
+```toml
+[dependencies]
+buddy_alloc = "0.1.0"
 ```
 
-## License
+## Proven API (`specs/Lib.antt`)
 
-Apache-2.0. See [LICENSE](LICENSE).
+Specs pin `MaxOrder = 20`, `ValidOrder o = o ≤ MaxOrder`, and `ValidBlock total pfn order = (pfn % 2^order ≡ 0) × (pfn + 2^order ≤ total)`.
+
+| Function | Proven property |
+|---|---|
+| `buddy_index(pfn, order)` | equals `buddy_spec`: exact `pfn ⊕ 2^order` buddy XOR |
+| `BuddyAllocator::new(max_order)` | manages exactly `2^max_order` pages; `Err` on invalid capacity |
+| `total_pages` / `free_pages` / `used_pages` | accounting: `used + free ≤ total` |
+| `alloc(order)` | `Some(pfn)` ⇒ `order ≤ max_order ∧ ValidBlock total_pages pfn order` — PFN naturally aligned and in bounds, split in O(log N) |
+| `dealloc(pfn, order)` | `Ok` ⇒ same `ValidBlock` invariant holds post-coalesce; `Err` tags `InvalidOrder` / `UnalignedBlock` / `OutOfBounds` / `DoubleFree` / `InvalidCapacity` |
+| `is_allocated(pfn, order)` | `true` ⇒ `ValidBlock` invariant on the current state |
+
+## Usage
+
+```rust
+use buddy_alloc::{buddy_index, BuddyAllocator, Error};
+
+let mut ba = BuddyAllocator::new(10).unwrap();   // 1024 pages
+assert_eq!(ba.total_pages(), 1024);
+
+let a = ba.alloc(0).unwrap();                    // one 4 KiB page
+let b = ba.alloc(0).unwrap();
+assert_eq!(buddy_index(a, 0), b);                // exact buddy pair
+assert_eq!(ba.free_pages(), 1022);
+
+ba.dealloc(a, 0).unwrap();
+assert_eq!(ba.dealloc(a, 0), Err(Error::DoubleFree));
+ba.dealloc(b, 0).unwrap();
+assert_eq!(ba.free_pages(), 1024);
+
+let full = ba.alloc(10).unwrap();                // whole address space
+assert_eq!(ba.free_pages(), 0);
+assert!(ba.alloc(0).is_none());
+```
+
+## Verify
+
+```sh
+maraca shake --brief               # VERIFIED ✔ — 0 axioms, 0 proof holes
+```

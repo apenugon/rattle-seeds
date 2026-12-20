@@ -1,0 +1,294 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** zero-allocation integer rate limiters:
+//! - **GCRA** (Generic Cell Rate Algorithm — exact nanosecond TAT & retry-after)
+//! - **Token Bucket** (exact monotonic saturating refill & atomic acquisition)
+//! - **Sliding Window Counter** (exact integer cross-multiplied weighted admission)
+//!
+//! Zero floating-point drift, zero heap allocation, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.rate_limiter.specs use
+        MAX_SAFE, min_n, max_n,
+        gcra_check_spec, tb_refill_tokens, tb_refill_tick, tb_acquire_spec,
+        sliding_window_allow_spec
+};
+
+/// Generic Cell Rate Algorithm (GCRA) leaky-bucket-as-a-meter rate limiter.
+/// All time values are exact integer units (e.g., nanoseconds or microseconds).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct GcraLimiter {
+    emission_interval: u64,
+    delay_variation_limit: u64,
+    tat: u64,
+}
+
+impl GcraLimiter {
+    /// Create a GCRA limiter allowing `1` unit per `emission_interval` with burst size `burst_capacity`.
+    /// Returns `None` iff `emission_interval == 0`, `burst_capacity == 0`, or values exceed safe bounds.
+    #[total]
+    #[inline]
+    pub fn new(emission_interval: u64, burst_capacity: u64) -> Option<GcraLimiter>
+        ensures {
+            elim result [
+              | None ↦ (emission_interval ≡ 0) ⊎ (burst_capacity ≡ 0) ⊎ (MAX_SAFE < emission_interval) ⊎ (MAX_SAFE < burst_capacity)
+              | Some g ↦
+                  (1 ≤ emission_interval) × (emission_interval ≤ MAX_SAFE)
+                  × (1 ≤ burst_capacity) × (burst_capacity ≤ MAX_SAFE)
+                  × (g.emission_interval ≡ emission_interval)
+                  × (g.delay_variation_limit ≡ (burst_capacity - 1) * emission_interval)
+                  × (g.tat ≡ 0)
+            ]
+        }
+    {
+        if emission_interval == 0
+            || burst_capacity == 0
+            || emission_interval > 1_000_000_000
+            || burst_capacity > 1_000_000_000
+        {
+            return None;
+        }
+        Some(GcraLimiter {
+            emission_interval,
+            delay_variation_limit: (burst_capacity - 1) * emission_interval,
+            tat: 0,
+        })
+    }
+
+    /// Current Theoretical Arrival Time (TAT).
+    #[total]
+    #[inline(always)]
+    pub fn tat(&self) -> u64
+        ensures { result ≡ self.now.tat }
+    {
+        self.tat
+    }
+
+    /// Reset TAT back to `0`.
+    #[total]
+    #[inline(always)]
+    pub fn reset(&mut self)
+        ensures {
+            (self.new.emission_interval ≡ self.old.emission_interval)
+            × (self.new.delay_variation_limit ≡ self.old.delay_variation_limit)
+            × (self.new.tat ≡ 0)
+        }
+    {
+        self.tat = 0;
+    }
+
+    /// Check whether a request of `cost` units at timestamp `now` is admitted.
+    /// Returns `(true, 0)` and advances TAT when admitted; returns `(false, retry_after)`
+    /// leaving TAT unchanged when rate-limited.
+    #[total]
+    #[inline]
+    pub fn check_and_update(&mut self, now: u64, cost: u64) -> (bool, u64)
+        requires { self.old.emission_interval ≤ MAX_SAFE }
+        requires { self.old.delay_variation_limit ≤ MAX_SAFE * MAX_SAFE }
+        requires { now ≤ MAX_SAFE * MAX_SAFE }
+        requires { self.old.tat ≤ MAX_SAFE * MAX_SAFE }
+        requires { cost ≤ MAX_SAFE }
+        ensures {
+            let r = gcra_check_spec self.old.emission_interval self.old.delay_variation_limit self.old.tat now cost in
+            (result.0 ≡ r.0)
+            × (result.1 ≡ r.1)
+            × (self.new.tat ≡ r.2)
+            × (self.new.emission_interval ≡ self.old.emission_interval)
+            × (self.new.delay_variation_limit ≡ self.old.delay_variation_limit)
+        }
+    {
+        if cost == 0 {
+            return (true, 0);
+        }
+        let base = if now < self.tat { self.tat } else { now };
+        let inc = cost * self.emission_interval;
+        let new_tat = base + inc;
+        let lim = now + self.delay_variation_limit + self.emission_interval;
+        if new_tat <= lim {
+            self.tat = new_tat;
+            (true, 0)
+        } else {
+            (false, new_tat - lim)
+        }
+    }
+}
+
+/// Exact integer Token Bucket rate limiter with monotonic saturating refill.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct TokenBucket {
+    capacity: u64,
+    refill_per_tick: u64,
+    tokens: u64,
+    last_tick: u64,
+}
+
+impl TokenBucket {
+    /// Construct a full Token Bucket at `initial_tick`.
+    /// Returns `None` iff `capacity == 0` or `capacity`/`refill_per_tick` exceed safe bounds.
+    #[total]
+    #[inline]
+    pub fn new(capacity: u64, refill_per_tick: u64, initial_tick: u64) -> Option<TokenBucket>
+        ensures {
+            elim result [
+              | None ↦ (capacity ≡ 0) ⊎ (MAX_SAFE < capacity) ⊎ (MAX_SAFE < refill_per_tick)
+              | Some tb ↦
+                  (1 ≤ capacity) × (capacity ≤ MAX_SAFE)
+                  × (refill_per_tick ≤ MAX_SAFE)
+                  × (tb.capacity ≡ capacity)
+                  × (tb.refill_per_tick ≡ refill_per_tick)
+                  × (tb.tokens ≡ capacity)
+                  × (tb.last_tick ≡ initial_tick)
+            ]
+        }
+    {
+        if capacity == 0 || capacity > 1_000_000_000 || refill_per_tick > 1_000_000_000 {
+            return None;
+        }
+        Some(TokenBucket {
+            capacity,
+            refill_per_tick,
+            tokens: capacity,
+            last_tick: initial_tick,
+        })
+    }
+
+    /// Currently available tokens (before next refill).
+    #[total]
+    #[inline(always)]
+    pub fn available(&self) -> u64
+        ensures { result ≡ self.now.tokens }
+    {
+        self.tokens
+    }
+
+    /// Maximum bucket capacity.
+    #[total]
+    #[inline(always)]
+    pub fn capacity(&self) -> u64
+        ensures { result ≡ self.now.capacity }
+    {
+        self.capacity
+    }
+
+    /// Monotonically refill tokens up to `capacity` at `now_tick`.
+    /// Timestamps `<= last_tick` are safely ignored without going backward.
+    #[total]
+    #[inline]
+    pub fn refill(&mut self, now_tick: u64)
+        requires { self.old.capacity ≤ MAX_SAFE }
+        requires { self.old.refill_per_tick ≤ MAX_SAFE }
+        requires { self.old.tokens ≤ self.old.capacity }
+        requires { now_tick ≤ self.old.last_tick + MAX_SAFE }
+        ensures {
+            (self.new.tokens ≡ tb_refill_tokens self.old.capacity self.old.refill_per_tick self.old.tokens self.old.last_tick now_tick)
+            × (self.new.last_tick ≡ tb_refill_tick self.old.last_tick now_tick)
+            × (self.new.capacity ≡ self.old.capacity)
+            × (self.new.refill_per_tick ≡ self.old.refill_per_tick)
+            × (self.new.tokens ≤ self.new.capacity)
+        }
+    {
+        if now_tick <= self.last_tick {
+            return;
+        }
+        let dt = now_tick - self.last_tick;
+        let added = dt * self.refill_per_tick;
+        let sum = self.tokens + added;
+        self.tokens = if self.capacity <= sum { self.capacity } else { sum };
+        self.last_tick = now_tick;
+    }
+
+    /// Refill at `now_tick` and atomically consume `cost` tokens if available.
+    #[total]
+    #[inline]
+    pub fn try_acquire(&mut self, now_tick: u64, cost: u64) -> bool
+        requires { self.old.capacity ≤ MAX_SAFE }
+        requires { self.old.refill_per_tick ≤ MAX_SAFE }
+        requires { self.old.tokens ≤ self.old.capacity }
+        requires { now_tick ≤ self.old.last_tick + MAX_SAFE }
+        ensures {
+            let r = tb_acquire_spec self.old.capacity self.old.refill_per_tick self.old.tokens self.old.last_tick now_tick cost in
+            (result ≡ r.0)
+            × (self.new.tokens ≡ r.1)
+            × (self.new.last_tick ≡ r.2)
+            × (self.new.capacity ≡ self.old.capacity)
+            × (self.new.refill_per_tick ≡ self.old.refill_per_tick)
+            × (self.new.tokens ≤ self.new.capacity)
+        }
+    {
+        self.refill(now_tick);
+        if cost <= self.tokens {
+            self.tokens = self.tokens - cost;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Exact integer Sliding Window Counter admission check (zero floating-point error).
+/// Returns `None` iff `window_size == 0` or `elapsed > window_size`.
+#[total]
+#[inline]
+pub fn sliding_window_allow(
+    prev_count: u64,
+    curr_count: u64,
+    elapsed: u64,
+    window_size: u64,
+    limit: u64,
+) -> Option<bool>
+    requires { prev_count ≤ MAX_SAFE }
+    requires { curr_count ≤ MAX_SAFE }
+    requires { window_size ≤ MAX_SAFE }
+    requires { limit ≤ MAX_SAFE }
+    ensures { result ≡ sliding_window_allow_spec prev_count curr_count elapsed window_size limit }
+{
+    if window_size == 0 || elapsed > window_size {
+        return None;
+    }
+    let lhs = prev_count * (window_size - elapsed) + (curr_count + 1) * window_size;
+    let rhs = limit * window_size;
+    Some(lhs <= rhs)
+}
+
+#[test]
+#[unconfined]
+pub fn test_gcra_token_bucket_and_sliding_window() {
+    // GCRA: 1 req per 100ms, burst of 3 -> dvl = 200ms
+    let mut g = GcraLimiter::new(100, 3).unwrap();
+    assert_eq!(g.check_and_update(1000, 1), (true, 0)); // tat=1100
+    assert_eq!(g.check_and_update(1000, 1), (true, 0)); // tat=1200
+    assert_eq!(g.check_and_update(1000, 1), (true, 0)); // tat=1300 (limit=1300)
+    // 4th immediate request rejected, retry after 100ms!
+    assert_eq!(g.check_and_update(1000, 1), (false, 100));
+    assert_eq!(g.tat(), 1300);
+    // At t=1100, admitted!
+    assert_eq!(g.check_and_update(1100, 1), (true, 0));
+    g.reset();
+    assert_eq!(g.tat(), 0);
+
+    // Token Bucket: cap=10, refill=2/tick
+    let mut tb = TokenBucket::new(10, 2, 0).unwrap();
+    assert_eq!(tb.capacity(), 10);
+    assert!(tb.try_acquire(0, 7));
+    assert_eq!(tb.available(), 3);
+    assert!(!tb.try_acquire(0, 5));
+    assert_eq!(tb.available(), 3);
+    // 2 ticks later -> +4 tokens = 7 available
+    assert!(tb.try_acquire(2, 7));
+    assert_eq!(tb.available(), 0);
+    // Huge tick jump caps cleanly at capacity=10
+    tb.refill(100);
+    assert_eq!(tb.available(), 10);
+
+    // Sliding Window Counter: window=100, limit=10, prev=8, curr=5, elapsed=50
+    // weighted = 8 * 0.5 + (5 + 1) = 10 <= 10 -> allowed!
+    assert_eq!(sliding_window_allow(8, 5, 50, 100, 10), Some(true));
+    // curr=6 -> weighted = 4 + 7 = 11 > 10 -> rejected!
+    assert_eq!(sliding_window_allow(8, 6, 50, 100, 10), Some(false));
+    assert_eq!(sliding_window_allow(8, 5, 101, 100, 10), None);
+    assert_eq!(sliding_window_allow(8, 5, 0, 0, 10), None);
+}

@@ -4,154 +4,164 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ
-from std.List use List, [], ◌∷◌, ◌++◌
-from std.Path use ◌≡◌, refl
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cbor.crate.needs use
+    push_slice-loop-i-init-goal,
+    push_slice-loop-i-preserved-goal,
+    push_slice-returns-goal,
+    decode_bytes-loop-i-init-goal,
+    decode_bytes-loop-i-preserved-goal,
+    validate_cbor-returns-then-need-eq0-goal,
+    validate_cbor-returns-in-None-goal,
+    validate_cbor-returns-then-arg-avail-goal,
+    validate_cbor-returns-then-arg-avail-2-goal,
+    validate_cbor-returns-then-need-n-goal,
+    validate_cbor-returns-then-arg-avail-3-goal,
+    validate_cbor-returns-then-need-n-2-goal,
+    validate_cbor-returns-then-arg-gt23-goal,
+    validate_cbor-loop-rem-preserved-goal,
+    validate_cbor-returns-goal
+from Rattle.cbor.specs use idx_u8, take_range, decode_head_spec, validate_go
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.cbor.specs use
-    cbor_head_spec, cbor_decode_head_spec,
-    cbor_decode_uint_spec, cbor_decode_bool_spec, cbor_decode_bytes_spec
-from Rattle.cbor.crate.needs {𝓁} use
-    append_slice-loop-rest-preserved-goal,
-    append_slice-returns-goal,
-    encode_head-returns-goal,
-    decode_head-returns-then-is_empty-goal,
-    decode_head-returns-then-ai-lt24-goal,
-    decode_head-returns-then-len-lt1-goal,
-    decode_head-returns-then-v-lt24-goal,
-    decode_head-returns-then-ai-eq24-goal,
-    decode_head-returns-then-len-lt2-goal,
-    decode_head-returns-then-v-lt256-goal,
-    decode_head-returns-then-ai-eq25-goal,
-    decode_head-returns-then-len-lt4-goal,
-    decode_head-returns-then-v-lt65536-goal,
-    decode_head-returns-then-ai-eq26-goal,
-    decode_head-returns-then-len-lt8-goal,
-    decode_head-returns-then-v-lt4294967296-goal,
-    decode_head-returns-then-ai-eq27-goal,
-    decode_head-returns-goal,
-    decode_uint-returns-in-Err-goal,
-    decode_uint-returns-then-major-ne0-goal,
-    decode_uint-returns-goal,
-    decode_bool-returns-then-is_empty-goal,
-    decode_bool-returns-goal,
-    decode_bytes-returns-in-Err-goal,
-    decode_bytes-returns-then-major-ne2-goal,
-    decode_bytes-returns-then-arg-avail-goal,
-    decode_bytes-returns-goal
 
-list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
-list_append_nil [] = refl
-list_append_nil (x ∷ xs) = λ i. x ∷ (list_append_nil xs) i
+append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
 
-list_append_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
-list_append_assoc [] ys zs = refl
-list_append_assoc (x ∷ xs) ys zs = λ i. x ∷ (list_append_assoc xs ys zs) i
+append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
 
-pub append_slice-loop-rest-preserved : append_slice-loop-rest-preserved-goal
-append_slice-loop-rest-preserved known =
-  grind (default_tactic, list_append_assoc known.loop-rest.out (known.element-rest.value ∷ []) known.index-rest.result.now)
+take_range_snoc : (bs : List ℕ) (start k : ℕ)
+  → take_range bs start (k + 1) ≡ take_range bs start k ++ (idx_u8 bs (start + k) ∷ [])
+unfolding take_range
+take_range_snoc bs start zero = grind
+take_range_snoc bs start (suc k) =
+  let ih = take_range_snoc bs (start + 1) k in
+  grind only (ih)
 
-pub append_slice-returns : append_slice-returns-goal
-append_slice-returns known =
-  grind (default_tactic, list_append_nil known.loop-rest.out)
+take_range_cons : (x : ℕ) (xs : List ℕ) (start k : ℕ)
+  → take_range (x ∷ xs) (start + 1) k ≡ take_range xs start k
+unfolding take_range
+take_range_cons _ _ _ zero = refl
+take_range_cons x xs start (suc k) = grind only (take_range_cons x xs (start + 1) k)
 
-pub encode_head-returns : encode_head-returns-goal
-unfolding cbor_head_spec
-encode_head-returns known = grind (default_tactic, list_append_assoc)
+take_range_all : (xs : List ℕ) → take_range xs 0 (length xs) ≡ xs
+unfolding take_range
+take_range_all [] = refl
+take_range_all (x ∷ xs) =
+  let hc = take_range_cons x xs 0 (length xs) in
+  let ih = take_range_all xs in
+  grind only (hc, ih)
 
-pub decode_head-returns-then-is_empty : decode_head-returns-then-is_empty-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-is_empty known = grind default_tactic
+validate_step : (bs : List ℕ) (p need rem : ℕ) → 0 < rem
+  → validate_go bs p need rem ≡
+      cond (eqb need 0)
+        (eqb p (length bs))
+        (elim (decode_head_spec bs p) [
+          | none ↦ false
+          | some h ↦
+              let m = h.0 in
+              let arg = h.1 in
+              let np = h.2 in
+              let n = length bs in
+              cond (eqb m 0 || eqb m 1)
+                (validate_go bs np (need - 1) (rem - 1))
+                (cond (eqb m 2 || eqb m 3)
+                  (cond (leb arg (n - np))
+                    (validate_go bs (np + arg) (need - 1) (rem - 1))
+                    false)
+                  (cond (eqb m 4)
+                    (cond (leb arg (n - np) && leb (need - 1 + arg) n)
+                      (validate_go bs np (need - 1 + arg) (rem - 1))
+                      false)
+                    (cond (eqb m 5)
+                      (cond (leb (2 * arg) (n - np) && leb (need - 1 + 2 * arg) n)
+                        (validate_go bs np (need - 1 + 2 * arg) (rem - 1))
+                        false)
+                      (cond (eqb m 6)
+                        (validate_go bs np need (rem - 1))
+                        (cond (leb 20 arg && leb arg 23)
+                          (validate_go bs np (need - 1) (rem - 1))
+                          false)))))
+        ])
+unfolding validate_go
+validate_step _ _ _ zero h = absurd (grind only h)
+validate_step _ _ _ (suc _) _ = grind
 
-pub decode_head-returns-then-ai-lt24 : decode_head-returns-then-ai-lt24-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-ai-lt24 known = grind default_tactic
+pub push_slice-loop-i-init : push_slice-loop-i-init-goal {𝓁}
+unfolding take_range
+push_slice-loop-i-init known = grind (append_nil known.args.dst.old)
 
-pub decode_head-returns-then-len-lt1 : decode_head-returns-then-len-lt1-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-len-lt1 known = grind default_tactic
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal {𝓁}
+push_slice-loop-i-preserved known =
+  let hs = take_range_snoc known.args.src.now 0 known.loop-i.i in
+  let ha = append_assoc known.args.dst.old (take_range known.args.src.now 0 known.loop-i.i) (known.element-src.value ∷ []) in
+  grind (hs, ha)
 
-pub decode_head-returns-then-v-lt24 : decode_head-returns-then-v-lt24-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-v-lt24 known = grind default_tactic
+pub push_slice-returns : push_slice-returns-goal {𝓁}
+push_slice-returns known = grind (take_range_all known.args.src.now)
 
-pub decode_head-returns-then-ai-eq24 : decode_head-returns-then-ai-eq24-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-ai-eq24 known = grind default_tactic
+pub decode_bytes-loop-i-init : decode_bytes-loop-i-init-goal {𝓁}
+unfolding take_range
+decode_bytes-loop-i-init known = grind
 
-pub decode_head-returns-then-len-lt2 : decode_head-returns-then-len-lt2-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-len-lt2 known = grind default_tactic
+pub decode_bytes-loop-i-preserved : decode_bytes-loop-i-preserved-goal {𝓁}
+decode_bytes-loop-i-preserved known =
+  let hs = take_range_snoc known.args.bs.now known.in-Some.field-0.2 known.loop-i.i in
+  grind (hs)
 
-pub decode_head-returns-then-v-lt256 : decode_head-returns-then-v-lt256-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-v-lt256 known = grind default_tactic
+pub validate_cbor-returns-then-need-eq0 : validate_cbor-returns-then-need-eq0-goal {𝓁}
+validate_cbor-returns-then-need-eq0 known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-ai-eq25 : decode_head-returns-then-ai-eq25-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-ai-eq25 known = grind default_tactic
+pub validate_cbor-returns-in-None : validate_cbor-returns-in-None-goal {𝓁}
+validate_cbor-returns-in-None known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-len-lt4 : decode_head-returns-then-len-lt4-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-len-lt4 known = grind default_tactic
+pub validate_cbor-returns-then-arg-avail : validate_cbor-returns-then-arg-avail-goal {𝓁}
+validate_cbor-returns-then-arg-avail known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-v-lt65536 : decode_head-returns-then-v-lt65536-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-v-lt65536 known = grind default_tactic
+pub validate_cbor-returns-then-arg-avail-2 : validate_cbor-returns-then-arg-avail-2-goal {𝓁}
+validate_cbor-returns-then-arg-avail-2 known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-ai-eq26 : decode_head-returns-then-ai-eq26-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-ai-eq26 known = grind default_tactic
+pub validate_cbor-returns-then-need-n : validate_cbor-returns-then-need-n-goal {𝓁}
+validate_cbor-returns-then-need-n known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-len-lt8 : decode_head-returns-then-len-lt8-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-len-lt8 known = grind default_tactic
+pub validate_cbor-returns-then-arg-avail-3 : validate_cbor-returns-then-arg-avail-3-goal {𝓁}
+validate_cbor-returns-then-arg-avail-3 known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-v-lt4294967296 : decode_head-returns-then-v-lt4294967296-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-v-lt4294967296 known = grind default_tactic
+pub validate_cbor-returns-then-need-n-2 : validate_cbor-returns-then-need-n-2-goal {𝓁}
+validate_cbor-returns-then-need-n-2 known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns-then-ai-eq27 : decode_head-returns-then-ai-eq27-goal
-unfolding cbor_decode_head_spec
-decode_head-returns-then-ai-eq27 known = grind default_tactic
+pub validate_cbor-returns-then-arg-gt23 : validate_cbor-returns-then-arg-gt23-goal {𝓁}
+validate_cbor-returns-then-arg-gt23 known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_head-returns : decode_head-returns-goal
-unfolding cbor_decode_head_spec
-decode_head-returns known = grind default_tactic
+pub validate_cbor-loop-rem-preserved : validate_cbor-loop-rem-preserved-goal {𝓁}
+validate_cbor-loop-rem-preserved known =
+  let hs = validate_step known.args.bs.now known.loop-rem.pos known.loop-rem.need known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub decode_uint-returns-in-Err : decode_uint-returns-in-Err-goal
-unfolding cbor_decode_uint_spec
-decode_uint-returns-in-Err known = grind default_tactic
-
-pub decode_uint-returns-then-major-ne0 : decode_uint-returns-then-major-ne0-goal
-unfolding cbor_decode_uint_spec
-decode_uint-returns-then-major-ne0 known = grind default_tactic
-
-pub decode_uint-returns : decode_uint-returns-goal
-unfolding cbor_decode_uint_spec
-decode_uint-returns known = grind default_tactic
-
-pub decode_bool-returns-then-is_empty : decode_bool-returns-then-is_empty-goal
-unfolding cbor_decode_bool_spec
-decode_bool-returns-then-is_empty known = grind default_tactic
-
-pub decode_bool-returns : decode_bool-returns-goal
-unfolding cbor_decode_bool_spec
-decode_bool-returns known = grind default_tactic
-
-pub decode_bytes-returns-in-Err : decode_bytes-returns-in-Err-goal
-unfolding cbor_decode_bytes_spec
-decode_bytes-returns-in-Err known = grind default_tactic
-
-pub decode_bytes-returns-then-major-ne2 : decode_bytes-returns-then-major-ne2-goal
-unfolding cbor_decode_bytes_spec
-decode_bytes-returns-then-major-ne2 known = grind default_tactic
-
-pub decode_bytes-returns-then-arg-avail : decode_bytes-returns-then-arg-avail-goal
-unfolding cbor_decode_bytes_spec
-decode_bytes-returns-then-arg-avail known = grind default_tactic
-
-pub decode_bytes-returns : decode_bytes-returns-goal
-unfolding cbor_decode_bytes_spec
-decode_bytes-returns known = grind default_tactic
+pub validate_cbor-returns : validate_cbor-returns-goal {𝓁}
+unfolding validate_go
+validate_cbor-returns known = grind

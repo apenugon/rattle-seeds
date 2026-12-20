@@ -1,0 +1,86 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.merkle_tree.crate.given use
+    push_slice-given,
+    ct_eq_hash-given,
+    merkle_level-given,
+    merkle_root-given,
+    compute_proof_root-given,
+    build_proof-given
+from Rattle.merkle_tree.specs use
+    take_n, ct_diff_go, merkle_level_go, merkle_root_go, proof_root_go, build_proof_go
+from native.List use length
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub push_slice : push_slice-given {𝓁, _}
+push_slice = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.src.now)
+    × (now.dst.old ≡ now.args.dst.old ++ take_n now.args.src.now now.i);
+  loop-i-measure = λ now. length now.args.src - now.i;
+}
+
+abbrev pub ct_eq_hash : ct_eq_hash-given {𝓁, _}
+ct_eq_hash = record {
+  loop-i = λ now.
+    (now.i ≤ 32)
+    × (ct_diff_go now.args.a.now now.args.b.now now.acc now.i (32 - now.i)
+        ≡ ct_diff_go now.args.a.now now.args.b.now 0 0 32);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub merkle_level : merkle_level-given {𝓁, _}
+merkle_level = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.pairs)
+    × (now.i ≡ 2 * (now.pairs - now.rem))
+    × (length now.out ≡ now.pairs - now.rem)
+    × (merkle_level_go now.args.nodes.now now.i now.rem now.out
+        ≡ merkle_level_go now.args.nodes.now 0 now.pairs []);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub merkle_root : merkle_root-given {𝓁, _}
+merkle_root = record {
+  loop-k = λ now.
+    (now.k ≤ now.n)
+    × (now.cur ≡ take_n now.args.leaves.now now.k);
+  loop-k-measure = λ now. now.n - now.k;
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (0 < length now.cur)
+    × (length now.cur ≤ now.n)
+    × (merkle_root_go now.cur now.rem ≡ merkle_root_go now.args.leaves.now now.n);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub compute_proof_root : compute_proof_root-given {𝓁, _}
+compute_proof_root = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (proof_root_go now.cur now.args.siblings.now now.args.is_right.now now.i (now.n - now.i)
+        ≡ proof_root_go now.args.leaf.now now.args.siblings.now now.args.is_right.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub build_proof : build_proof-given {𝓁, _}
+build_proof = record {
+  loop-k = λ now.
+    (now.k ≤ now.n)
+    × (now.cur ≡ take_n now.args.leaves.now now.k);
+  loop-k-measure = λ now. now.n - now.k;
+  loop-rem = λ now.
+    (now.rem ≤ now.n)
+    × (0 < length now.cur)
+    × (length now.cur ≤ now.n)
+    × (now.idx < length now.cur)
+    × (build_proof_go now.cur now.idx now.sibs now.dirs now.rem
+        ≡ build_proof_go now.args.leaves.now now.args.index [] [] now.n);
+  loop-rem-measure = λ now. now.rem;
+}

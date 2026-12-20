@@ -1,0 +1,222 @@
+#![targets("x86_64-linux")]
+
+use trie::Trie;
+use std::time::Instant;
+
+const ITERS_INSERT: u64 = 50000;
+const ITERS_GET: u64 = 200000;
+const ITERS_CONTAINS: u64 = 200000;
+const ITERS_LPM: u64 = 100000;
+const ITERS_REMOVE: u64 = 50000;
+const ITERS_WALK: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+/// Build a populated trie with 256 entries for read benchmarks.
+#[unconfined]
+fn build_populated_trie() -> Trie {
+    let mut t = Trie::new();
+    let mut i: u32 = 0;
+    while i < 256 {
+        let key: [u8; 8] = [
+            (i >> 24) as u8, ((i >> 16) as u8) & 0xff,
+            ((i >> 8) as u8) & 0xff, (i & 0xff) as u8,
+            ((i >> 12) as u8) & 0xff, ((i >> 4) as u8) & 0xff,
+            ((i << 4) as u8) & 0xff, ((i >> 20) as u8) & 0xff,
+        ];
+        t.insert(key.as_slice(), i as u64);
+        i = i + 1;
+    }
+    t
+}
+
+#[unconfined]
+fn bench_insert() {
+    let mut t = Trie::new();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_INSERT {
+        let key: [u8; 8] = [
+            ((i >> 24) as u8) ^ (acc as u8),
+            ((i >> 16) as u8) ^ ((acc >> 8) as u8),
+            ((i >> 8) as u8) ^ ((acc >> 16) as u8),
+            (i as u8) ^ ((acc >> 24) as u8),
+            ((acc >> 32) as u8) ^ ((i >> 20) as u8),
+            ((acc >> 40) as u8) ^ ((i >> 12) as u8),
+            ((acc >> 48) as u8) ^ ((i >> 4) as u8),
+            ((acc >> 56) as u8) ^ (i as u8),
+        ];
+        match t.insert(key.as_slice(), i as u64) {
+            None => acc = acc.wrapping_add(1),
+            Some(old) => acc = acc.wrapping_add(old),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("insert", ns, ITERS_INSERT);
+}
+
+#[unconfined]
+fn bench_get() {
+    let t = build_populated_trie();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_GET {
+        let idx = (i as u32) & 0xff;
+        let key: [u8; 8] = [
+            (idx >> 24) as u8, ((idx >> 16) as u8) & 0xff,
+            ((idx >> 8) as u8) & 0xff, (idx & 0xff) as u8,
+            ((idx >> 12) as u8) & 0xff, ((idx >> 4) as u8) & 0xff,
+            ((idx << 4) as u8) & 0xff, ((idx >> 20) as u8) & 0xff,
+        ];
+        match t.get(key.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("get", ns, ITERS_GET);
+}
+
+#[unconfined]
+fn bench_contains() {
+    let t = build_populated_trie();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CONTAINS {
+        let idx = (i as u32) & 0xff;
+        let key: [u8; 8] = [
+            (idx >> 24) as u8, ((idx >> 16) as u8) & 0xff,
+            ((idx >> 8) as u8) & 0xff, (idx & 0xff) as u8,
+            ((idx >> 12) as u8) & 0xff, ((idx >> 4) as u8) & 0xff,
+            ((idx << 4) as u8) & 0xff, ((idx >> 20) as u8) & 0xff,
+        ];
+        if t.contains(key.as_slice()) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("contains", ns, ITERS_CONTAINS);
+}
+
+#[unconfined]
+fn bench_longest_prefix_match() {
+    let mut t = Trie::new();
+    t.insert(b"/api", 1);
+    t.insert(b"/api/v1", 2);
+    t.insert(b"/api/v1/seeds", 3);
+    t.insert(b"/api/v1/seeds/sha256", 4);
+    t.insert(b"/static", 5);
+    t.insert(b"/static/assets", 6);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LPM {
+        // Vary input by mixing loop counter into the key
+        let suffix_len = 1 + (i % 10);
+        let mut key: [u8; 16] = [0u8; 16];
+        key[0] = b'/' as u8;
+        key[1] = b'a' as u8;
+        key[2] = b'p' as u8;
+        key[3] = b'i' as u8;
+        key[4] = b'/' as u8;
+        key[5] = b'v' as u8;
+        key[6] = b'1' as u8;
+        key[7] = b'/' as u8;
+        let mut j: u64 = 8;
+        let mut rem: u64 = suffix_len;
+        while rem > 0 && j < 16 {
+            key[j as usize] = ((i + j) as u8) ^ (acc as u8);
+            j = j + 1;
+            rem = rem - 1;
+        }
+        match t.longest_prefix_match(&key[..suffix_len as usize]) {
+            Some((plen, val)) => acc = acc.wrapping_add(plen as u64).wrapping_add(val),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("longest_prefix_match", ns, ITERS_LPM);
+}
+
+#[unconfined]
+fn bench_remove() {
+    let mut t = build_populated_trie();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_REMOVE {
+        let idx = (i as u32) & 0xff;
+        let key: [u8; 8] = [
+            (idx >> 24) as u8, ((idx >> 16) as u8) & 0xff,
+            ((idx >> 8) as u8) & 0xff, (idx & 0xff) as u8,
+            ((idx >> 12) as u8) & 0xff, ((idx >> 4) as u8) & 0xff,
+            ((idx << 4) as u8) & 0xff, ((idx >> 20) as u8) & 0xff,
+        ];
+        match t.remove(key.as_slice()) {
+            Some(v) => acc = acc.wrapping_add(v),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("remove", ns, ITERS_REMOVE);
+}
+
+#[unconfined]
+fn bench_walk() {
+    let t = build_populated_trie();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_WALK {
+        let idx = (i as u32) & 0xff;
+        let key: [u8; 8] = [
+            (idx >> 24) as u8, ((idx >> 16) as u8) & 0xff,
+            ((idx >> 8) as u8) & 0xff, (idx & 0xff) as u8,
+            ((idx >> 12) as u8) & 0xff, ((idx >> 4) as u8) & 0xff,
+            ((idx << 4) as u8) & 0xff, ((idx >> 20) as u8) & 0xff,
+        ];
+        match t.walk(key.as_slice()) {
+            Some(node) => acc = acc.wrapping_add(node as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("walk", ns, ITERS_WALK);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_insert();
+    bench_get();
+    bench_contains();
+    bench_longest_prefix_match();
+    bench_remove();
+    bench_walk();
+}

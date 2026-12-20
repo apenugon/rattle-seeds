@@ -1,0 +1,181 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `cidr` (IPv4 CIDR subnet math, RFC 1918/1122/3927
+-- classification, and strict anti-CVE-2021-28918 dotted-quad / CIDR parsing).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub U32_MAX_SPEC : ℕ
+U32_MAX_SPEC = 4294967295
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub ipv4_from_octets_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+ipv4_from_octets_spec a b c d = a * 16777216 + b * 65536 + c * 256 + d
+
+abbrev pub ipv4_to_octets_spec : ℕ → List ℕ
+ipv4_to_octets_spec ip =
+  ((ip / 16777216) % 256)
+    ∷ ((ip / 65536) % 256)
+    ∷ ((ip / 256) % 256)
+    ∷ (ip % 256)
+    ∷ []
+
+-- Exact 2^k via Nat exponentiation for `0 <= k <= 32`
+unfoldable pub pow2_spec : ℕ → ℕ
+pow2_spec zero = 1
+pow2_spec (suc k) = 2 * pow2_spec k
+
+-- Exact CIDR netmask: `prefix == 0 -> 0`, `1 <= prefix <= 32 -> (2^32 - 1) - (2^(32 - prefix) - 1)`
+abbrev pub ipv4_mask_val : ℕ → ℕ
+ipv4_mask_val prefix =
+  cond (eqb prefix 0)
+    0
+    (U32_MAX_SPEC - (pow2_spec (32 - prefix) - 1))
+
+abbrev pub ipv4_mask_spec : ℕ → Option ℕ
+ipv4_mask_spec prefix =
+  cond (ltb 32 prefix) none (some (ipv4_mask_val prefix))
+
+abbrev pub ipv4_network_spec : ℕ → ℕ → Option ℕ
+ipv4_network_spec ip prefix =
+  cond (ltb 32 prefix) none (some (bit_and ip (ipv4_mask_val prefix)))
+
+abbrev pub ipv4_broadcast_spec : ℕ → ℕ → Option ℕ
+ipv4_broadcast_spec ip prefix =
+  cond (ltb 32 prefix)
+    none
+    (let m = ipv4_mask_val prefix in
+     some (bit_or (bit_and ip m) (bit_xor U32_MAX_SPEC m)))
+
+abbrev pub ipv4_contains_spec : ℕ → ℕ → ℕ → Option Bool
+ipv4_contains_spec net_ip prefix addr =
+  cond (ltb 32 prefix)
+    none
+    (let m = ipv4_mask_val prefix in
+     some (eqb (bit_and addr m) (bit_and net_ip m)))
+
+abbrev pub ipv4_host_count_spec : ℕ → Option ℕ
+ipv4_host_count_spec prefix =
+  cond (ltb 32 prefix) none (some (pow2_spec (32 - prefix)))
+
+abbrev pub ipv4_overlaps_spec : ℕ → ℕ → ℕ → ℕ → Option Bool
+ipv4_overlaps_spec ip1 p1 ip2 p2 =
+  cond (ltb 32 p1 || ltb 32 p2)
+    none
+    (let mp = cond (leb p1 p2) p1 p2 in
+     let m = ipv4_mask_val mp in
+     some (eqb (bit_and ip1 m) (bit_and ip2 m)))
+
+abbrev pub ipv4_is_subset_spec : ℕ → ℕ → ℕ → ℕ → Option Bool
+ipv4_is_subset_spec sub_ip sub_p sup_ip sup_p =
+  cond (ltb 32 sub_p || ltb 32 sup_p)
+    none
+    (let m = ipv4_mask_val sup_p in
+     some (leb sup_p sub_p && eqb (bit_and sub_ip m) (bit_and sup_ip m)))
+
+abbrev pub ipv4_is_private_spec : ℕ → Bool
+ipv4_is_private_spec ip =
+  let m8 = ipv4_mask_val 8 in
+  let m12 = ipv4_mask_val 12 in
+  let m16 = ipv4_mask_val 16 in
+  eqb (bit_and ip m8) (ipv4_from_octets_spec 10 0 0 0)
+  || eqb (bit_and ip m12) (ipv4_from_octets_spec 172 16 0 0)
+  || eqb (bit_and ip m16) (ipv4_from_octets_spec 192 168 0 0)
+
+abbrev pub ipv4_is_loopback_spec : ℕ → Bool
+ipv4_is_loopback_spec ip =
+  eqb (bit_and ip (ipv4_mask_val 8)) (ipv4_from_octets_spec 127 0 0 0)
+
+abbrev pub ipv4_is_link_local_spec : ℕ → Bool
+ipv4_is_link_local_spec ip =
+  eqb (bit_and ip (ipv4_mask_val 16)) (ipv4_from_octets_spec 169 254 0 0)
+
+-- Strict decimal integer parser for `0..=max_val` starting at `start` (rejects leading zeros like "01",
+-- empty strings, and non-ASCII-digits — prevents CVE-2021-28918 octal-IP SSRF bypasses).
+-- Returns `some (value, next_pos)` or `none`.
+abbrev pub is_digit_b : ℕ → Bool
+is_digit_b b = leb 48 b && leb b 57
+
+abbrev pub parse_dec_3_spec : List ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+parse_dec_3_spec bs start max_val =
+  let n = length bs in
+  cond (leb n start) none
+    (let b0 = idx_u8 bs start in
+     cond (is_digit_b b0)
+       (let d0 = b0 - 48 in
+        cond (eqb d0 0)
+          -- Leading '0': next char must NOT be a digit!
+          (cond (ltb (start + 1) n && is_digit_b (idx_u8 bs (start + 1)))
+            none
+            (some (0, start + 1)))
+          (cond (ltb (start + 1) n && is_digit_b (idx_u8 bs (start + 1)))
+            (let v1 = d0 * 10 + (idx_u8 bs (start + 1) - 48) in
+             cond (ltb (start + 2) n && is_digit_b (idx_u8 bs (start + 2)))
+               (let v2 = v1 * 10 + (idx_u8 bs (start + 2) - 48) in
+                cond (ltb (start + 3) n && is_digit_b (idx_u8 bs (start + 3)))
+                  none
+                  (cond (leb v2 max_val) (some (v2, start + 3)) none))
+               (cond (leb v1 max_val) (some (v1, start + 2)) none))
+            (cond (leb d0 max_val) (some (d0, start + 1)) none)))
+       none)
+
+-- Strict IPv4 prefix parser at `start`: parses `a.b.c.d` returning `some (ip, end_pos)`
+abbrev pub parse_ipv4_at_spec : List ℕ → ℕ → Option (ℕ × ℕ)
+parse_ipv4_at_spec bs start =
+  let n = length bs in
+  elim (parse_dec_3_spec bs start 255) [
+    | none ↦ none
+    | some p0 ↦
+        cond (ltb p0.1 n && eqb (idx_u8 bs p0.1) 46)
+          (elim (parse_dec_3_spec bs (p0.1 + 1) 255) [
+            | none ↦ none
+            | some p1 ↦
+                cond (ltb p1.1 n && eqb (idx_u8 bs p1.1) 46)
+                  (elim (parse_dec_3_spec bs (p1.1 + 1) 255) [
+                    | none ↦ none
+                    | some p2 ↦
+                        cond (ltb p2.1 n && eqb (idx_u8 bs p2.1) 46)
+                          (elim (parse_dec_3_spec bs (p2.1 + 1) 255) [
+                            | none ↦ none
+                            | some p3 ↦ some (ipv4_from_octets_spec p0.0 p1.0 p2.0 p3.0, p3.1)
+                          ])
+                          none
+                  ])
+                  none
+          ])
+          none
+  ]
+
+abbrev pub parse_ipv4_spec : List ℕ → Option ℕ
+parse_ipv4_spec bs =
+  elim (parse_ipv4_at_spec bs 0) [
+    | none ↦ none
+    | some r ↦ cond (eqb r.1 (length bs)) (some r.0) none
+  ]
+
+abbrev pub parse_ipv4_cidr_spec : List ℕ → Option (ℕ × ℕ)
+parse_ipv4_cidr_spec bs =
+  let n = length bs in
+  elim (parse_ipv4_at_spec bs 0) [
+    | none ↦ none
+    | some r ↦
+        cond (ltb r.1 n && eqb (idx_u8 bs r.1) 47)
+          (elim (parse_dec_3_spec bs (r.1 + 1) 32) [
+            | none ↦ none
+            | some p ↦
+                cond (eqb p.1 n)
+                  (some (bit_and r.0 (ipv4_mask_val p.0), p.0))
+                  none
+          ])
+          none
+  ]

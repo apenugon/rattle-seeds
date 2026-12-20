@@ -1,0 +1,67 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.cron_expr.crate.given use
+    set_range-given,
+    parse_field-given,
+    skip_spaces-given,
+    scan_token-given,
+    impl-CronSchedule-next_same_day-given
+from Rattle.cron_expr.specs use
+    set_range_go, parse_field_go, skip_spaces_go, scan_token_go, next_min_day_go
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub set_range : set_range-given {𝓁, _}
+set_range = record {
+  loop-rem = λ now.
+    (now.rem ≤ 64)
+    × (now.cur ≤ 163)
+    × (set_range_go now.cur now.args.hi now.args.step now.args.norm7 now.acc now.rem
+        ≡ set_range_go now.args.lo now.args.hi now.args.step now.args.norm7 0 64);
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub parse_field : parse_field-given {𝓁, _}
+parse_field = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.args.end - now.args.start)
+    × (now.p ≤ now.args.end)
+    × (parse_field_go now.args.bs.now now.p now.args.end now.args.min_v now.args.max_v now.args.allow_dow7 now.acc now.rem
+        ≡ parse_field_go now.args.bs.now now.args.start now.args.end now.args.min_v now.args.max_v now.args.allow_dow7 0 (now.args.end - now.args.start));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub skip_spaces : skip_spaces-given {𝓁, _}
+skip_spaces = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n - now.args.start)
+    × (now.p + now.rem ≡ now.n)
+    × (skip_spaces_go now.args.bs.now now.p now.rem
+        ≡ skip_spaces_go now.args.bs.now now.args.start (now.n - now.args.start));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub scan_token : scan_token-given {𝓁, _}
+scan_token = record {
+  loop-rem = λ now.
+    (now.rem ≤ now.n - now.args.start)
+    × (now.p + now.rem ≡ now.n)
+    × (scan_token_go now.args.bs.now now.p now.rem
+        ≡ scan_token_go now.args.bs.now now.args.start (now.n - now.args.start));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub impl-CronSchedule-next_same_day : impl-CronSchedule-next_same_day-given {𝓁, _}
+impl-CronSchedule-next_same_day = record {
+  loop-rem = λ now.
+    (now.rem ≤ 1440)
+    × (now.cur + now.rem ≡ 1440)
+    × (next_min_day_go now.args.self.now.minutes now.args.self.now.hours now.cur now.rem
+        ≡ next_min_day_go now.args.self.now.minutes now.args.self.now.hours now.cur-initial (1440 - now.cur-initial));
+  loop-rem-measure = λ now. now.rem;
+}

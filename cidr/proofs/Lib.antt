@@ -1,0 +1,13 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cidr.crate.needs use pow2_u64-returns-goal
+from Rattle.cidr.specs use pow2_spec
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub pow2_u64-returns : pow2_u64-returns-goal {𝓁}
+unfolding pow2_spec
+pow2_u64-returns known = grind

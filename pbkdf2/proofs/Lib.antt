@@ -4,107 +4,123 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
 from Rattle.hmac.specs use hmac_sha256_spec
-from Rattle.pbkdf2.crate.needs {𝓁} use
-    push_slice-loop-i-preserved-goal, push_slice-returns-goal,
-    take_prefix-loop-i-preserved-goal,
-    pbkdf2_block_raw_fn-loop-rem-preserved-goal, pbkdf2_block_raw_fn-returns-goal,
-    pbkdf2_hmac_sha256-loop-rem-preserved-goal, pbkdf2_hmac_sha256-returns-goal
+from Rattle.pbkdf2.crate.needs use
+    push_slice-loop-i-init-goal,
+    push_slice-loop-i-preserved-goal,
+    push_slice-returns-goal,
+    xor_block_32-loop-i-preserved-goal,
+    xor_block_32-returns-goal,
+    pbkdf2_f-loop-rem-preserved-goal,
+    pbkdf2_f-returns-goal,
+    pbkdf2_hmac_sha256-loop-rem-preserved-goal,
+    pbkdf2_hmac_sha256-loop-k-init-goal,
+    pbkdf2_hmac_sha256-loop-k-preserved-goal,
+    pbkdf2_hmac_sha256-returns-goal
 from Rattle.pbkdf2.specs use
-    pbkdf2_block_raw, pbkdf2_derive_blocks_spec, pbkdf2_f_iter_spec, xor32_spec
-from native.List use drop, get_elem?, length, take
+    idx_u8, take_n, xor32_go, xor32_spec, pbkdf2_rounds_go, pbkdf2_f_spec, pbkdf2_blocks_go
+from native.List use get_elem?, length, set
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
-drop_cons : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A)
-  → get_elem? xs i ≡ some v
-  → drop i xs ≡ v ∷ drop (i + 1) xs
-drop_cons [] zero _ h = absurd (grind (default_tactic, h))
-drop_cons [] (suc _) _ h = absurd (grind (default_tactic, h))
-drop_cons (_ ∷ _) zero _ h = grind (default_tactic, h)
-drop_cons (_ ∷ xs) (suc i) v h = grind (default_tactic, drop_cons xs i v h)
+append_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
 
-drop_all_nil : {A : Type 0} → (xs : List A) → (n : ℕ)
-  → length xs ≤ n
-  → drop n xs ≡ []
-drop_all_nil [] zero _ = refl
-drop_all_nil [] (suc _) _ = refl
-drop_all_nil (_ ∷ _) zero h = absurd (omega h)
-drop_all_nil (_ ∷ xs) (suc n) h = drop_all_nil xs n (omega h)
+append_assoc : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
 
-take_snoc : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A)
-  → get_elem? xs i ≡ some v
-  → take (i + 1) xs ≡ take i xs ++ (v ∷ [])
-take_snoc [] zero _ h = absurd (grind (default_tactic, h))
-take_snoc [] (suc _) _ h = absurd (grind (default_tactic, h))
-take_snoc (_ ∷ _) zero _ h = grind (default_tactic, h)
-take_snoc (x ∷ xs) (suc i) v h =
-  let ih = take_snoc xs i v h in
-  grind (default_tactic, ih)
+len_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
 
-list_append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
-list_append_nil [] = refl
-list_append_nil (x ∷ xs) = ap (λ ys. x ∷ ys) (list_append_nil xs)
+len_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
 
-list_append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
-list_append_assoc [] _ _ = refl
-list_append_assoc (x ∷ xs) ys zs = ap (λ rs. x ∷ rs) (list_append_assoc xs ys zs)
+take_n_all : {A : Type 0} (xs : List A) → take_n xs (length xs) ≡ xs
+unfolding take_n
+take_n_all [] = refl
+take_n_all (x ∷ xs) = ap (λ t. x ∷ t) (take_n_all xs)
 
-iter_step : (pw u acc : List ℕ) → (rem : ℕ) → 0 < rem
-  → pbkdf2_f_iter_spec pw u acc rem
-    ≡ pbkdf2_f_iter_spec pw (hmac_sha256_spec pw u) (xor32_spec acc (hmac_sha256_spec pw u)) (rem - 1)
-unfolding pbkdf2_f_iter_spec
-iter_step _ _ _ zero h = absurd (omega h)
-iter_step _ _ _ (suc _) _ = grind default_tactic
+take_n_snoc : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ some v
+  → take_n xs (i + 1) ≡ take_n xs i ++ (v ∷ [])
+unfolding take_n
+take_n_snoc [] _ _ h = absurd (grind only h)
+take_n_snoc (x ∷ xs) zero v h = grind only h
+take_n_snoc (x ∷ xs) (suc i) v h = grind only (take_n_snoc xs i v (grind only h))
 
-blocks_step : (pw salt : List ℕ) → (iters b rem : ℕ) → 0 < rem
-  → pbkdf2_derive_blocks_spec pw salt iters b rem
-    ≡ pbkdf2_block_raw pw salt iters b ++ pbkdf2_derive_blocks_spec pw salt iters (b + 1) (rem - 1)
-unfolding pbkdf2_derive_blocks_spec
-blocks_step _ _ _ _ zero h = absurd (omega h)
-blocks_step _ _ _ _ (suc _) _ = grind default_tactic
+xor32_step : (dst src : List ℕ) (i rem : ℕ) → 0 < rem
+  → xor32_go dst src i rem ≡ xor32_go (set dst i (bit_xor (idx_u8 dst i) (idx_u8 src i))) src (i + 1) (rem - 1)
+unfolding xor32_go
+xor32_step _ _ _ zero h = absurd (grind only h)
+xor32_step _ _ _ (suc _) _ = grind
 
-pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal
+pbkdf2_rounds_step : (pwd acc u : List ℕ) (rem : ℕ) → 0 < rem
+  → pbkdf2_rounds_go pwd acc u rem ≡
+      let u_next = hmac_sha256_spec pwd u in
+      pbkdf2_rounds_go pwd (xor32_spec acc u_next) u_next (rem - 1)
+unfolding pbkdf2_rounds_go
+pbkdf2_rounds_step _ _ _ zero h = absurd (grind only h)
+pbkdf2_rounds_step _ _ _ (suc _) _ = grind
+
+pbkdf2_blocks_step : (pwd salt : List ℕ) (iters blk rem : ℕ) (acc : List ℕ) → 0 < rem
+  → pbkdf2_blocks_go pwd salt iters blk rem acc ≡
+      pbkdf2_blocks_go pwd salt iters (blk + 1) (rem - 1) (acc ++ pbkdf2_f_spec pwd salt iters blk)
+unfolding pbkdf2_blocks_go
+pbkdf2_blocks_step _ _ _ _ zero _ h = absurd (grind only h)
+pbkdf2_blocks_step _ _ _ _ (suc _) _ _ = grind
+
+pub push_slice-loop-i-init : push_slice-loop-i-init-goal {𝓁}
+unfolding take_n
+push_slice-loop-i-init known = grind (append_nil known.args.dst.old)
+
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal {𝓁}
 push_slice-loop-i-preserved known =
-  let hd = drop_cons known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
-  let ha = list_append_assoc known.loop-i.dst (known.element-src.value ∷ []) (drop (known.loop-i.i + 1) known.args.src.now) in
-  grind (default_tactic, hd, ha)
+  let hs = take_n_snoc known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+  let ha = append_assoc known.args.dst.old (take_n known.args.src.now known.loop-i.i) (known.element-src.value ∷ []) in
+  grind (hs, ha)
 
-pub push_slice-returns : push_slice-returns-goal
-push_slice-returns known =
-  let hd = drop_all_nil known.args.src.now known.loop-i.i (omega) in
-  let hn = list_append_nil known.loop-i.dst in
-  grind (default_tactic, hd, hn)
+pub push_slice-returns : push_slice-returns-goal {𝓁}
+push_slice-returns known = grind (take_n_all known.args.src.now)
 
-pub take_prefix-loop-i-preserved : take_prefix-loop-i-preserved-goal
-take_prefix-loop-i-preserved known =
-  let ht = take_snoc known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
-  grind (default_tactic, ht)
+pub xor_block_32-loop-i-preserved : xor_block_32-loop-i-preserved-goal {𝓁}
+xor_block_32-loop-i-preserved known =
+  let hs = xor32_step known.loop-i.dst known.args.src.now known.loop-i.i (32 - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs, len_set)
 
-pub pbkdf2_block_raw_fn-loop-rem-preserved : pbkdf2_block_raw_fn-loop-rem-preserved-goal
-unfolding pbkdf2_f_iter_spec
-pbkdf2_block_raw_fn-loop-rem-preserved known =
-  let hs = iter_step known.args.password.now known.loop-rem.u known.loop-rem.acc known.loop-rem.rem (omega) in
-  grind (default_tactic, hs)
+pub xor_block_32-returns : xor_block_32-returns-goal {𝓁}
+unfolding xor32_go
+xor_block_32-returns known = grind
 
-pub pbkdf2_block_raw_fn-returns : pbkdf2_block_raw_fn-returns-goal
-unfolding pbkdf2_f_iter_spec
-pbkdf2_block_raw_fn-returns known = grind default_tactic
+pub pbkdf2_f-loop-rem-preserved : pbkdf2_f-loop-rem-preserved-goal {𝓁}
+pbkdf2_f-loop-rem-preserved known =
+  let hs = pbkdf2_rounds_step known.args.password.now known.loop-rem.acc known.loop-rem.u known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
 
-pub pbkdf2_hmac_sha256-loop-rem-preserved : pbkdf2_hmac_sha256-loop-rem-preserved-goal
-unfolding pbkdf2_derive_blocks_spec
+pub pbkdf2_f-returns : pbkdf2_f-returns-goal {𝓁}
+unfolding pbkdf2_rounds_go
+pbkdf2_f-returns known = grind
+
+pub pbkdf2_hmac_sha256-loop-rem-preserved : pbkdf2_hmac_sha256-loop-rem-preserved-goal {𝓁}
 pbkdf2_hmac_sha256-loop-rem-preserved known =
-  let hs = blocks_step known.args.password.now known.args.salt.now known.args.iterations known.loop-rem.b known.loop-rem.rem (omega) in
-  let ha = list_append_assoc known.loop-rem.full
-      (pbkdf2_block_raw known.args.password.now known.args.salt.now known.args.iterations known.loop-rem.b)
-      (pbkdf2_derive_blocks_spec known.args.password.now known.args.salt.now known.args.iterations (known.loop-rem.b + 1) (known.loop-rem.rem - 1)) in
-  grind (default_tactic, hs, ha)
+  let hs = pbkdf2_blocks_step known.args.password.now known.args.salt.now known.args.iterations known.loop-rem.blk known.loop-rem.rem known.loop-rem.raw (grind only (known.loop-rem-test.is)) in
+  grind (hs, len_append)
 
-pub pbkdf2_hmac_sha256-returns : pbkdf2_hmac_sha256-returns-goal
-unfolding pbkdf2_derive_blocks_spec
-pbkdf2_hmac_sha256-returns known =
-  let hn = list_append_nil known.loop-rem.full in
-  grind (default_tactic, hn)
+pub pbkdf2_hmac_sha256-loop-k-init : pbkdf2_hmac_sha256-loop-k-init-goal {𝓁}
+unfolding take_n
+pbkdf2_hmac_sha256-loop-k-init known = grind
+
+pub pbkdf2_hmac_sha256-loop-k-preserved : pbkdf2_hmac_sha256-loop-k-preserved-goal {𝓁}
+pbkdf2_hmac_sha256-loop-k-preserved known =
+  let hs = take_n_snoc known.loop-rem.raw known.loop-k.k known.element-value.value (grind only (known.deref.ensures.value, known.element-value.is)) in
+  grind (hs)
+
+pub pbkdf2_hmac_sha256-returns : pbkdf2_hmac_sha256-returns-goal {𝓁}
+unfolding pbkdf2_blocks_go
+pbkdf2_hmac_sha256-returns known = grind

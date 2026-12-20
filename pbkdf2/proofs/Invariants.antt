@@ -3,47 +3,57 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
-from Rattle.pbkdf2.crate.given {𝓁} use
-    push_slice-given, take_prefix-given, pbkdf2_block_raw_fn-given, pbkdf2_hmac_sha256-given
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.pbkdf2.crate.given use
+    push_slice-given,
+    xor_block_32-given,
+    pbkdf2_f-given,
+    pbkdf2_hmac_sha256-given
 from Rattle.pbkdf2.specs use
-    pbkdf2_block_raw, pbkdf2_derive_blocks_spec, pbkdf2_f_iter_spec
-from native.List use drop, length, take
-from std.List use ◌++◌
+    take_n, xor32_go, pbkdf2_rounds_go, pbkdf2_blocks_go
+from native.List use length
+from std.List use [], ◌++◌
 from std.Path use ◌≡◌
 
-abbrev pub push_slice : push_slice-given
+abbrev pub push_slice : push_slice-given {𝓁, _}
 push_slice = record {
   loop-i = λ now.
-      now.dst.old ++ drop now.i now.args.src.now
-      ≡ now.args.dst.old ++ now.args.src.now;
+    (now.i ≤ length now.args.src.now)
+    × (now.dst.old ≡ now.args.dst.old ++ take_n now.args.src.now now.i);
   loop-i-measure = λ now. length now.args.src - now.i;
 }
 
-abbrev pub take_prefix : take_prefix-given
-take_prefix = record {
+abbrev pub xor_block_32 : xor_block_32-given {𝓁, _}
+xor_block_32 = record {
   loop-i = λ now.
-      (now.i ≤ now.args.n)
-      × (length now.out ≡ now.i)
-      × (now.out ≡ take now.i now.args.src.now);
-  loop-i-measure = λ now. now.args.n - now.i;
+    (now.i ≤ 32)
+    × (length now.dst.old ≡ 32)
+    × (xor32_go now.dst.old now.args.src.now now.i (32 - now.i)
+        ≡ xor32_go now.args.dst.old now.args.src.now 0 32);
+  loop-i-measure = λ now. 32 - now.i;
 }
 
-abbrev pub pbkdf2_block_raw_fn : pbkdf2_block_raw_fn-given
-pbkdf2_block_raw_fn = record {
+abbrev pub pbkdf2_f : pbkdf2_f-given {𝓁, _}
+pbkdf2_f = record {
   loop-rem = λ now.
-      pbkdf2_f_iter_spec now.args.password.now now.u now.acc now.rem
-      ≡ pbkdf2_block_raw now.args.password.now now.args.salt.now now.args.iterations now.args.block_index;
+    (now.rem ≤ now.args.iterations - 1)
+    × (pbkdf2_rounds_go now.args.password.now now.acc now.u now.rem
+        ≡ pbkdf2_rounds_go now.args.password.now now.u-initial now.u-initial (now.args.iterations - 1));
   loop-rem-measure = λ now. now.rem;
 }
 
-abbrev pub pbkdf2_hmac_sha256 : pbkdf2_hmac_sha256-given
+abbrev pub pbkdf2_hmac_sha256 : pbkdf2_hmac_sha256-given {𝓁, _}
 pbkdf2_hmac_sha256 = record {
   loop-rem = λ now.
-      (now.b + now.rem ≡ 1 + (now.args.dk_len + 31) / 32)
-      × (1 ≤ now.b)
-      × (length now.full ≡ (now.b - 1) * 32)
-      × (now.full ++ pbkdf2_derive_blocks_spec now.args.password.now now.args.salt.now now.args.iterations now.b now.rem
-         ≡ pbkdf2_derive_blocks_spec now.args.password.now now.args.salt.now now.args.iterations 1 ((now.args.dk_len + 31) / 32));
+    (now.rem ≤ now.blocks)
+    × (now.blk ≡ 1 + (now.blocks - now.rem))
+    × (length now.raw ≡ 32 * (now.blocks - now.rem))
+    × (pbkdf2_blocks_go now.args.password.now now.args.salt.now now.args.iterations now.blk now.rem now.raw
+        ≡ pbkdf2_blocks_go now.args.password.now now.args.salt.now now.args.iterations 1 now.blocks []);
   loop-rem-measure = λ now. now.rem;
+  loop-k = λ now.
+    (now.k ≤ now.args.dk_len)
+    × (now.out ≡ take_n now.raw now.k);
+  loop-k-measure = λ now. now.args.dk_len - now.k;
 }

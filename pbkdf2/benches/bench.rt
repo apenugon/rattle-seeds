@@ -1,11 +1,14 @@
 #![targets("x86_64-linux")]
 
-use pbkdf2::{pbkdf2_hmac_sha256_32, pbkdf2_hmac_sha256_64, pbkdf2_verify_32};
+use pbkdf2::{encode_be_u32, xor_block_32, pbkdf2_f, pbkdf2_hmac_sha256_32, pbkdf2_hmac_sha256, verify_pbkdf2_32};
 use std::time::Instant;
 
-const ITERS_C1: u64 = 100000;
-const ITERS_C10: u64 = 10000;
-const ITERS_VERIFY: u64 = 50000;
+const ITERS_ENCODE: u64 = 500000;
+const ITERS_XOR: u64 = 500000;
+const ITERS_PBKDF2_F_C1: u64 = 100000;
+const ITERS_PBKDF2_C10: u64 = 10000;
+const ITERS_PBKDF2_64_C1: u64 = 50000;
+const ITERS_VERIFY_C1: u64 = 100000;
 
 #[unconfined]
 fn print_bench(name: &str, total_ns: u64, iters: u64) {
@@ -20,44 +23,83 @@ fn print_bench(name: &str, total_ns: u64, iters: u64) {
 }
 
 #[unconfined]
-fn bench_pbkdf2_32_c1() {
-    let mut pw = [0u8; 32];
-    for i in 0usize..32usize {
-        pw[i] = (i as u8).wrapping_mul(7);
-    }
-    let mut salt = [0u8; 16];
-    for i in 0usize..16usize {
-        salt[i] = (i as u8).wrapping_mul(31);
-    }
+fn bench_encode_be_u32() {
     let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_C1 {
-        pw[0] = (i & 0xff) as u8;
-        match pbkdf2_hmac_sha256_32(pw.as_slice(), salt.as_slice(), 1) {
-            Some(k) => acc = acc.wrapping_add(k[0] as u64).wrapping_add(k[31] as u64),
-            None => acc = acc.wrapping_add(1),
-        }
+    for i in 0..ITERS_ENCODE {
+        let v = ((i as u32) ^ (acc as u32)).wrapping_mul(2654435761);
+        let enc = encode_be_u32(v);
+        acc = acc.wrapping_add(enc[0] as u64)
+            .wrapping_add(enc[1] as u64)
+            .wrapping_add(enc[2] as u64)
+            .wrapping_add(enc[3] as u64);
     }
     let ns = start.elapsed().as_nanos() as u64;
     if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("pbkdf2_32_c1", ns, ITERS_C1);
+    print_bench("encode_be_u32", ns, ITERS_ENCODE);
 }
 
 #[unconfined]
-fn bench_pbkdf2_32_c10() {
+fn bench_xor_block_32() {
+    let mut dst = [0u8; 32];
+    let mut src = [0u8; 32];
+    for i in 0usize..32 {
+        dst[i] = (i as u8).wrapping_mul(13);
+        src[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_XOR {
+        src[0] = (i & 0xff) as u8;
+        xor_block_32(&mut dst, &src);
+        acc = acc.wrapping_add(dst[0] as u64).wrapping_add(dst[31] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("xor_block_32", ns, ITERS_XOR);
+}
+
+#[unconfined]
+fn bench_pbkdf2_f_c1() {
     let mut pw = [0u8; 32];
-    for i in 0usize..32usize {
+    let mut salt = [0u8; 16];
+    for i in 0usize..32 {
         pw[i] = (i as u8).wrapping_mul(7);
     }
-    let mut salt = [0u8; 16];
-    for i in 0usize..16usize {
+    for i in 0usize..16 {
         salt[i] = (i as u8).wrapping_mul(31);
     }
     let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_C10 {
+    for i in 0..ITERS_PBKDF2_F_C1 {
+        pw[0] = (i & 0xff) as u8;
+        let dk = pbkdf2_f(pw.as_slice(), salt.as_slice(), 1, 1);
+        acc = acc.wrapping_add(dk[0] as u64).wrapping_add(dk[31] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("pbkdf2_f_c1", ns, ITERS_PBKDF2_F_C1);
+}
+
+#[unconfined]
+fn bench_pbkdf2_hmac_sha256_32_c10() {
+    let mut pw = [0u8; 32];
+    let mut salt = [0u8; 16];
+    for i in 0usize..32 {
+        pw[i] = (i as u8).wrapping_mul(7);
+    }
+    for i in 0usize..16 {
+        salt[i] = (i as u8).wrapping_mul(31);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PBKDF2_C10 {
         pw[0] = (i & 0xff) as u8;
         match pbkdf2_hmac_sha256_32(pw.as_slice(), salt.as_slice(), 10) {
             Some(k) => acc = acc.wrapping_add(k[0] as u64).wrapping_add(k[31] as u64),
@@ -68,25 +110,27 @@ fn bench_pbkdf2_32_c10() {
     if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("pbkdf2_32_c10", ns, ITERS_C10);
+    print_bench("pbkdf2_hmac_sha256_32_c10", ns, ITERS_PBKDF2_C10);
 }
 
 #[unconfined]
-fn bench_pbkdf2_64_c1() {
+fn bench_pbkdf2_hmac_sha256_dk64_c1() {
     let mut pw = [0u8; 32];
-    for i in 0usize..32usize {
+    let mut salt = [0u8; 16];
+    for i in 0usize..32 {
         pw[i] = (i as u8).wrapping_mul(7);
     }
-    let mut salt = [0u8; 16];
-    for i in 0usize..16usize {
+    for i in 0usize..16 {
         salt[i] = (i as u8).wrapping_mul(31);
     }
     let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_C1 {
+    for i in 0..ITERS_PBKDF2_64_C1 {
         pw[0] = (i & 0xff) as u8;
-        match pbkdf2_hmac_sha256_64(pw.as_slice(), salt.as_slice(), 1) {
-            Some(k) => acc = acc.wrapping_add(k[0] as u64).wrapping_add(k[63] as u64),
+        match pbkdf2_hmac_sha256(pw.as_slice(), salt.as_slice(), 1, 64) {
+            Some(k) => {
+                acc = acc.wrapping_add(k[0] as u64).wrapping_add(k[63] as u64);
+            },
             None => acc = acc.wrapping_add(1),
         }
     }
@@ -94,26 +138,25 @@ fn bench_pbkdf2_64_c1() {
     if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("pbkdf2_64_c1", ns, ITERS_C1);
+    print_bench("pbkdf2_hmac_sha256_dk64_c1", ns, ITERS_PBKDF2_64_C1);
 }
 
 #[unconfined]
-fn bench_pbkdf2_verify_c10() {
+fn bench_verify_pbkdf2_32_c1() {
     let mut pw = [0u8; 32];
-    for i in 0usize..32usize {
+    let mut salt = [0u8; 16];
+    for i in 0usize..32 {
         pw[i] = (i as u8).wrapping_mul(7);
     }
-    let mut salt = [0u8; 16];
-    for i in 0usize..16usize {
+    for i in 0usize..16 {
         salt[i] = (i as u8).wrapping_mul(31);
     }
-    let expected = pbkdf2_hmac_sha256_32(pw.as_slice(), salt.as_slice(), 10).unwrap();
+    let expected = pbkdf2_hmac_sha256_32(pw.as_slice(), salt.as_slice(), 1).unwrap();
     let mut acc: u64 = 0;
     let start = Instant::now();
-    for i in 0..ITERS_VERIFY {
+    for i in 0..ITERS_VERIFY_C1 {
         pw[0] = (i & 0xff) as u8;
-        let ok = pbkdf2_verify_32(pw.as_slice(), salt.as_slice(), 10, &expected);
-        if ok {
+        if verify_pbkdf2_32(pw.as_slice(), salt.as_slice(), 1, &expected) {
             acc = acc.wrapping_add(1);
         } else {
             acc = acc.wrapping_add(2);
@@ -123,13 +166,15 @@ fn bench_pbkdf2_verify_c10() {
     if acc == 0xffff_ffff_ffff_ffff {
         println!("never {}", acc);
     }
-    print_bench("pbkdf2_verify_c10", ns, ITERS_VERIFY);
+    print_bench("verify_pbkdf2_32_c1", ns, ITERS_VERIFY_C1);
 }
 
 #[unconfined]
 pub fn main() {
-    bench_pbkdf2_32_c1();
-    bench_pbkdf2_32_c10();
-    bench_pbkdf2_64_c1();
-    bench_pbkdf2_verify_c10();
+    bench_encode_be_u32();
+    bench_xor_block_32();
+    bench_pbkdf2_f_c1();
+    bench_pbkdf2_hmac_sha256_32_c10();
+    bench_pbkdf2_hmac_sha256_dk64_c1();
+    bench_verify_pbkdf2_32_c1();
 }

@@ -1,0 +1,194 @@
+#![targets("x86_64-linux")]
+
+use merkle_tree::{leaf_hash, node_hash, merkle_root, build_proof, verify_inclusion, ct_eq_hash};
+use std::time::Instant;
+
+const ITERS_LEAF_HASH: u64 = 200000;
+const ITERS_NODE_HASH: u64 = 200000;
+const ITERS_MERKLE_ROOT_8: u64 = 100000;
+const ITERS_BUILD_PROOF: u64 = 100000;
+const ITERS_VERIFY: u64 = 100000;
+const ITERS_CT_EQ: u64 = 500000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_leaf_hash() {
+    let mut payload = [0u8; 64];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LEAF_HASH {
+        payload[0] = (i & 0xff) as u8;
+        payload[1] = ((i >> 8) & 0xff) as u8;
+        let h = leaf_hash(payload.as_slice());
+        acc = acc.wrapping_add(h[0] as u64).wrapping_add(h[31] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("leaf_hash", ns, ITERS_LEAF_HASH);
+}
+
+#[unconfined]
+fn bench_node_hash() {
+    let mut left = [0u8; 32];
+    let mut right = [0u8; 32];
+    for i in 0usize..32 {
+        left[i] = (i as u8).wrapping_mul(13);
+        right[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NODE_HASH {
+        left[0] = (i & 0xff) as u8;
+        right[0] = ((i >> 8) & 0xff) as u8;
+        let h = node_hash(&left, &right);
+        acc = acc.wrapping_add(h[0] as u64).wrapping_add(h[31] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("node_hash", ns, ITERS_NODE_HASH);
+}
+
+#[unconfined]
+fn bench_merkle_root_8() {
+    // Pre-build 8 distinct leaves
+    let mut leaves: [[u8; 32]; 8] = [[0u8; 32]; 8];
+    for j in 0usize..8 {
+        for i in 0usize..32 {
+            leaves[j][i] = ((j * 32 + i) as u8).wrapping_mul(17);
+        }
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MERKLE_ROOT_8 {
+        leaves[0][0] = (i & 0xff) as u8;
+        let root = merkle_root(&leaves);
+        acc = acc.wrapping_add(root[0] as u64).wrapping_add(root[31] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("merkle_root_8", ns, ITERS_MERKLE_ROOT_8);
+}
+
+#[unconfined]
+fn bench_build_proof() {
+    let mut leaves: [[u8; 32]; 8] = [[0u8; 32]; 8];
+    for j in 0usize..8 {
+        for i in 0usize..32 {
+            leaves[j][i] = ((j * 32 + i) as u8).wrapping_mul(17);
+        }
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BUILD_PROOF {
+        let idx = i as usize & 7;
+        leaves[0][0] = (i & 0xff) as u8;
+        match build_proof(&leaves, idx) {
+            Some((sibs, dirs)) => {
+                let mut sum: u64 = 0;
+                let mut k: usize = 0;
+                while k < sibs.len() {
+                    sum = sum.wrapping_add(sibs[k][0] as u64);
+                    k = k + 1;
+                }
+                let mut m: usize = 0;
+                while m < dirs.len() {
+                    if dirs[m] { sum = sum.wrapping_add(1); }
+                    m = m + 1;
+                }
+                acc = acc.wrapping_add(sum);
+            },
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("build_proof", ns, ITERS_BUILD_PROOF);
+}
+
+#[unconfined]
+fn bench_verify_inclusion() {
+    let mut leaves: [[u8; 32]; 8] = [[0u8; 32]; 8];
+    for j in 0usize..8 {
+        for i in 0usize..32 {
+            leaves[j][i] = ((j * 32 + i) as u8).wrapping_mul(17);
+        }
+    }
+    let root = merkle_root(&leaves);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_VERIFY {
+        let idx = i as usize & 7;
+        leaves[0][0] = (i & 0xff) as u8;
+        let r = merkle_root(&leaves);
+        match build_proof(&leaves, idx) {
+            Some((sibs, dirs)) => {
+                if verify_inclusion(&leaves[idx], sibs.as_slice(), dirs.as_slice(), &r) {
+                    acc = acc.wrapping_add(1);
+                } else {
+                    acc = acc.wrapping_add(2);
+                }
+            },
+            None => acc = acc.wrapping_add(3),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("verify_inclusion", ns, ITERS_VERIFY);
+}
+
+#[unconfined]
+fn bench_ct_eq_hash() {
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    for i in 0usize..32 {
+        a[i] = (i as u8).wrapping_mul(13);
+        b[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CT_EQ {
+        a[0] = (i & 0xff) as u8;
+        b[0] = ((i >> 8) & 0xff) as u8;
+        if ct_eq_hash(&a, &b) {
+            acc = acc.wrapping_add(1);
+        } else {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("ct_eq_hash", ns, ITERS_CT_EQ);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_leaf_hash();
+    bench_node_hash();
+    bench_merkle_root_8();
+    bench_build_proof();
+    bench_verify_inclusion();
+    bench_ct_eq_hash();
+}

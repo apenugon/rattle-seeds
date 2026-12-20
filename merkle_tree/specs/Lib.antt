@@ -1,0 +1,121 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `merkle_tree` (domain-separated SHA-256
+-- binary Merkle tree with anti-malleability odd-node promotion & inclusion proofs),
+-- composing `Rattle.sha256.specs.sha256_spec`.
+
+from Prim.Native.Nat use bit_xor, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.sha256.specs use sha256_spec
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub LEAF_PREFIX : ℕ
+LEAF_PREFIX = 0
+
+abbrev pub NODE_PREFIX : ℕ
+NODE_PREFIX = 1
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub idx_hash : List (List ℕ) → ℕ → List ℕ
+idx_hash xs i = elim (get_elem? xs i) [ | none ↦ [] | some h ↦ h ]
+
+abbrev pub idx_bool : List Bool → ℕ → Bool
+idx_bool xs i = elim (get_elem? xs i) [ | none ↦ false | some b ↦ b ]
+
+-- Exact prefix of length `k` of a list (replaces non-public `native.List.slice`)
+unfoldable pub take_n : {A : Type 0} → List A → ℕ → List A
+take_n _ zero = []
+take_n [] (suc _) = []
+take_n (x ∷ xs) (suc k) = x ∷ take_n xs k
+
+-- Domain-separated leaf hash: SHA-256(0x00 || payload)
+abbrev pub leaf_hash_spec : List ℕ → List ℕ
+leaf_hash_spec payload = sha256_spec (LEAF_PREFIX ∷ payload)
+
+-- Domain-separated internal node hash: SHA-256(0x01 || left || right)
+abbrev pub node_hash_spec : List ℕ → List ℕ → List ℕ
+node_hash_spec left right = sha256_spec ((NODE_PREFIX ∷ left) ++ right)
+
+-- RFC 6962 empty tree root: SHA-256([])
+abbrev pub empty_root_spec : List ℕ
+empty_root_spec = sha256_spec []
+
+-- Constant-time 32-byte digest comparison
+unfoldable pub ct_diff_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ
+ct_diff_go _ _ acc _ zero = acc
+ct_diff_go a b acc i (suc rem) =
+  ct_diff_go a b (bit_or acc (bit_xor (idx_u8 a i) (idx_u8 b i))) (i + 1) rem
+
+abbrev pub ct_eq_hash_spec : List ℕ → List ℕ → Bool
+ct_eq_hash_spec a b = eqb (ct_diff_go a b 0 0 32) 0
+
+-- Single parent level reduction: pairs (2*k, 2*k+1) via `node_hash_spec`;
+-- an unpaired trailing odd node is promoted directly (anti-CVE-2012-2459).
+unfoldable pub merkle_level_go : List (List ℕ) → ℕ → ℕ → List (List ℕ) → List (List ℕ)
+merkle_level_go _ _ zero acc = acc
+merkle_level_go nodes i (suc rem) acc =
+  cond (ltb (i + 1) (length nodes))
+    (merkle_level_go nodes (i + 2) rem (acc ++ (node_hash_spec (idx_hash nodes i) (idx_hash nodes (i + 1)) ∷ [])))
+    (acc ++ (idx_hash nodes i ∷ []))
+
+abbrev pub merkle_level_spec : List (List ℕ) → List (List ℕ)
+merkle_level_spec nodes = merkle_level_go nodes 0 ((length nodes + 1) / 2) []
+
+-- Iterative Merkle root reduction bounded by `fuel` steps
+unfoldable pub merkle_root_go : List (List ℕ) → ℕ → List ℕ
+merkle_root_go nodes zero = idx_hash nodes 0
+merkle_root_go nodes (suc rem) =
+  cond (ltb 1 (length nodes))
+    (merkle_root_go (merkle_level_spec nodes) rem)
+    (idx_hash nodes 0)
+
+abbrev pub merkle_root_spec : List (List ℕ) → List ℕ
+merkle_root_spec leaves =
+  cond (eqb (length leaves) 0)
+    empty_root_spec
+    (merkle_root_go leaves (length leaves))
+
+-- Inclusion proof folding from leaf to root:
+-- `is_right[i] == true` means sibling is on the RIGHT: `node_hash(cur, sib)`
+-- `is_right[i] == false` means sibling is on the LEFT: `node_hash(sib, cur)`
+unfoldable pub proof_root_go : List ℕ → List (List ℕ) → List Bool → ℕ → ℕ → List ℕ
+proof_root_go cur _ _ _ zero = cur
+proof_root_go cur sibs dirs i (suc rem) =
+  let sib = idx_hash sibs i in
+  let nxt = cond (idx_bool dirs i) (node_hash_spec cur sib) (node_hash_spec sib cur) in
+  proof_root_go nxt sibs dirs (i + 1) rem
+
+abbrev pub compute_proof_root_spec : List ℕ → List (List ℕ) → List Bool → List ℕ
+compute_proof_root_spec leaf sibs dirs = proof_root_go leaf sibs dirs 0 (length sibs)
+
+abbrev pub verify_inclusion_spec : List ℕ → List (List ℕ) → List Bool → List ℕ → Bool
+verify_inclusion_spec leaf sibs dirs expected_root =
+  eqb (length sibs) (length dirs)
+  && ct_eq_hash_spec (compute_proof_root_spec leaf sibs dirs) expected_root
+
+-- Inclusion proof builder: collects `(siblings, is_right)` walking up levels
+unfoldable pub build_proof_go : List (List ℕ) → ℕ → List (List ℕ) → List Bool → ℕ → List (List ℕ) × List Bool
+build_proof_go _ _ sibs dirs zero = (sibs, dirs)
+build_proof_go nodes idx sibs dirs (suc rem) =
+  cond (ltb 1 (length nodes))
+    (let is_even = eqb (idx % 2) 0 in
+     let sib_idx = cond is_even (idx + 1) (idx - 1) in
+     let has_sib = ltb sib_idx (length nodes) in
+     let nsibs = cond has_sib (sibs ++ (idx_hash nodes sib_idx ∷ [])) sibs in
+     let ndirs = cond has_sib (dirs ++ (is_even ∷ [])) dirs in
+     build_proof_go (merkle_level_spec nodes) (idx / 2) nsibs ndirs rem)
+    (sibs, dirs)
+
+abbrev pub build_proof_spec : List (List ℕ) → ℕ → Option (List (List ℕ) × List Bool)
+build_proof_spec leaves idx =
+  cond (ltb idx (length leaves))
+    (some (build_proof_go leaves idx [] [] (length leaves)))
+    none

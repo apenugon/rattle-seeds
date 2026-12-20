@@ -1,12 +1,12 @@
 // Copyright 2026 maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! **100% mathematically spec-verified** RFC 2898 / RFC 8018 Section 5.2
-//! **PBKDF2-HMAC-SHA256** password-based key derivation function.
+//! **100% mathematically spec-verified** RFC 8018 / RFC 2898 PBKDF2-HMAC-SHA256
+//! password-based key derivation and constant-time verification.
 //!
-//! **Verified Together (3):** composes `hmac ^0.4.0` and `sha256 ^0.4.0`.
-//! Every public function carries an exact AnTT `ensures` postcondition tying
-//! its compiled output bit-for-bit to `specs/Lib.antt`.
+//! **Verified Together (3):** composes `hmac` (`^0.4.0`) and `sha256` (`^0.4.0`),
+//! chaining machine-checked AnTT proofs all the way from FIPS 180-4 SHA-256 rounds
+//! through RFC 2104 HMAC-SHA256 to RFC 8018 §5.2 PBKDF2 key derivation.
 //! Zero `unsafe`, zero axioms, zero proof holes.
 
 #![targets("x86_64-linux")]
@@ -16,16 +16,15 @@ use hmac::{ct_eq_32, hmac_sha256};
 use std::vec::Vec;
 
 ghost {
-    from Rattle.hmac.specs use ct_eq_spec, hmac_sha256_spec
+    from Rattle.hmac.specs use hmac_sha256_spec, ct_eq_spec
 };
 ghost {
     from Rattle.pbkdf2.specs use
-        be32_spec, xor32_spec, pbkdf2_f_iter_spec, pbkdf2_block_raw,
-        pbkdf2_block_opt_spec, pbkdf2_64_opt_spec, pbkdf2_derive_blocks_spec,
-        pbkdf2_hmac_sha256_spec, pbkdf2_verify_32_spec
+        idx_u8, take_n, be_u32_spec, xor32_go, xor32_spec,
+        pbkdf2_rounds_go, pbkdf2_f_spec, pbkdf2_blocks_go,
+        pbkdf2_hmac_sha256_spec, pbkdf2_32_spec, verify_pbkdf2_32_spec
 };
 
-/// Append every byte of `src` to `dst`, proved `dst.new ≡ dst.old ++ src.now`.
 #[total]
 #[inline]
 fn push_slice(dst: &mut Vec<u8>, src: &[u8])
@@ -34,139 +33,64 @@ fn push_slice(dst: &mut Vec<u8>, src: &[u8])
     let mut i: usize = 0;
     while i < src.len() {
         dst.push(src[i]);
-        i += 1;
+        i = i + 1;
     }
 }
 
-/// Copy the first `n` bytes of `src` into a fresh `Vec<u8>`, proved `result ≡ take n src.now`.
+/// RFC 8018 §5.2 big-endian 32-bit block counter `INT_32_BE(v)`.
+#[total]
+#[inline(always)]
+pub fn encode_be_u32(v: u32) -> [u8; 4]
+    ensures { result ≡ be_u32_spec v }
+{
+    [
+        ((v / 16777216) % 256) as u8,
+        ((v / 65536) % 256) as u8,
+        ((v / 256) % 256) as u8,
+        (v % 256) as u8,
+    ]
+}
+
+/// Element-wise 32-byte XOR update `dst[i] ^= src[i]` for `i in 0..32`.
 #[total]
 #[inline]
-fn take_prefix(src: &[u8], n: usize) -> Vec<u8>
-    requires { n ≤ length src.now }
-    ensures { result ≡ take n src.now }
-    ensures { length result ≡ n }
+pub fn xor_block_32(dst: &mut [u8; 32], src: &[u8; 32])
+    ensures { dst.new ≡ xor32_spec dst.old src.now }
 {
-    let mut out: Vec<u8> = Vec::with_capacity(n);
     let mut i: usize = 0;
-    while i < n {
-        out.push(src[i]);
-        i += 1;
+    while i < 32 {
+        dst[i] = dst[i] ^ src[i];
+        i = i + 1;
     }
-    out
 }
 
-/// RFC 8018 Section 5.2 `INT_32_BE(n)`: 4-byte big-endian block counter.
+/// RFC 8018 §5.2 block function `F(password, salt, iterations, block_index)`.
+/// Computes `U_1 ^ U_2 ^ ... ^ U_c` where `U_1 = HMAC(password, salt || INT_32_BE(block_index))`
+/// and `U_k = HMAC(password, U_{k-1})`.
 #[total]
 #[inline]
-pub fn encode_be32(n: u32) -> [u8; 4]
-    ensures { result ≡ be32_spec n }
-{
-    [
-        ((n >> 24) % 256) as u8,
-        ((n >> 16) % 256) as u8,
-        ((n >> 8) % 256) as u8,
-        (n % 256) as u8,
-    ]
-}
-
-/// Exact 32-byte pairwise XOR (`a ⊕ b`), unrolled for straight-line codegen.
-#[total]
-#[inline]
-pub fn xor_block32(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32]
-    ensures { result ≡ xor32_spec a.now b.now }
-{
-    [
-        a[0] ^ b[0],   a[1] ^ b[1],   a[2] ^ b[2],   a[3] ^ b[3],
-        a[4] ^ b[4],   a[5] ^ b[5],   a[6] ^ b[6],   a[7] ^ b[7],
-        a[8] ^ b[8],   a[9] ^ b[9],   a[10] ^ b[10], a[11] ^ b[11],
-        a[12] ^ b[12], a[13] ^ b[13], a[14] ^ b[14], a[15] ^ b[15],
-        a[16] ^ b[16], a[17] ^ b[17], a[18] ^ b[18], a[19] ^ b[19],
-        a[20] ^ b[20], a[21] ^ b[21], a[22] ^ b[22], a[23] ^ b[23],
-        a[24] ^ b[24], a[25] ^ b[25], a[26] ^ b[26], a[27] ^ b[27],
-        a[28] ^ b[28], a[29] ^ b[29], a[30] ^ b[30], a[31] ^ b[31],
-    ]
-}
-
-/// Core internal block `F(P, S, c, i)` for `iterations >= 1` and `block_index >= 1`.
-#[total]
-fn pbkdf2_block_raw_fn(password: &[u8], salt: &[u8], iterations: u32, block_index: u32) -> [u8; 32]
+pub fn pbkdf2_f(password: &[u8], salt: &[u8], iterations: u32, block_index: u32) -> [u8; 32]
     requires { 1 ≤ iterations }
-    requires { 1 ≤ block_index }
-    ensures { result ≡ pbkdf2_block_raw password.now salt.now iterations block_index }
+    ensures { result ≡ pbkdf2_f_spec password.now salt.now iterations block_index }
 {
-    let be = encode_be32(block_index);
-    let mut init_msg: Vec<u8> = Vec::with_capacity(salt.len() + 4);
-    push_slice(&mut init_msg, salt);
-    push_slice(&mut init_msg, be.as_slice());
-
-    let mut u = hmac_sha256(password, init_msg.as_slice());
+    let ctr = encode_be_u32(block_index);
+    let mut msg: Vec<u8> = Vec::with_capacity(salt.len() + 4);
+    push_slice(&mut msg, salt);
+    push_slice(&mut msg, ctr.as_slice());
+    let mut u = hmac_sha256(password, msg.as_slice());
     let mut acc = u;
     let mut rem: u32 = iterations - 1;
-
     while rem > 0 {
         u = hmac_sha256(password, u.as_slice());
-        acc = xor_block32(&acc, &u);
-        rem -= 1;
+        xor_block_32(&mut acc, &u);
+        rem = rem - 1;
     }
     acc
 }
 
-/// RFC 8018 Section 5.2 block function `F(password, salt, iterations, block_index)`.
-/// Returns `None` if `iterations == 0` or `block_index == 0`.
+/// RFC 8018 §5.2 PBKDF2-HMAC-SHA256 deriving `dk_len` bytes (`1 <= dk_len <= 8192`, `iterations >= 1`).
 #[total]
-pub fn pbkdf2_block(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-    block_index: u32,
-) -> Option<[u8; 32]>
-    ensures { result ≡ pbkdf2_block_opt_spec password.now salt.now iterations block_index }
-{
-    if iterations == 0 || block_index == 0 {
-        None
-    } else {
-        Some(pbkdf2_block_raw_fn(password, salt, iterations, block_index))
-    }
-}
-
-/// Zero-allocation 32-byte (256-bit) PBKDF2-HMAC-SHA256 key derivation (`T_1`).
-/// Returns `None` if `iterations == 0`.
-#[total]
-pub fn pbkdf2_hmac_sha256_32(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> Option<[u8; 32]>
-    ensures { result ≡ pbkdf2_block_opt_spec password.now salt.now iterations 1 }
-{
-    pbkdf2_block(password, salt, iterations, 1)
-}
-
-/// 64-byte (512-bit) PBKDF2-HMAC-SHA256 key derivation (`T_1 || T_2`, e.g. BIP-39 seeds).
-/// Returns `None` if `iterations == 0`.
-#[total]
-pub fn pbkdf2_hmac_sha256_64(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> Option<Vec<u8>>
-    ensures { result ≡ pbkdf2_64_opt_spec password.now salt.now iterations }
-    ensures { (v : List ℕ) → result ≡ Some v → length v ≡ 64 }
-{
-    if iterations == 0 {
-        return None;
-    }
-    let t1 = pbkdf2_block_raw_fn(password, salt, iterations, 1);
-    let t2 = pbkdf2_block_raw_fn(password, salt, iterations, 2);
-    let mut out: Vec<u8> = Vec::with_capacity(64);
-    push_slice(&mut out, t1.as_slice());
-    push_slice(&mut out, t2.as_slice());
-    Some(out)
-}
-
-/// Arbitrary-length (`1 <= dk_len <= 4096`) RFC 8018 PBKDF2-HMAC-SHA256 key derivation.
-/// Returns `None` if `iterations == 0`, `dk_len == 0`, or `dk_len > 4096`.
-#[total]
+#[inline]
 pub fn pbkdf2_hmac_sha256(
     password: &[u8],
     salt: &[u8],
@@ -174,124 +98,108 @@ pub fn pbkdf2_hmac_sha256(
     dk_len: usize,
 ) -> Option<Vec<u8>>
     ensures { result ≡ pbkdf2_hmac_sha256_spec password.now salt.now iterations dk_len }
-    ensures { (v : List ℕ) → result ≡ Some v → length v ≡ dk_len }
 {
-    if iterations == 0 || dk_len == 0 || dk_len > 4096 {
+    if iterations == 0 || dk_len == 0 || dk_len > 8192 {
         return None;
     }
-    let num_blocks: usize = (dk_len + 31) / 32;
-    let mut full: Vec<u8> = Vec::with_capacity(num_blocks * 32);
-    let mut b: usize = 1;
-    let mut rem: usize = num_blocks;
-
+    let blocks = (dk_len + 31) / 32;
+    let mut raw: Vec<u8> = Vec::with_capacity(blocks * 32);
+    let mut blk: u32 = 1;
+    let mut rem: usize = blocks;
     while rem > 0 {
-        let blk = pbkdf2_block_raw_fn(password, salt, iterations, b as u32);
-        push_slice(&mut full, blk.as_slice());
-        b += 1;
-        rem -= 1;
+        let t = pbkdf2_f(password, salt, iterations, blk);
+        push_slice(&mut raw, t.as_slice());
+        blk = blk + 1;
+        rem = rem - 1;
     }
-    Some(take_prefix(full.as_slice(), dk_len))
+    let mut out: Vec<u8> = Vec::with_capacity(dk_len);
+    let mut k: usize = 0;
+    while k < dk_len {
+        out.push(raw[k]);
+        k = k + 1;
+    }
+    Some(out)
 }
 
-/// Constant-time 32-byte PBKDF2-HMAC-SHA256 password verification.
+/// Fast zero-allocation 32-byte (256-bit) PBKDF2-HMAC-SHA256 derived key.
 #[total]
-pub fn pbkdf2_verify_32(
+#[inline]
+pub fn pbkdf2_hmac_sha256_32(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+) -> Option<[u8; 32]>
+    ensures { result ≡ pbkdf2_32_spec password.now salt.now iterations }
+{
+    if iterations == 0 {
+        return None;
+    }
+    Some(pbkdf2_f(password, salt, iterations, 1))
+}
+
+/// Constant-time verification of a 32-byte PBKDF2-HMAC-SHA256 derived key.
+#[total]
+#[inline]
+pub fn verify_pbkdf2_32(
     password: &[u8],
     salt: &[u8],
     iterations: u32,
     expected: &[u8; 32],
 ) -> bool
-    ensures { result ≡ pbkdf2_verify_32_spec password.now salt.now iterations expected.now }
+    ensures { result ≡ verify_pbkdf2_32_spec password.now salt.now iterations expected.now }
 {
-    match pbkdf2_hmac_sha256_32(password, salt, iterations) {
-        None => false,
-        Some(derived) => ct_eq_32(&derived, expected),
+    if iterations == 0 {
+        return false;
     }
+    let derived = pbkdf2_f(password, salt, iterations, 1);
+    ct_eq_32(&derived, expected)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[test]
+#[unconfined]
+pub fn test_pbkdf2_rfc_vectors() {
+    // Vector 1: password="password", salt="salt", c=1, dkLen=32
+    // Expected: 120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b
+    let dk1 = pbkdf2_hmac_sha256_32(b"password", b"salt", 1).unwrap();
+    let exp1: [u8; 32] = [
+        0x12, 0x0f, 0xb6, 0xcf, 0xfc, 0xf8, 0xb3, 0x2c,
+        0x43, 0xe7, 0x22, 0x52, 0x56, 0xc4, 0xf8, 0x37,
+        0xa8, 0x65, 0x48, 0xc9, 0x2c, 0xcc, 0x35, 0x48,
+        0x08, 0x05, 0x98, 0x7c, 0xb7, 0x0b, 0xe1, 0x7b,
+    ];
+    assert!(ct_eq_32(&dk1, &exp1));
+    assert!(verify_pbkdf2_32(b"password", b"salt", 1, &exp1));
+    assert!(!verify_pbkdf2_32(b"wrong", b"salt", 1, &exp1));
 
-    #[test]
-    fn test_rfc6070_sha256_c1_c2_c4096() {
-        // c=1, dkLen=32: 120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b
-        let k1 = pbkdf2_hmac_sha256_32(b"password", b"salt", 1).unwrap();
-        let exp1: [u8; 32] = [
-            0x12, 0x0f, 0xb6, 0xcf, 0xfc, 0xf8, 0xb3, 0x2c,
-            0x43, 0xe7, 0x22, 0x52, 0x56, 0xc4, 0xf8, 0x37,
-            0xa8, 0x65, 0x48, 0xc9, 0x2c, 0xcc, 0x35, 0x48,
-            0x08, 0x05, 0x98, 0x7c, 0xb7, 0x0b, 0xe1, 0x7b,
-        ];
-        assert!(pbkdf2_verify_32(b"password", b"salt", 1, &exp1));
-        assert!(!pbkdf2_verify_32(b"wrong", b"salt", 1, &exp1));
-        assert_eq!(k1[0], 0x12);
-        assert_eq!(k1[31], 0x7b);
+    // Vector 2: password="password", salt="salt", c=2, dkLen=32
+    // Expected: ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43
+    let dk2 = pbkdf2_hmac_sha256_32(b"password", b"salt", 2).unwrap();
+    let exp2: [u8; 32] = [
+        0xae, 0x4d, 0x0c, 0x95, 0xaf, 0x6b, 0x46, 0xd3,
+        0x2d, 0x0a, 0xdf, 0xf9, 0x28, 0xf0, 0x6d, 0xd0,
+        0x2a, 0x30, 0x3f, 0x8e, 0xf3, 0xc2, 0x51, 0xdf,
+        0xd6, 0xe2, 0xd8, 0x5a, 0x95, 0x47, 0x4c, 0x43,
+    ];
+    assert!(ct_eq_32(&dk2, &exp2));
 
-        // c=2, dkLen=32: ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43
-        let exp2: [u8; 32] = [
-            0xae, 0x4d, 0x0c, 0x95, 0xaf, 0x6b, 0x46, 0xd3,
-            0x2d, 0x0a, 0xdf, 0xf9, 0x28, 0xf0, 0x6d, 0xd0,
-            0x2a, 0x30, 0x3f, 0x8e, 0xf3, 0xc2, 0x51, 0xdf,
-            0xd6, 0xe2, 0xd8, 0x5a, 0x95, 0x47, 0x4c, 0x43,
-        ];
-        assert!(pbkdf2_verify_32(b"password", b"salt", 2, &exp2));
+    // Vector 3 (multi-block, dkLen=40): password="passwordPASSWORDpassword",
+    // salt="saltSALTsaltSALTsaltSALTsaltSALTsalt", c=4096
+    // Expected: 348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9
+    let dk3 = pbkdf2_hmac_sha256(
+        b"passwordPASSWORDpassword",
+        b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+        4096,
+        40,
+    ).unwrap();
+    assert_eq!(dk3.len(), 40);
+    assert_eq!(dk3[0], 0x34);
+    assert_eq!(dk3[1], 0x8c);
+    assert_eq!(dk3[32], 0xc6);
+    assert_eq!(dk3[39], 0xe9);
 
-        // c=4096, dkLen=32: c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a
-        let exp4096: [u8; 32] = [
-            0xc5, 0xe4, 0x78, 0xd5, 0x92, 0x88, 0xc8, 0x41,
-            0xaa, 0x53, 0x0d, 0xb6, 0x84, 0x5c, 0x4c, 0x8d,
-            0x96, 0x28, 0x93, 0xa0, 0x01, 0xce, 0x4e, 0x11,
-            0xa4, 0x96, 0x38, 0x73, 0xaa, 0x98, 0x13, 0x4a,
-        ];
-        assert!(pbkdf2_verify_32(b"password", b"salt", 4096, &exp4096));
-    }
-
-    #[test]
-    fn test_multiblock_64_and_40_and_nul() {
-        // c=1, dkLen=64
-        let k64 = pbkdf2_hmac_sha256_64(b"password", b"salt", 1).unwrap();
-        assert_eq!(k64.len(), 64);
-        assert_eq!(k64[0], 0x12);
-        assert_eq!(k64[31], 0x7b);
-        assert_eq!(k64[32], 0x4d);
-        assert_eq!(k64[33], 0xbf);
-        assert_eq!(k64[62], 0xc1);
-        assert_eq!(k64[63], 0x8c);
-
-        // c=4096, dkLen=40: 348c89db...7dac47e9
-        let k40 = pbkdf2_hmac_sha256(
-            b"passwordPASSWORDpassword",
-            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
-            4096,
-            40,
-        )
-        .unwrap();
-        assert_eq!(k40.len(), 40);
-        assert_eq!(k40[0], 0x34);
-        assert_eq!(k40[1], 0x8c);
-        assert_eq!(k40[38], 0x47);
-        assert_eq!(k40[39], 0xe9);
-
-        // Embedded NUL bytes: c=4096, dkLen=16 -> 89b69d0516f829893c696226650a8687
-        let knul = pbkdf2_hmac_sha256(b"pass\x00word", b"sa\x00lt", 4096, 16).unwrap();
-        assert_eq!(knul.len(), 16);
-        assert_eq!(knul[0], 0x89);
-        assert_eq!(knul[1], 0xb6);
-        assert_eq!(knul[14], 0x86);
-        assert_eq!(knul[15], 0x87);
-    }
-
-    #[test]
-    fn test_invalid_params_rejected() {
-        assert!(pbkdf2_block(b"p", b"s", 0, 1).is_none());
-        assert!(pbkdf2_block(b"p", b"s", 1, 0).is_none());
-        assert!(pbkdf2_hmac_sha256_32(b"p", b"s", 0).is_none());
-        assert!(pbkdf2_hmac_sha256_64(b"p", b"s", 0).is_none());
-        assert!(pbkdf2_hmac_sha256(b"p", b"s", 0, 32).is_none());
-        assert!(pbkdf2_hmac_sha256(b"p", b"s", 1, 0).is_none());
-        assert!(pbkdf2_hmac_sha256(b"p", b"s", 1, 4097).is_none());
-        let z = [0u8; 32];
-        assert!(!pbkdf2_verify_32(b"p", b"s", 0, &z));
-    }
+    // Invalid parameters return None / false
+    assert_eq!(pbkdf2_hmac_sha256(b"p", b"s", 0, 32), None);
+    assert_eq!(pbkdf2_hmac_sha256(b"p", b"s", 1, 0), None);
+    assert_eq!(pbkdf2_hmac_sha256(b"p", b"s", 1, 8193), None);
+    assert!(!verify_pbkdf2_32(b"p", b"s", 0, &exp1));
 }

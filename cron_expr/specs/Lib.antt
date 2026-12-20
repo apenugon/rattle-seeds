@@ -1,0 +1,225 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `cron_expr` (5-field POSIX/Vixie cron
+-- parser, 64-bit bitmask schedule matcher, Gregorian calendar utilities, and
+-- same-day next-fire minute lookup).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Exact 2^k for `0 <= k <= 63`
+unfoldable pub bit_mask_spec : ℕ → ℕ
+bit_mask_spec zero = 1
+bit_mask_spec (suc k) = 2 * bit_mask_spec k
+
+abbrev pub has_bit_spec : ℕ → ℕ → Bool
+has_bit_spec mask k = eqb (bit_and (mask / bit_mask_spec k) 1) 1
+
+abbrev pub is_leap_year_spec : ℕ → Bool
+is_leap_year_spec y =
+  (eqb (y % 4) 0 && cond (eqb (y % 100) 0) false true) || eqb (y % 400) 0
+
+abbrev pub days_in_month_spec : ℕ → ℕ → Option ℕ
+days_in_month_spec y m =
+  cond (eqb m 1 || eqb m 3 || eqb m 5 || eqb m 7 || eqb m 8 || eqb m 10 || eqb m 12)
+    (some 31)
+    (cond (eqb m 4 || eqb m 6 || eqb m 9 || eqb m 11)
+      (some 30)
+      (cond (eqb m 2)
+        (some (cond (is_leap_year_spec y) 29 28))
+        none))
+
+-- Build stepped range bitmask `[lo..=hi]` stepping by `step >= 1`, normalizing `7 -> 0` if `norm7`
+unfoldable pub set_range_go : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ
+set_range_go _ _ _ _ acc zero = acc
+set_range_go cur hi step norm7 acc (suc rem) =
+  cond (ltb hi cur)
+    acc
+    (let bit = cond (norm7 && eqb cur 7) 0 cur in
+     set_range_go (cur + step) hi step norm7 (bit_or acc (bit_mask_spec bit)) rem)
+
+abbrev pub set_range_spec : ℕ → ℕ → ℕ → Bool → ℕ
+set_range_spec lo hi step norm7 = set_range_go lo hi step norm7 0 64
+
+-- Parse 1- or 2-digit non-negative decimal integer (`0..=99`) at `bs[p..end]`
+abbrev pub is_digit_b : ℕ → Bool
+is_digit_b b = leb 48 b && leb b 57
+
+abbrev pub parse_u8_2_spec : List ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+parse_u8_2_spec bs p end =
+  cond (leb end p) none
+    (let b0 = idx_u8 bs p in
+     cond (is_digit_b b0)
+       (let d0 = b0 - 48 in
+        cond (ltb (p + 1) end && is_digit_b (idx_u8 bs (p + 1)))
+          (let v1 = d0 * 10 + (idx_u8 bs (p + 1) - 48) in
+           cond (ltb (p + 2) end && is_digit_b (idx_u8 bs (p + 2)))
+             none
+             (some (v1, p + 2)))
+          (some (d0, p + 1)))
+       none)
+
+-- Parse one cron atom (`*`, `*/s`, `n`, `n-m`, `n-m/s`, `n/s`) over `bs[p..end]`
+abbrev pub parse_atom_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Option (ℕ × ℕ)
+parse_atom_spec bs p end min_v max_v allow_dow7 =
+  let hi_limit = cond allow_dow7 7 max_v in
+  cond (leb end p) none
+    (let parsed_range : Option (ℕ × ℕ × ℕ) =
+       cond (eqb (idx_u8 bs p) 42) -- '*'
+         (some (min_v, max_v, p + 1))
+         (elim (parse_u8_2_spec bs p end) [
+           | none ↦ none
+           | some r1 ↦
+               let lo = r1.0 in
+               let p1 = r1.1 in
+               cond (ltb lo min_v || ltb hi_limit lo)
+                 none
+                 (cond (ltb p1 end && eqb (idx_u8 bs p1) 45) -- '-'
+                   (elim (parse_u8_2_spec bs (p1 + 1) end) [
+                     | none ↦ none
+                     | some r2 ↦
+                         let hi = r2.0 in
+                         let p2 = r2.1 in
+                         cond (ltb hi lo || ltb hi_limit hi) none (some (lo, hi, p2))
+                   ])
+                   (cond (ltb p1 end && eqb (idx_u8 bs p1) 47) -- 'n/step' means 'n-max_v/step'
+                     (some (lo, max_v, p1))
+                     (some (lo, lo, p1))))
+         ]) in
+     elim parsed_range [
+       | none ↦ none
+       | some rg ↦
+           let lo = rg.0 in
+           let hi = rg.1 in
+           let q = rg.2 in
+           cond (ltb q end && eqb (idx_u8 bs q) 47) -- '/'
+             (elim (parse_u8_2_spec bs (q + 1) end) [
+               | none ↦ none
+               | some rs ↦
+                   let st = rs.0 in
+                   let q2 = rs.1 in
+                   cond (eqb st 0) none (some (set_range_spec lo hi st allow_dow7, q2))
+             ])
+             (some (set_range_spec lo hi 1 allow_dow7, q))
+     ])
+
+-- Parse comma-separated cron field over `bs[p..end]`
+unfoldable pub parse_field_go : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Option ℕ
+parse_field_go _ _ _ _ _ _ _ zero = none
+parse_field_go bs p end min_v max_v allow_dow7 acc (suc rem) =
+  elim (parse_atom_spec bs p end min_v max_v allow_dow7) [
+    | none ↦ none
+    | some a ↦
+        let nacc = bit_or acc a.0 in
+        let np = a.1 in
+        cond (eqb np end)
+          (some nacc)
+          (cond (ltb np end && eqb (idx_u8 bs np) 44) -- ','
+            (parse_field_go bs (np + 1) end min_v max_v allow_dow7 nacc rem)
+            none)
+  ]
+
+abbrev pub parse_field_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Option ℕ
+parse_field_spec bs start end min_v max_v allow_dow7 =
+  cond (ltb (length bs) end || leb end start || ltb 59 max_v || ltb max_v min_v)
+    none
+    (parse_field_go bs start end min_v max_v allow_dow7 0 (end - start))
+
+-- Skip spaces/tabs (`32` / `9`)
+abbrev pub is_space_b : ℕ → Bool
+is_space_b b = eqb b 32 || eqb b 9
+
+unfoldable pub skip_spaces_go : List ℕ → ℕ → ℕ → ℕ
+skip_spaces_go _ p zero = p
+skip_spaces_go bs p (suc rem) =
+  cond (ltb p (length bs) && is_space_b (idx_u8 bs p))
+    (skip_spaces_go bs (p + 1) rem)
+    p
+
+abbrev pub skip_spaces_spec : List ℕ → ℕ → ℕ
+skip_spaces_spec bs p = skip_spaces_go bs p (length bs - p)
+
+unfoldable pub scan_token_go : List ℕ → ℕ → ℕ → ℕ
+scan_token_go _ p zero = p
+scan_token_go bs p (suc rem) =
+  cond (ltb p (length bs) && cond (is_space_b (idx_u8 bs p)) false true)
+    (scan_token_go bs (p + 1) rem)
+    p
+
+abbrev pub scan_token_spec : List ℕ → ℕ → ℕ
+scan_token_spec bs p = scan_token_go bs p (length bs - p)
+
+-- Parse 5-field POSIX cron expression -> `(min, hour, dom, month, dow)` masks
+abbrev pub parse_cron_spec : List ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+parse_cron_spec bs =
+  let n = length bs in
+  let s0 = skip_spaces_spec bs 0 in
+  let e0 = scan_token_spec bs s0 in
+  elim (parse_field_spec bs s0 e0 0 59 false) [
+    | none ↦ none
+    | some m_min ↦
+        let s1 = skip_spaces_spec bs e0 in
+        let e1 = scan_token_spec bs s1 in
+        elim (parse_field_spec bs s1 e1 0 23 false) [
+          | none ↦ none
+          | some m_hr ↦
+              let s2 = skip_spaces_spec bs e1 in
+              let e2 = scan_token_spec bs s2 in
+              elim (parse_field_spec bs s2 e2 1 31 false) [
+                | none ↦ none
+                | some m_dom ↦
+                    let s3 = skip_spaces_spec bs e2 in
+                    let e3 = scan_token_spec bs s3 in
+                    elim (parse_field_spec bs s3 e3 1 12 false) [
+                      | none ↦ none
+                      | some m_mon ↦
+                          let s4 = skip_spaces_spec bs e3 in
+                          let e4 = scan_token_spec bs s4 in
+                          elim (parse_field_spec bs s4 e4 0 6 true) [
+                            | none ↦ none
+                            | some m_dow ↦
+                                cond (eqb (skip_spaces_spec bs e4) n)
+                                  (some (m_min, m_hr, m_dom, m_mon, m_dow))
+                                  none
+                          ]
+                    ]
+              ]
+        ]
+  ]
+
+abbrev pub cron_matches_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+cron_matches_spec m_min m_hr m_dom m_mon m_dow minute hour dom month dow =
+  leb minute 59 && leb hour 23 && leb 1 dom && leb dom 31 && leb 1 month && leb month 12 && leb dow 6
+  && has_bit_spec m_min minute
+  && has_bit_spec m_hr hour
+  && has_bit_spec m_dom dom
+  && has_bit_spec m_mon month
+  && has_bit_spec m_dow dow
+
+-- Same-day earliest matching `(hour, minute)` at or after `(start_hr, start_min)`
+unfoldable pub next_min_day_go : ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+next_min_day_go _ _ _ zero = none
+next_min_day_go m_min m_hr cur_total (suc rem) =
+  let h = cur_total / 60 in
+  let m = cur_total % 60 in
+  cond (has_bit_spec m_hr h && has_bit_spec m_min m)
+    (some (h, m))
+    (next_min_day_go m_min m_hr (cur_total + 1) rem)
+
+abbrev pub next_same_day_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+next_same_day_spec m_min m_hr m_dom m_mon m_dow start_hr start_min dom month dow =
+  cond (leb start_hr 23 && leb start_min 59 && leb 1 dom && leb dom 31 && leb 1 month && leb month 12 && leb dow 6
+        && has_bit_spec m_dom dom && has_bit_spec m_mon month && has_bit_spec m_dow dow)
+    (let start_tot = start_hr * 60 + start_min in
+     next_min_day_go m_min m_hr start_tot (1440 - start_tot))
+    none

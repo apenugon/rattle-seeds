@@ -1,0 +1,209 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.merkle_tree.crate.needs use
+    push_slice-loop-i-init-goal,
+    push_slice-loop-i-preserved-goal,
+    push_slice-returns-goal,
+    ct_eq_hash-loop-i-preserved-goal,
+    ct_eq_hash-returns-goal,
+    merkle_level-returns-else-i-n-goal,
+    merkle_level-loop-rem-preserved-goal,
+    merkle_level-returns-goal,
+    merkle_root-loop-k-init-goal,
+    merkle_root-loop-k-preserved-goal,
+    merkle_root-loop-rem-init-goal,
+    merkle_root-returns-else-len-gt1-goal,
+    merkle_root-loop-rem-preserved-goal,
+    merkle_root-returns-goal,
+    compute_proof_root-loop-i-preserved-goal,
+    compute_proof_root-returns-goal,
+    build_proof-loop-k-init-goal,
+    build_proof-loop-k-preserved-goal,
+    build_proof-loop-rem-init-goal,
+    build_proof-returns-else-len-gt1-goal,
+    build_proof-loop-rem-preserved-goal,
+    build_proof-returns-goal
+from Rattle.merkle_tree.specs use
+    idx_u8, idx_hash, idx_bool, take_n, node_hash_spec,
+    ct_diff_go, merkle_level_go, merkle_level_spec,
+    merkle_root_go, proof_root_go, build_proof_go
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+append_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (λ t. x ∷ t) (append_nil xs)
+
+append_assoc : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (append_assoc xs b c)
+
+len_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+take_n_all : {A : Type 0} (xs : List A) → take_n xs (length xs) ≡ xs
+unfolding take_n
+take_n_all [] = refl
+take_n_all (x ∷ xs) = ap (λ t. x ∷ t) (take_n_all xs)
+
+take_n_snoc : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ some v
+  → take_n xs (i + 1) ≡ take_n xs i ++ (v ∷ [])
+unfolding take_n
+take_n_snoc [] _ _ h = absurd (grind only h)
+take_n_snoc (x ∷ xs) zero v h = grind only h
+take_n_snoc (x ∷ xs) (suc i) v h = grind only (take_n_snoc xs i v (grind only h))
+
+ct_diff_step : (a b : List ℕ) (acc i rem : ℕ) → 0 < rem
+  → ct_diff_go a b acc i rem ≡ ct_diff_go a b (bit_or acc (bit_xor (idx_u8 a i) (idx_u8 b i))) (i + 1) (rem - 1)
+unfolding ct_diff_go
+ct_diff_step _ _ _ _ zero h = absurd (grind only h)
+ct_diff_step _ _ _ _ (suc _) _ = grind
+
+merkle_level_step : (nodes : List (List ℕ)) (i rem : ℕ) (acc : List (List ℕ)) → 0 < rem
+  → merkle_level_go nodes i rem acc ≡
+      cond (ltb (i + 1) (length nodes))
+        (merkle_level_go nodes (i + 2) (rem - 1) (acc ++ (node_hash_spec (idx_hash nodes i) (idx_hash nodes (i + 1)) ∷ [])))
+        (acc ++ (idx_hash nodes i ∷ []))
+unfolding merkle_level_go
+merkle_level_step _ _ zero _ h = absurd (grind only h)
+merkle_level_step _ _ (suc _) _ _ = grind
+
+merkle_root_step : (nodes : List (List ℕ)) (rem : ℕ) → 0 < rem
+  → merkle_root_go nodes rem ≡
+      cond (ltb 1 (length nodes))
+        (merkle_root_go (merkle_level_spec nodes) (rem - 1))
+        (idx_hash nodes 0)
+unfolding merkle_root_go
+merkle_root_step _ zero h = absurd (grind only h)
+merkle_root_step _ (suc _) _ = grind
+
+proof_root_step : (cur : List ℕ) (sibs : List (List ℕ)) (dirs : List Bool) (i rem : ℕ) → 0 < rem
+  → proof_root_go cur sibs dirs i rem ≡
+      let sib = idx_hash sibs i in
+      let nxt = cond (idx_bool dirs i) (node_hash_spec cur sib) (node_hash_spec sib cur) in
+      proof_root_go nxt sibs dirs (i + 1) (rem - 1)
+unfolding proof_root_go
+proof_root_step _ _ _ _ zero h = absurd (grind only h)
+proof_root_step _ _ _ _ (suc _) _ = grind
+
+build_proof_step : (nodes : List (List ℕ)) (idx : ℕ) (sibs : List (List ℕ)) (dirs : List Bool) (rem : ℕ) → 0 < rem
+  → build_proof_go nodes idx sibs dirs rem ≡
+      cond (ltb 1 (length nodes))
+        (let is_even = eqb (idx % 2) 0 in
+         let sib_idx = cond is_even (idx + 1) (idx - 1) in
+         let has_sib = ltb sib_idx (length nodes) in
+         let nsibs = cond has_sib (sibs ++ (idx_hash nodes sib_idx ∷ [])) sibs in
+         let ndirs = cond has_sib (dirs ++ (is_even ∷ [])) dirs in
+         build_proof_go (merkle_level_spec nodes) (idx / 2) nsibs ndirs (rem - 1))
+        (sibs, dirs)
+unfolding build_proof_go
+build_proof_step _ _ _ _ zero h = absurd (grind only h)
+build_proof_step _ _ _ _ (suc _) _ = grind
+
+pub push_slice-loop-i-init : push_slice-loop-i-init-goal {𝓁}
+unfolding take_n
+push_slice-loop-i-init known = grind (append_nil known.args.dst.old)
+
+pub push_slice-loop-i-preserved : push_slice-loop-i-preserved-goal {𝓁}
+push_slice-loop-i-preserved known =
+  let hs = take_n_snoc known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+  let ha = append_assoc known.args.dst.old (take_n known.args.src.now known.loop-i.i) (known.element-src.value ∷ []) in
+  grind (hs, ha)
+
+pub push_slice-returns : push_slice-returns-goal {𝓁}
+push_slice-returns known = grind (take_n_all known.args.src.now)
+
+pub ct_eq_hash-loop-i-preserved : ct_eq_hash-loop-i-preserved-goal {𝓁}
+ct_eq_hash-loop-i-preserved known =
+  let hs = ct_diff_step known.args.a.now known.args.b.now known.loop-i.acc known.loop-i.i (32 - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub ct_eq_hash-returns : ct_eq_hash-returns-goal {𝓁}
+unfolding ct_diff_go
+ct_eq_hash-returns known = grind
+
+pub merkle_level-returns-else-i-n : merkle_level-returns-else-i-n-goal {𝓁}
+merkle_level-returns-else-i-n known =
+  let hs = merkle_level_step known.args.nodes.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs, len_append)
+
+pub merkle_level-loop-rem-preserved : merkle_level-loop-rem-preserved-goal {𝓁}
+merkle_level-loop-rem-preserved known =
+  let hs = merkle_level_step known.args.nodes.now known.loop-rem.i known.loop-rem.rem known.loop-rem.out (grind only (known.loop-rem-test.is)) in
+  grind (hs, len_append)
+
+pub merkle_level-returns : merkle_level-returns-goal {𝓁}
+unfolding merkle_level_go
+merkle_level-returns known = grind
+
+pub merkle_root-loop-k-init : merkle_root-loop-k-init-goal {𝓁}
+unfolding take_n
+merkle_root-loop-k-init known = grind
+
+pub merkle_root-loop-k-preserved : merkle_root-loop-k-preserved-goal {𝓁}
+merkle_root-loop-k-preserved known =
+  let hs = take_n_snoc known.args.leaves.now known.loop-k.k known.element-leaves.value known.element-leaves.is in
+  grind (hs)
+
+pub merkle_root-loop-rem-init : merkle_root-loop-rem-init-goal {𝓁}
+merkle_root-loop-rem-init known = grind (take_n_all known.args.leaves.now)
+
+pub merkle_root-returns-else-len-gt1 : merkle_root-returns-else-len-gt1-goal {𝓁}
+merkle_root-returns-else-len-gt1 known =
+  let hs = merkle_root_step known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub merkle_root-loop-rem-preserved : merkle_root-loop-rem-preserved-goal {𝓁}
+merkle_root-loop-rem-preserved known =
+  let hs = merkle_root_step known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub merkle_root-returns : merkle_root-returns-goal {𝓁}
+unfolding merkle_root_go
+merkle_root-returns known = grind
+
+pub compute_proof_root-loop-i-preserved : compute_proof_root-loop-i-preserved-goal {𝓁}
+compute_proof_root-loop-i-preserved known =
+  let hs = proof_root_step known.loop-i.cur known.args.siblings.now known.args.is_right.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind only (known.loop-i-test.is)) in
+  grind (hs)
+
+pub compute_proof_root-returns : compute_proof_root-returns-goal {𝓁}
+unfolding proof_root_go
+compute_proof_root-returns known = grind
+
+pub build_proof-loop-k-init : build_proof-loop-k-init-goal {𝓁}
+unfolding take_n
+build_proof-loop-k-init known = grind
+
+pub build_proof-loop-k-preserved : build_proof-loop-k-preserved-goal {𝓁}
+build_proof-loop-k-preserved known =
+  let hs = take_n_snoc known.args.leaves.now known.loop-k.k known.element-leaves.value known.element-leaves.is in
+  grind (hs)
+
+pub build_proof-loop-rem-init : build_proof-loop-rem-init-goal {𝓁}
+build_proof-loop-rem-init known = grind (take_n_all known.args.leaves.now)
+
+pub build_proof-returns-else-len-gt1 : build_proof-returns-else-len-gt1-goal {𝓁}
+build_proof-returns-else-len-gt1 known =
+  let hs = build_proof_step known.loop-rem.cur known.loop-rem.idx known.loop-rem.sibs known.loop-rem.dirs known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub build_proof-loop-rem-preserved : build_proof-loop-rem-preserved-goal {𝓁}
+build_proof-loop-rem-preserved known =
+  let hs = build_proof_step known.loop-rem.cur known.loop-rem.idx known.loop-rem.sibs known.loop-rem.dirs known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub build_proof-returns : build_proof-returns-goal {𝓁}
+unfolding build_proof_go
+build_proof-returns known = grind

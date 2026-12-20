@@ -1,0 +1,485 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** zero-allocation 5-field POSIX/Vixie cron
+//! expression parser, 64-bit bitmask matcher, Gregorian calendar helpers, and
+//! same-day next-fire scheduler.
+//!
+//! Supports `*`, `*/step`, `N`, `N-M`, `N-M/step`, `N/step`, comma lists, and Sunday `7 -> 0`.
+//! Zero heap allocation, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.cron_expr.specs use
+        idx_u8, bit_mask_spec, has_bit_spec, is_leap_year_spec, days_in_month_spec,
+        set_range_go, set_range_spec, is_digit_b, parse_u8_2_spec, parse_atom_spec,
+        parse_field_go, parse_field_spec, is_space_b, skip_spaces_go, skip_spaces_spec,
+        scan_token_go, scan_token_spec, parse_cron_spec, cron_matches_spec,
+        next_min_day_go, next_same_day_spec
+};
+
+#[total]
+#[inline(always)]
+fn bit_mask(k: u8) -> u64
+    requires { k ≤ 63 }
+    ensures { (result ≡ bit_mask_spec k) × (1 ≤ result) }
+{
+    let lo: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+    let hi: [u64; 8] = [
+        1,
+        256,
+        65536,
+        16777216,
+        4294967296,
+        1099511627776,
+        281474976710656,
+        72057594037927936,
+    ];
+    hi[(k / 8) as usize] * lo[(k % 8) as usize]
+}
+
+#[total]
+#[inline(always)]
+fn has_bit(mask: u64, k: u8) -> bool
+    requires { k ≤ 63 }
+    ensures { result ≡ has_bit_spec mask k }
+{
+    ((mask / bit_mask(k)) & 1) == 1
+}
+
+/// Exact Gregorian leap year predicate (`(y % 4 == 0 && y % 100 != 0) || y % 400 == 0`).
+#[total]
+#[inline(always)]
+pub fn is_leap_year(year: u32) -> bool
+    ensures { result ≡ is_leap_year_spec year }
+{
+    ((year % 4) == 0 && (year % 100) != 0) || (year % 400) == 0
+}
+
+/// Exact number of calendar days in `(year, month)` (`1..=12`), or `None` for invalid months.
+#[total]
+#[inline(always)]
+pub fn days_in_month(year: u32, month: u8) -> Option<u8>
+    ensures { result ≡ days_in_month_spec year month }
+{
+    if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+        Some(31)
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        Some(30)
+    } else if month == 2 {
+        Some(if is_leap_year(year) { 29 } else { 28 })
+    } else {
+        None
+    }
+}
+
+#[total]
+#[inline]
+fn set_range(lo: u8, hi: u8, step: u8, norm7: bool) -> u64
+    requires { lo ≤ 63 }
+    requires { hi ≤ 63 }
+    requires { 1 ≤ step }
+    requires { step ≤ 99 }
+    ensures { result ≡ set_range_spec lo hi step norm7 }
+{
+    let mut cur: u16 = lo as u16;
+    let hi16: u16 = hi as u16;
+    let step16: u16 = step as u16;
+    let mut acc: u64 = 0;
+    let mut rem: usize = 64;
+    while rem > 0 {
+        if cur > hi16 {
+            return acc;
+        }
+        let bit: u8 = if norm7 && cur == 7 { 0 } else { cur as u8 };
+        acc = acc | bit_mask(bit);
+        cur = cur + step16;
+        rem = rem - 1;
+    }
+    acc
+}
+
+#[total]
+#[inline(always)]
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ is_digit_b b }
+{
+    b >= 48 && b <= 57
+}
+
+#[total]
+#[inline]
+fn parse_u8_2(bs: &[u8], p: usize, end: usize) -> Option<(u8, usize)>
+    requires { end ≤ length bs.now }
+    ensures { result ≡ parse_u8_2_spec bs.now p end }
+{
+    if p >= end {
+        return None;
+    }
+    let b0 = bs[p];
+    if !is_digit(b0) {
+        return None;
+    }
+    let d0 = b0 - 48;
+    if p + 1 < end && is_digit(bs[p + 1]) {
+        let v1 = d0 * 10 + (bs[p + 1] - 48);
+        if p + 2 < end && is_digit(bs[p + 2]) {
+            return None;
+        }
+        Some((v1, p + 2))
+    } else {
+        Some((d0, p + 1))
+    }
+}
+
+#[total]
+#[inline]
+fn parse_atom(
+    bs: &[u8],
+    p: usize,
+    end: usize,
+    min_v: u8,
+    max_v: u8,
+    allow_dow7: bool,
+) -> Option<(u64, usize)>
+    requires { end ≤ length bs.now }
+    requires { max_v ≤ 59 }
+    requires { min_v ≤ max_v }
+    ensures { result ≡ parse_atom_spec bs.now p end min_v max_v allow_dow7 }
+{
+    let hi_limit: u8 = if allow_dow7 { 7 } else { max_v };
+    if p >= end {
+        return None;
+    }
+    let (lo, hi, q) = if bs[p] == 42 {
+        (min_v, max_v, p + 1)
+    } else {
+        let (v1, p1) = match parse_u8_2(bs, p, end) {
+            Some(r) => r,
+            None => return None,
+        };
+        if v1 < min_v || v1 > hi_limit {
+            return None;
+        }
+        if p1 < end && bs[p1] == 45 {
+            let (v2, p2) = match parse_u8_2(bs, p1 + 1, end) {
+                Some(r) => r,
+                None => return None,
+            };
+            if v2 < v1 || v2 > hi_limit {
+                return None;
+            }
+            (v1, v2, p2)
+        } else if p1 < end && bs[p1] == 47 {
+            (v1, max_v, p1)
+        } else {
+            (v1, v1, p1)
+        }
+    };
+    if q < end && bs[q] == 47 {
+        let (st, q2) = match parse_u8_2(bs, q + 1, end) {
+            Some(r) => r,
+            None => return None,
+        };
+        if st == 0 {
+            return None;
+        }
+        Some((set_range(lo, hi, st, allow_dow7), q2))
+    } else {
+        Some((set_range(lo, hi, 1, allow_dow7), q))
+    }
+}
+
+/// Parse a single POSIX cron field slice `bs[start..end]` over `[min_v..=max_v]` into a 64-bit bitmask.
+#[total]
+#[inline]
+pub fn parse_field(
+    bs: &[u8],
+    start: usize,
+    end: usize,
+    min_v: u8,
+    max_v: u8,
+    allow_dow7: bool,
+) -> Option<u64>
+    ensures { result ≡ parse_field_spec bs.now start end min_v max_v allow_dow7 }
+{
+    if end > bs.len() || start >= end || max_v > 59 || min_v > max_v {
+        return None;
+    }
+    let mut p = start;
+    let mut acc: u64 = 0;
+    let mut rem = end - start;
+    while rem > 0 {
+        let (mask, np) = match parse_atom(bs, p, end, min_v, max_v, allow_dow7) {
+            Some(a) => a,
+            None => return None,
+        };
+        acc = acc | mask;
+        if np == end {
+            return Some(acc);
+        }
+        if np < end && bs[np] == 44 {
+            p = np + 1;
+        } else {
+            return None;
+        }
+        rem = rem - 1;
+    }
+    None
+}
+
+#[total]
+#[inline(always)]
+fn is_space(b: u8) -> bool
+    ensures { result ≡ is_space_b b }
+{
+    b == 32 || b == 9
+}
+
+#[total]
+#[inline]
+fn skip_spaces(bs: &[u8], start: usize) -> usize
+    requires { start ≤ length bs.now }
+    ensures { (result ≡ skip_spaces_spec bs.now start) × (result ≤ length bs.now) }
+{
+    let n = bs.len();
+    let mut p = start;
+    let mut rem = n - start;
+    while rem > 0 {
+        if p < n && is_space(bs[p]) {
+            p = p + 1;
+        } else {
+            return p;
+        }
+        rem = rem - 1;
+    }
+    p
+}
+
+#[total]
+#[inline]
+fn scan_token(bs: &[u8], start: usize) -> usize
+    requires { start ≤ length bs.now }
+    ensures { (result ≡ scan_token_spec bs.now start) × (result ≤ length bs.now) }
+{
+    let n = bs.len();
+    let mut p = start;
+    let mut rem = n - start;
+    while rem > 0 {
+        if p < n && !is_space(bs[p]) {
+            p = p + 1;
+        } else {
+            return p;
+        }
+        rem = rem - 1;
+    }
+    p
+}
+
+/// Compiled 5-field POSIX/Vixie cron schedule stored as compact 64-bit bitmasks.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Drop)]
+pub struct CronSchedule {
+    minutes: u64,
+    hours: u64,
+    dom: u64,
+    months: u64,
+    dow: u64,
+}
+
+impl CronSchedule {
+    /// Parse a 5-field POSIX/Vixie cron expression (`min hour dom month dow`).
+    #[total]
+    #[inline]
+    pub fn parse(expr: &[u8]) -> Option<CronSchedule>
+        ensures {
+            elim (parse_cron_spec expr.now) [
+              | None ↦ result ≡ None
+              | Some t ↦
+                  elim result [
+                    | None ↦ ⊥
+                    | Some s ↦
+                        (s.minutes ≡ t.0)
+                        × (s.hours ≡ t.1)
+                        × (s.dom ≡ t.2)
+                        × (s.months ≡ t.3)
+                        × (s.dow ≡ t.4)
+                  ]
+            ]
+        }
+    {
+        let n = expr.len();
+        let s0 = skip_spaces(expr, 0);
+        let e0 = scan_token(expr, s0);
+        let minutes = match parse_field(expr, s0, e0, 0, 59, false) {
+            Some(m) => m,
+            None => return None,
+        };
+        let s1 = skip_spaces(expr, e0);
+        let e1 = scan_token(expr, s1);
+        let hours = match parse_field(expr, s1, e1, 0, 23, false) {
+            Some(m) => m,
+            None => return None,
+        };
+        let s2 = skip_spaces(expr, e1);
+        let e2 = scan_token(expr, s2);
+        let dom = match parse_field(expr, s2, e2, 1, 31, false) {
+            Some(m) => m,
+            None => return None,
+        };
+        let s3 = skip_spaces(expr, e2);
+        let e3 = scan_token(expr, s3);
+        let months = match parse_field(expr, s3, e3, 1, 12, false) {
+            Some(m) => m,
+            None => return None,
+        };
+        let s4 = skip_spaces(expr, e3);
+        let e4 = scan_token(expr, s4);
+        let dow = match parse_field(expr, s4, e4, 0, 6, true) {
+            Some(m) => m,
+            None => return None,
+        };
+        if skip_spaces(expr, e4) != n {
+            return None;
+        }
+        Some(CronSchedule { minutes, hours, dom, months, dow })
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn minute_mask(&self) -> u64
+        ensures { result ≡ self.now.minutes }
+    {
+        self.minutes
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn hour_mask(&self) -> u64
+        ensures { result ≡ self.now.hours }
+    {
+        self.hours
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn dom_mask(&self) -> u64
+        ensures { result ≡ self.now.dom }
+    {
+        self.dom
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn month_mask(&self) -> u64
+        ensures { result ≡ self.now.months }
+    {
+        self.months
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn dow_mask(&self) -> u64
+        ensures { result ≡ self.now.dow }
+    {
+        self.dow
+    }
+
+    /// Return `true` iff `(minute, hour, dom, month, dow)` satisfies all 5 schedule fields.
+    #[total]
+    #[inline]
+    pub fn matches(&self, minute: u8, hour: u8, dom: u8, month: u8, dow: u8) -> bool
+        ensures {
+            result ≡ cron_matches_spec self.now.minutes self.now.hours self.now.dom
+                       self.now.months self.now.dow minute hour dom month dow
+        }
+    {
+        if minute > 59 || hour > 23 || dom < 1 || dom > 31 || month < 1 || month > 12 || dow > 6 {
+            return false;
+        }
+        has_bit(self.minutes, minute)
+            && has_bit(self.hours, hour)
+            && has_bit(self.dom, dom)
+            && has_bit(self.months, month)
+            && has_bit(self.dow, dow)
+    }
+
+    /// Find the earliest matching `(hour, minute)` on `(dom, month, dow)` at or after `(start_hour, start_minute)`.
+    #[total]
+    #[inline]
+    pub fn next_same_day(
+        &self,
+        start_hour: u8,
+        start_minute: u8,
+        dom: u8,
+        month: u8,
+        dow: u8,
+    ) -> Option<(u8, u8)>
+        ensures {
+            result ≡ next_same_day_spec self.now.minutes self.now.hours self.now.dom
+                       self.now.months self.now.dow start_hour start_minute dom month dow
+        }
+    {
+        if start_hour > 23
+            || start_minute > 59
+            || dom < 1
+            || dom > 31
+            || month < 1
+            || month > 12
+            || dow > 6
+        {
+            return None;
+        }
+        if !has_bit(self.dom, dom) || !has_bit(self.months, month) || !has_bit(self.dow, dow) {
+            return None;
+        }
+        let mut cur: usize = (start_hour as usize) * 60 + (start_minute as usize);
+        let mut rem: usize = 1440 - cur;
+        while rem > 0 {
+            let h = (cur / 60) as u8;
+            let m = (cur % 60) as u8;
+            if has_bit(self.hours, h) && has_bit(self.minutes, m) {
+                return Some((h, m));
+            }
+            cur = cur + 1;
+            rem = rem - 1;
+        }
+        None
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_cron_parser_matcher_and_calendar() {
+    // Every 15 minutes during business hours Mon-Fri
+    let sched = CronSchedule::parse(b"*/15 9-17 * * 1-5").unwrap();
+    assert!(sched.matches(0, 9, 20, 12, 1));
+    assert!(sched.matches(45, 17, 20, 12, 5));
+    assert!(!sched.matches(10, 9, 20, 12, 1));
+    assert!(!sched.matches(0, 18, 20, 12, 1));
+    assert!(!sched.matches(0, 9, 20, 12, 0)); // Sunday excluded
+
+    assert_eq!(sched.next_same_day(9, 1, 20, 12, 1), Some((9, 15)));
+    assert_eq!(sched.next_same_day(17, 46, 20, 12, 1), None);
+    assert_eq!(sched.next_same_day(9, 0, 20, 12, 0), None);
+
+    // Sunday = 7 normalizes to 0
+    let sun = CronSchedule::parse(b"30 6 * * 7").unwrap();
+    assert!(sun.matches(30, 6, 1, 1, 0));
+    assert_eq!(sun.dow_mask(), 1);
+
+    // Reject malformed expressions
+    assert_eq!(CronSchedule::parse(b"*/0 * * * *"), None);
+    assert_eq!(CronSchedule::parse(b"60 * * * *"), None);
+    assert_eq!(CronSchedule::parse(b"* * * *"), None);
+    assert_eq!(CronSchedule::parse(b"* * * * * extra"), None);
+
+    // Gregorian calendar helpers
+    assert!(is_leap_year(2000));
+    assert!(!is_leap_year(1900));
+    assert!(is_leap_year(2024));
+    assert_eq!(days_in_month(2024, 2), Some(29));
+    assert_eq!(days_in_month(2026, 2), Some(28));
+    assert_eq!(days_in_month(2026, 13), None);
+}

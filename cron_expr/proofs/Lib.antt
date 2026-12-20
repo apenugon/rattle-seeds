@@ -1,0 +1,227 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.cron_expr.crate.needs use
+    bit_mask-returns-goal,
+    set_range-returns-then-cur-hi16-goal,
+    set_range-loop-rem-preserved-goal,
+    set_range-returns-goal,
+    parse_field-returns-in-None-goal,
+    parse_field-returns-then-np-end-goal,
+    parse_field-returns-else-np-end-goal,
+    parse_field-loop-rem-preserved-goal,
+    parse_field-returns-goal,
+    skip_spaces-returns-else-p-n-goal,
+    skip_spaces-loop-rem-preserved-goal,
+    skip_spaces-returns-goal,
+    scan_token-returns-else-p-n-goal,
+    scan_token-loop-rem-preserved-goal,
+    scan_token-returns-goal,
+    impl-CronSchedule-next_same_day-returns-then-has_bit-goal,
+    impl-CronSchedule-next_same_day-loop-rem-preserved-goal,
+    impl-CronSchedule-next_same_day-returns-goal
+from Rattle.cron_expr.specs use
+    idx_u8, bit_mask_spec, has_bit_spec, is_space_b,
+    set_range_go, parse_atom_spec, parse_field_go,
+    skip_spaces_go, scan_token_go, next_min_day_go
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+bit_mask_add : (a b : ℕ) → bit_mask_spec (a + b) ≡ bit_mask_spec a * bit_mask_spec b
+unfolding bit_mask_spec
+bit_mask_add zero b = grind
+bit_mask_add (suc a) b = grind only (bit_mask_add a b)
+
+bit_mask_8q : (q : ℕ) → q ≤ 7
+  → bit_mask_spec (8 * q) ≡
+      cond (eqb q 0) 1
+        (cond (eqb q 1) 256
+          (cond (eqb q 2) 65536
+            (cond (eqb q 3) 16777216
+              (cond (eqb q 4) 4294967296
+                (cond (eqb q 5) 1099511627776
+                  (cond (eqb q 6) 281474976710656 72057594037927936))))))
+unfolding bit_mask_spec
+bit_mask_8q zero _ = refl
+bit_mask_8q (suc zero) _ = refl
+bit_mask_8q (suc (suc zero)) _ = refl
+bit_mask_8q (suc (suc (suc zero))) _ = refl
+bit_mask_8q (suc (suc (suc (suc zero)))) _ = refl
+bit_mask_8q (suc (suc (suc (suc (suc zero))))) _ = refl
+bit_mask_8q (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+bit_mask_8q (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+bit_mask_8q (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (grind only h)
+
+bit_mask_r : (r : ℕ) → r ≤ 7
+  → bit_mask_spec r ≡
+      cond (eqb r 0) 1
+        (cond (eqb r 1) 2
+          (cond (eqb r 2) 4
+            (cond (eqb r 3) 8
+              (cond (eqb r 4) 16
+                (cond (eqb r 5) 32
+                  (cond (eqb r 6) 64 128))))))
+unfolding bit_mask_spec
+bit_mask_r zero _ = refl
+bit_mask_r (suc zero) _ = refl
+bit_mask_r (suc (suc zero)) _ = refl
+bit_mask_r (suc (suc (suc zero))) _ = refl
+bit_mask_r (suc (suc (suc (suc zero)))) _ = refl
+bit_mask_r (suc (suc (suc (suc (suc zero))))) _ = refl
+bit_mask_r (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+bit_mask_r (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+bit_mask_r (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (grind only h)
+
+set_range_step : (cur hi step : ℕ) (norm7 : Bool) (acc rem : ℕ) → 0 < rem
+  → set_range_go cur hi step norm7 acc rem ≡
+      cond (ltb hi cur)
+        acc
+        (let bit = cond (norm7 && eqb cur 7) 0 cur in
+         set_range_go (cur + step) hi step norm7 (bit_or acc (bit_mask_spec bit)) (rem - 1))
+unfolding set_range_go
+set_range_step _ _ _ _ _ zero h = absurd (grind only h)
+set_range_step _ _ _ _ _ (suc _) _ = grind
+
+parse_field_step : (bs : List ℕ) (p end min_v max_v : ℕ) (allow_dow7 : Bool) (acc rem : ℕ) → 0 < rem
+  → parse_field_go bs p end min_v max_v allow_dow7 acc rem ≡
+      elim (parse_atom_spec bs p end min_v max_v allow_dow7) [
+        | none ↦ none
+        | some a ↦
+            let nacc = bit_or acc a.0 in
+            let np = a.1 in
+            cond (eqb np end)
+              (some nacc)
+              (cond (ltb np end && eqb (idx_u8 bs np) 44)
+                (parse_field_go bs (np + 1) end min_v max_v allow_dow7 nacc (rem - 1))
+                none)
+      ]
+unfolding parse_field_go
+parse_field_step _ _ _ _ _ _ _ zero h = absurd (grind only h)
+parse_field_step _ _ _ _ _ _ _ (suc _) _ = grind
+
+skip_spaces_step : (bs : List ℕ) (p rem : ℕ) → 0 < rem
+  → skip_spaces_go bs p rem ≡
+      cond (ltb p (length bs) && is_space_b (idx_u8 bs p))
+        (skip_spaces_go bs (p + 1) (rem - 1))
+        p
+unfolding skip_spaces_go
+skip_spaces_step _ _ zero h = absurd (grind only h)
+skip_spaces_step _ _ (suc _) _ = grind
+
+scan_token_step : (bs : List ℕ) (p rem : ℕ) → 0 < rem
+  → scan_token_go bs p rem ≡
+      cond (ltb p (length bs) && cond (is_space_b (idx_u8 bs p)) false true)
+        (scan_token_go bs (p + 1) (rem - 1))
+        p
+unfolding scan_token_go
+scan_token_step _ _ zero h = absurd (grind only h)
+scan_token_step _ _ (suc _) _ = grind
+
+next_min_day_step : (m_min m_hr cur rem : ℕ) → 0 < rem
+  → next_min_day_go m_min m_hr cur rem ≡
+      let h = cur / 60 in
+      let m = cur % 60 in
+      cond (has_bit_spec m_hr h && has_bit_spec m_min m)
+        (some (h, m))
+        (next_min_day_go m_min m_hr (cur + 1) (rem - 1))
+unfolding next_min_day_go
+next_min_day_step _ _ _ zero h = absurd (grind only h)
+next_min_day_step _ _ _ (suc _) _ = grind
+
+pub bit_mask-returns : bit_mask-returns-goal {𝓁}
+bit_mask-returns known =
+  let q = known.args.k / 8 in
+  let r = known.args.k % 8 in
+  let hadd = bit_mask_add (8 * q) r in
+  let hq = bit_mask_8q q (grind only (known.requires)) in
+  let hr = bit_mask_r r (grind only (known.requires)) in
+  grind (hadd, hq, hr)
+
+pub set_range-returns-then-cur-hi16 : set_range-returns-then-cur-hi16-goal {𝓁}
+set_range-returns-then-cur-hi16 known =
+  let hs = set_range_step known.loop-rem.cur known.args.hi known.args.step known.args.norm7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub set_range-loop-rem-preserved : set_range-loop-rem-preserved-goal {𝓁}
+set_range-loop-rem-preserved known =
+  let hs = set_range_step known.loop-rem.cur known.args.hi known.args.step known.args.norm7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub set_range-returns : set_range-returns-goal {𝓁}
+unfolding set_range_go
+set_range-returns known = grind
+
+pub parse_field-returns-in-None : parse_field-returns-in-None-goal {𝓁}
+parse_field-returns-in-None known =
+  let hs = parse_field_step known.args.bs.now known.loop-rem.p known.args.end known.args.min_v known.args.max_v known.args.allow_dow7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_field-returns-then-np-end : parse_field-returns-then-np-end-goal {𝓁}
+parse_field-returns-then-np-end known =
+  let hs = parse_field_step known.args.bs.now known.loop-rem.p known.args.end known.args.min_v known.args.max_v known.args.allow_dow7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_field-returns-else-np-end : parse_field-returns-else-np-end-goal {𝓁}
+parse_field-returns-else-np-end known =
+  let hs = parse_field_step known.args.bs.now known.loop-rem.p known.args.end known.args.min_v known.args.max_v known.args.allow_dow7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_field-loop-rem-preserved : parse_field-loop-rem-preserved-goal {𝓁}
+parse_field-loop-rem-preserved known =
+  let hs = parse_field_step known.args.bs.now known.loop-rem.p known.args.end known.args.min_v known.args.max_v known.args.allow_dow7 known.loop-rem.acc known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub parse_field-returns : parse_field-returns-goal {𝓁}
+unfolding parse_field_go
+parse_field-returns known = grind
+
+pub skip_spaces-returns-else-p-n : skip_spaces-returns-else-p-n-goal {𝓁}
+skip_spaces-returns-else-p-n known =
+  let hs = skip_spaces_step known.args.bs.now known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub skip_spaces-loop-rem-preserved : skip_spaces-loop-rem-preserved-goal {𝓁}
+skip_spaces-loop-rem-preserved known =
+  let hs = skip_spaces_step known.args.bs.now known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub skip_spaces-returns : skip_spaces-returns-goal {𝓁}
+unfolding skip_spaces_go
+skip_spaces-returns known = grind
+
+pub scan_token-returns-else-p-n : scan_token-returns-else-p-n-goal {𝓁}
+scan_token-returns-else-p-n known =
+  let hs = scan_token_step known.args.bs.now known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub scan_token-loop-rem-preserved : scan_token-loop-rem-preserved-goal {𝓁}
+scan_token-loop-rem-preserved known =
+  let hs = scan_token_step known.args.bs.now known.loop-rem.p known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub scan_token-returns : scan_token-returns-goal {𝓁}
+unfolding scan_token_go
+scan_token-returns known = grind
+
+pub impl-CronSchedule-next_same_day-returns-then-has_bit : impl-CronSchedule-next_same_day-returns-then-has_bit-goal {𝓁}
+impl-CronSchedule-next_same_day-returns-then-has_bit known =
+  let hs = next_min_day_step known.args.self.now.minutes known.args.self.now.hours known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-CronSchedule-next_same_day-loop-rem-preserved : impl-CronSchedule-next_same_day-loop-rem-preserved-goal {𝓁}
+impl-CronSchedule-next_same_day-loop-rem-preserved known =
+  let hs = next_min_day_step known.args.self.now.minutes known.args.self.now.hours known.loop-rem.cur known.loop-rem.rem (grind only (known.loop-rem-test.is)) in
+  grind (hs)
+
+pub impl-CronSchedule-next_same_day-returns : impl-CronSchedule-next_same_day-returns-goal {𝓁}
+unfolding next_min_day_go
+impl-CronSchedule-next_same_day-returns known = grind
