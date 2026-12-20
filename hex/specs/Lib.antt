@@ -1,8 +1,26 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+-- Complete RFC 4648 Section 8 (Base16 / Hexadecimal) mathematical specification for `hex` v0.2.0:
+--   1. Exact nibble <-> ASCII hex mapping (lowercase & uppercase)
+--   2. Exact byte-for-byte hex encoder spec (`hex_encode_byte_at`)
+--   3. Exact byte-for-byte case-insensitive hex decoder & validator (`all_hex_chars`, `hex_decode_byte_at`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
+
+mod specs where
+
+abbrev pub idx_u8 : List ℕ → ℕ → ℕ
+idx_u8 bs i = elim (get_elem? bs i) [
+  | none ↦ 0
+  | some b ↦ b
+]
 
 -- Exact lowercase RFC 4648 hex ASCII byte for a 4-bit nibble `n < 16`.
 abbrev pub HexLower : ℕ → ℕ → Type 0
@@ -19,3 +37,45 @@ HexNibbleValue b v =
   × (48 ≤ b → b ≤ 57 → v ≡ b - 48)
   × (97 ≤ b → b ≤ 102 → v ≡ b - 87)
   × (65 ≤ b → b ≤ 70 → v ≡ b - 55)
+
+abbrev pub hex_nibble_char : ℕ → Bool → ℕ
+hex_nibble_char n upper =
+  cond (ltb n 10) (48 + n) (cond upper (55 + n) (87 + n))
+
+-- Exact j-th ASCII byte of RFC 4648 hex encoding of `src` (for `j < 2 * length src`).
+abbrev pub hex_encode_byte_at : List ℕ → ℕ → Bool → ℕ
+hex_encode_byte_at src j upper =
+  let b = idx_u8 src (j / 2) in
+  cond (eqb (j % 2) 0) (hex_nibble_char (b / 16) upper) (hex_nibble_char (b % 16) upper)
+
+abbrev pub is_hex_char : ℕ → Bool
+is_hex_char b =
+  (leb 48 b && leb b 57)
+  || (leb 97 b && leb b 102)
+  || (leb 65 b && leb b 70)
+
+abbrev pub hex_nibble_opt : ℕ → Option ℕ
+hex_nibble_opt b =
+  cond (leb 48 b && leb b 57) (some (b - 48))
+    (cond (leb 97 b && leb b 102) (some (b - 87))
+      (cond (leb 65 b && leb b 70) (some (b - 55)) none))
+
+abbrev pub hex_nibble_val : ℕ → ℕ
+hex_nibble_val b = elim (hex_nibble_opt b) [
+  | none ↦ 0
+  | some v ↦ v
+]
+
+-- True iff every byte in `bs[i .. i + rem)` is a valid ASCII hex digit.
+unfoldable pub all_hex_chars : List ℕ → ℕ → ℕ → Bool
+all_hex_chars _ _ zero = true
+all_hex_chars bs i (suc rem) = is_hex_char (idx_u8 bs i) && all_hex_chars bs (i + 1) rem
+
+-- Exact j-th decoded raw byte of a valid even-length hex input `src` (`j < length src / 2`).
+abbrev pub hex_decode_byte_at : List ℕ → ℕ → ℕ
+hex_decode_byte_at src j =
+  hex_nibble_val (idx_u8 src (2 * j)) * 16 + hex_nibble_val (idx_u8 src (2 * j + 1))
+
+-- Exact boolean validity of an ASCII hex byte slice: even length and all hex digits.
+abbrev pub is_valid_hex_spec : List ℕ → Bool
+is_valid_hex_spec bs = eqb (length bs % 2) 0 && all_hex_chars bs 0 (length bs)

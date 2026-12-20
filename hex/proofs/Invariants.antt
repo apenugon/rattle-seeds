@@ -1,0 +1,64 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.hex.crate.given use
+    encode_to_slice_impl-given,
+    decode_to_slice-given,
+    is_valid_hex-given
+from Rattle.hex.specs use
+    all_hex_chars, hex_decode_byte_at, hex_encode_byte_at
+from native.List use get_elem?, length
+from std.Bool use true
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub encode_to_slice_impl : encode_to_slice_impl-given {𝓁, _}
+encode_to_slice_impl = record {
+  loop-c64 = λ now.
+    (now.c64 ≤ now.chunks64)
+    × (length now.args.dst.old ≡ length now.dst.old)
+    × ((j : ℕ) → j < now.c64 * 128 → get_elem? now.dst.old j ≡ some (hex_encode_byte_at now.args.src.now j now.args.upper));
+  loop-c64-measure = λ now. now.chunks64 - now.c64;
+  loop-c32 = λ now.
+    (now.c32 ≤ now.chunks)
+    × (length now.args.dst.old ≡ length now.dst.old)
+    × ((j : ℕ) → j < (now.base32 + now.c32 * 32) * 2 → get_elem? now.dst.old j ≡ some (hex_encode_byte_at now.args.src.now j now.args.upper));
+  loop-c32-measure = λ now. now.chunks - now.c32;
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.args.dst.old ≡ length now.dst.old)
+    × ((j : ℕ) → j < now.i * 2 → get_elem? now.dst.old j ≡ some (hex_encode_byte_at now.args.src.now j now.args.upper));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub decode_to_slice : decode_to_slice-given {𝓁, _}
+decode_to_slice = record {
+  loop-c = λ now.
+    (now.c ≤ now.chunks)
+    × (length now.args.dst.old ≡ length now.dst.old)
+    × (all_hex_chars now.args.src.now 0 (now.c * 64) ≡ true)
+    × ((j : ℕ) → j < now.c * 32 → get_elem? now.dst.old j ≡ some (hex_decode_byte_at now.args.src.now j));
+  loop-c-measure = λ now. now.chunks - now.c;
+  loop-i = λ now.
+    (now.i ≤ now.out_len)
+    × (length now.args.dst.old ≡ length now.dst.old)
+    × (all_hex_chars now.args.src.now 0 (now.i * 2) ≡ true)
+    × ((j : ℕ) → j < now.i → get_elem? now.dst.old j ≡ some (hex_decode_byte_at now.args.src.now j));
+  loop-i-measure = λ now. now.out_len - now.i;
+}
+
+abbrev pub is_valid_hex : is_valid_hex-given {𝓁, _}
+is_valid_hex = record {
+  loop-c = λ now.
+    (now.c ≤ now.chunks)
+    × (all_hex_chars now.args.src.now 0 (now.c * 32) ≡ true);
+  loop-c-measure = λ now. now.chunks - now.c;
+  loop-i = λ now.
+    (now.i ≤ now.slen)
+    × (all_hex_chars now.args.src.now 0 now.i ≡ true);
+  loop-i-measure = λ now. now.slen - now.i;
+}
