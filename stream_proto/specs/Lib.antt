@@ -1,0 +1,56 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for stream_proto.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌≤◌, ◌-◌, ◌<◌, zero, suc, max, min, bit_xor
+from std.Bool use Bool, cond, true, false, not
+from native.Bool use eqb
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+from native.List use length, take
+
+-- Get element at index in a list.
+abbrev pub get_at : List ℕ → ℕ → ℕ
+get_at [] _ = 0
+get_at (k ∷ _) zero = k
+get_at (_ ∷ rest) (suc n) = get_at rest n
+
+-- The WS mask XOR: bytewise XOR of payload with the 4-byte mask key.
+abbrev pub ws_mask : List ℕ → List ℕ → List ℕ
+ws_mask [] _ = []
+ws_mask (b ∷ rest) keys =
+    cond (eqb (length keys) 4)
+        [ bit_xor b (get_at keys 0) ] []
+        ++ ws_mask rest keys
+
+-- Involution: masking twice gives back the original.
+abbrev pub ws_mask_involution : List ℕ → List ℕ → Type 0
+ws_mask_involution payload keys =
+    ws_mask (ws_mask payload keys) keys ≡ payload
+
+-- Length preservation.
+abbrev pub ws_mask_length : List ℕ → List ℕ → Type 0
+ws_mask_length payload keys = length (ws_mask payload keys) ≡ length payload
+
+-- No CR or LF in a string.
+abbrev pub no_crlf : List ℕ → Type 0
+no_crlf bs = (i : ℕ) → i < length bs → get_at bs i ≢ 13 × get_at bs i ≢ 10
+
+-- Valid compressed flag: 0 or 1 only.
+abbrev pub valid_compressed : ℕ → Type 0
+valid_compressed c = c ≤ 1
+
+-- No embedded newline (LF = 10).
+abbrev pub no_newline : List ℕ → Type 0
+no_newline bs = (i : ℕ) → i < length bs → get_at bs i ≢ 10
+
+-- Control opcodes: Close(8), Ping(9), Pong(10).
+abbrev pub is_control : ℕ → Bool
+is_control op = cond (cond (cond (eqb op 8) true (eqb op 9)) true (eqb op 10)) true false
+
+-- Valid opcode check.
+abbrev pub valid_opcode : ℕ → Type 0
+valid_opcode op =
+    (op ≡ 0) ⊎ (op ≡ 1) ⊎ (op ≡ 2) ⊎ (op ≡ 8) ⊎ (op ≡ 9) ⊎ (op ≡ 10)

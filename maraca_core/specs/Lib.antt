@@ -1,0 +1,49 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for maraca_core: the formally verified brain of the
+-- maraca zero-Bazel build system and zero-trust package manager.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌, ◌⊎◌, ⊤, cond
+
+mod specs where
+
+-- Non-empty safe package identifier length (1..=128).
+abbrev pub valid_pkg_len : ℕ → Type 0
+valid_pkg_len n = (1 ≤ n) × (n ≤ 128)
+
+-- Zero-Bazel step ordering ranks: strictly monotone pipeline (0..=9).
+abbrev pub step_rank_valid : ℕ → Type 0
+step_rank_valid r = r ≤ 9
+
+-- Cache invalidation soundness: any mismatch in source hash OR compiler hash forces a purge.
+abbrev pub must_purge_cache : Bool → Bool → Bool
+must_purge_cache src_changed compiler_changed =
+  cond src_changed true compiler_changed
+
+-- Zero-trust base proved soundness predicate (0 admitted, 0 holes, 0 skipped, 0 foreign).
+abbrev pub base_proved_prop : Bool → ℕ → ℕ → ℕ → ℕ → Type 0
+base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt =
+  (ok ≡ true) × (ax_cnt ≡ 0) × (hole_cnt ≡ 0) × (skip_cnt ≡ 0) × (foreign_cnt ≡ 0)
+
+abbrev pub strict_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+strict_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt unsafe_cnt unconfined_cnt vacuous_cnt pub_fns contract_fns =
+  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt
+    × (unsafe_cnt ≡ 0) × (unconfined_cnt ≡ 0) × (vacuous_cnt ≡ 0) × (pub_fns ≤ contract_fns)
+
+abbrev pub full_functional_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+full_functional_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt pub_fns contract_fns =
+  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt × (pub_fns ≤ contract_fns)
+
+abbrev pub used_functional_prop : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+used_functional_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt unverified_calls =
+  base_proved_prop ok ax_cnt hole_cnt skip_cnt foreign_cnt × (unverified_calls ≡ 0)
+
+-- Contract-weakening soundness: any removed ensures, added requires, lost total,
+-- gained unconfined, or added axiom/foreign/unsafe MUST classify as Weakened (true).
+abbrev pub is_weakening_spec : Bool → Bool → Bool → Bool → Bool → Bool
+is_weakening_spec removed_ensures added_requires lost_total gained_unconfined added_trust_risk =
+  cond removed_ensures true
+    (cond added_requires true
+      (cond lost_total true
+        (cond gained_unconfined true added_trust_risk)))

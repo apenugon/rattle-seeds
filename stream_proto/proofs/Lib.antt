@@ -1,0 +1,30 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs for the stream_proto seed.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.stream_proto.crate.needs use
+    decode_ws_frame-overflow_add-offset-goal,
+    decode_ws_frame-index-requires-goal,
+    decode_grpc_frame-overflow_add-plen-goal,
+    decode_grpc_frame-index-requires-goal
+
+-- decode_ws_frame: offset + plen doesn't overflow.
+pub decode_ws_frame-overflow_add-offset {𝓁} : decode_ws_frame-overflow_add-offset-goal {𝓁}
+decode_ws_frame-overflow_add-offset known = grind
+
+-- decode_ws_frame: slice bounds for buf[offset..offset+plen].
+pub decode_ws_frame-index-requires {𝓁} : decode_ws_frame-index-requires-goal {𝓁}
+decode_ws_frame-index-requires known = grind
+
+-- decode_grpc_frame: plen + 5 doesn't overflow.
+pub decode_grpc_frame-overflow_add-plen {𝓁} : decode_grpc_frame-overflow_add-plen-goal {𝓁}
+decode_grpc_frame-overflow_add-plen known = grind
+
+-- decode_grpc_frame: slice bounds for buf[5..plen+5].
+pub decode_grpc_frame-index-requires {𝓁} : decode_grpc_frame-index-requires-goal {𝓁}
+decode_grpc_frame-index-requires known = grind

@@ -1,0 +1,17 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for maraca_planner: whole-program verified CLI wrapper
+-- around maraca_core's zero-Bazel build planner and zero-trust policy engine.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌
+
+mod specs where
+
+-- Valid ASCII decimal digit byte ('0'..'9').
+abbrev pub is_ascii_digit_byte : ℕ → Type 0
+is_ascii_digit_byte b = (48 ≤ b) × (b ≤ 57)
+
+-- Bounded planner DAG node count (matches maraca_core::topo_order_dag precondition).
+abbrev pub valid_dag_nodes : ℕ → Type 0
+valid_dag_nodes n = n ≤ 4096

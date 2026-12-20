@@ -1,0 +1,24 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, Bool, true, false, cond, ℕ
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌
+from Rattle.stream_proto.crate.given use
+    apply_mask_impl-given, decode_sse_event-given
+from native.List use length, elements, take
+
+-- apply_mask_impl: the for loop over payload builds out with length ≡ i.
+-- At termination, i = length payload (the iterator is exhausted).
+abbrev pub apply_mask_impl : apply_mask_impl-given {𝓁, _}
+apply_mask_impl = record {
+  loop-i = λ now.
+    length now.out ≡ now.i;
+}
+
+-- decode_sse_event: line_start ≤ i in the outer loop.
+abbrev pub decode_sse_event : decode_sse_event-given {𝓁, _}
+decode_sse_event = record {
+  loop-i = λ now. now.line_start ≤ now.i;
+  loop-j = λ now. ⊤;
+}

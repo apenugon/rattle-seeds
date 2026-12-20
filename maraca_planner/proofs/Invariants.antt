@@ -1,0 +1,15 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.maraca_planner.crate.given use dispatch_command-given
+from native.List use length
+
+abbrev pub dispatch_command : dispatch_command-given {𝓁, _}
+dispatch_command = record {
+  loop-i = λ now. ⊤;
+  loop-i-then-len-ge3 = λ now. length now.deps ≡ length now.dependents;
+  loop-i-then-len-ge3-2 = λ now. ⊤;
+  loop-i-then-len-ge3-3 = λ now. ⊤;
+}

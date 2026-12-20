@@ -1,0 +1,482 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! maraca_planner — Whole-program formally verified x86-64 Linux ELF binary
+//! for the maraca zero-Bazel build system and zero-trust package manager.
+//!
+//! Invoked by the `maraca` host CLI (or directly by developers & AI agents)
+//! to produce machine-verified subcommand routing, zero-Bazel build step plans,
+//! topological workspace DAG waves, zero-trust `[policy]` audit verdicts,
+//! and contract-weakening classifications with zero axioms and zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::env;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::vec::Vec;
+
+use maraca_core::{
+    BuildStep, ContractVerdict, Subcommand, TrustLevel, assign_parallel_waves,
+    classify_contract_change, evaluate_dep_trust, is_monotone_step_plan, is_safe_rel_path,
+    is_vacuous_ensures_bytes, is_valid_pkg_name, needs_cache_purge, parse_subcommand,
+    plan_crate_steps, subcommand_enforces_policy, subcommand_needs_toolchain, topo_order_dag,
+};
+
+ghost { from Rattle.maraca_planner.specs use is_ascii_digit_byte, valid_dag_nodes };
+ghost { from Rattle.maraca_core.types use Subcommand, BuildStep, TrustLevel };
+
+#[total]
+pub fn parse_bool_flag(b: &[u8]) -> Option<bool>
+    ensures { length b.now ≡ 0 → result ≡ None }
+{
+    if b == b"1" || b == b"true" {
+        Some(true)
+    } else if b == b"0" || b == b"false" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn parse_usize_bounded(b: &[u8], max_val: usize) -> Option<usize>
+    ensures { length b.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | Some v ↦ v ≤ max_val | None ↦ ⊤ ] }
+{
+    let n = b.len();
+    if n == 0 || n > 18 {
+        return None;
+    }
+    let mut acc: usize = 0;
+    for i in 0..n {
+        let c = b[i];
+        if c < b'0' || c > b'9' {
+            return None;
+        }
+        let d = (c - b'0') as usize;
+        let next = acc.saturating_mul(10).saturating_add(d);
+        if next > max_val {
+            return None;
+        }
+        acc = next;
+    }
+    if acc <= max_val {
+        Some(acc)
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn parse_trust_level(b: &[u8]) -> Option<TrustLevel>
+    ensures { length b.now ≡ 0 → result ≡ None }
+{
+    if b == b"strict" { Some(TrustLevel::Strict) }
+    else if b == b"full_functional" || b == b"full-functional" { Some(TrustLevel::FullFunctional) }
+    else if b == b"used_functional" || b == b"used-functional" { Some(TrustLevel::UsedFunctional) }
+    else if b == b"proved" { Some(TrustLevel::Proved) }
+    else if b == b"permissive" { Some(TrustLevel::Permissive) }
+    else { None }
+}
+
+#[total]
+pub fn parse_edge_pair(b: &[u8], limit: usize) -> Option<(usize, usize)>
+    requires { valid_dag_nodes limit }
+    ensures { length b.now ≡ 0 → result ≡ None }
+{
+    let n = b.len();
+    if n < 3 {
+        return None;
+    }
+    let mut sep: usize = n;
+    for i in 0..n {
+        if b[i] == b':' {
+            sep = i;
+            break;
+        }
+    }
+    if sep == 0 || sep + 1 >= n {
+        return None;
+    }
+    let u = match parse_usize_bounded(&b[..sep], limit) {
+        Some(v) => v,
+        None => return None,
+    };
+    let v = match parse_usize_bounded(&b[sep + 1..], limit) {
+        Some(v) => v,
+        None => return None,
+    };
+    Some((u, v))
+}
+
+#[total]
+pub fn subcommand_label(cmd: Subcommand) -> &'static [u8]
+    ensures { 1 ≤ length result.now }
+{
+    match cmd {
+        Subcommand::New => b"new",
+        Subcommand::Init => b"init",
+        Subcommand::Add => b"add",
+        Subcommand::Remove => b"remove",
+        Subcommand::Install => b"install",
+        Subcommand::Bench => b"bench",
+        Subcommand::Build => b"build",
+        Subcommand::Test => b"test",
+        Subcommand::Run => b"run",
+        Subcommand::Verify => b"verify",
+        Subcommand::Audit => b"audit",
+        Subcommand::Diff => b"diff",
+        Subcommand::Update => b"update",
+        Subcommand::Plan => b"plan",
+        Subcommand::Fmt => b"fmt",
+        Subcommand::Doc => b"doc",
+        Subcommand::Search => b"search",
+        Subcommand::Info => b"info",
+        Subcommand::Inspect => b"inspect",
+        Subcommand::Publish => b"publish",
+        Subcommand::Yank => b"yank",
+        Subcommand::Toolchain => b"toolchain",
+        Subcommand::Login => b"login",
+        Subcommand::Whoami => b"whoami",
+        Subcommand::Mcp => b"mcp",
+    }
+}
+
+#[total]
+pub fn build_step_label(step: BuildStep) -> &'static [u8]
+    ensures { 1 ≤ length result.now }
+{
+    match step {
+        BuildStep::PurgeStaleCache => b"purge_stale_cache",
+        BuildStep::Interface => b"interface",
+        BuildStep::Contracts => b"contracts",
+        BuildStep::Bodies => b"bodies",
+        BuildStep::Theorem => b"theorem",
+        BuildStep::Object => b"object",
+        BuildStep::Link => b"link",
+        BuildStep::Verdict => b"verdict",
+        BuildStep::Test => b"test",
+        BuildStep::CoreRecheck => b"core_recheck",
+    }
+}
+
+#[total]
+fn push_bytes(buf: &mut Vec<u8>, s: &[u8])
+    ensures { length buf.new ≡ length buf.old + length s.now }
+{
+    buf.extend_from_slice(s);
+}
+
+#[total]
+fn push_bool(buf: &mut Vec<u8>, v: bool)
+    ensures { length buf.old < length buf.new }
+{
+    if v {
+        push_bytes(buf, b"true");
+    } else {
+        push_bytes(buf, b"false");
+    }
+}
+
+#[total]
+fn push_usize(buf: &mut Vec<u8>, mut v: usize) {
+    if v == 0 {
+        buf.push(b'0');
+        return;
+    }
+    let mut digits: [u8; 20] = [0; 20];
+    let mut len: usize = 0;
+    for j in 0usize..20usize {
+        let _ = j;
+        if v == 0 {
+            break;
+        }
+        if len < 20 {
+            digits[len] = b'0' + ((v % 10) as u8);
+            len = len + 1;
+        }
+        v = v / 10;
+    }
+    if len == 0 {
+        buf.push(b'0');
+        return;
+    }
+    if len <= 20 {
+        for k in 0..len {
+            let idx = len - 1 - k;
+            if idx < 20 {
+                buf.push(digits[idx]);
+            }
+        }
+    }
+}
+
+#[total]
+pub fn dispatch_command(args: &[Vec<u8>]) -> (bool, Vec<u8>)
+    ensures { 1 ≤ length result.1 }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(256);
+    if args.len() < 2 {
+        push_bytes(&mut out, b"{\"ok\":false,\"error\":\"usage: maraca_planner <route|validate-pkg|validate-path|plan-steps|cache-purge|dag-waves|audit-dep|diff-verdict|vacuous|--version> ...\"}\n");
+        return (false, out);
+    }
+    let op = args[1].as_slice();
+
+    if op == b"--version" || op == b"version" {
+        push_bytes(&mut out, b"{\"ok\":true,\"name\":\"maraca_planner\",\"version\":\"0.1.0\",\"verified\":true}\n");
+        return (true, out);
+    }
+
+    if op == b"route" && args.len() >= 3 {
+        match parse_subcommand(args[2].as_slice()) {
+            Some(cmd) => {
+                push_bytes(&mut out, b"{\"ok\":true,\"subcommand\":\"");
+                push_bytes(&mut out, subcommand_label(cmd));
+                push_bytes(&mut out, b"\",\"needs_toolchain\":");
+                push_bool(&mut out, subcommand_needs_toolchain(cmd));
+                push_bytes(&mut out, b",\"enforces_policy\":");
+                push_bool(&mut out, subcommand_enforces_policy(cmd));
+                push_bytes(&mut out, b"}\n");
+                return (true, out);
+            }
+            None => {
+                push_bytes(&mut out, b"{\"ok\":false,\"error\":\"unknown subcommand\"}\n");
+                return (false, out);
+            }
+        }
+    }
+
+    if op == b"validate-pkg" && args.len() >= 3 {
+        let valid = is_valid_pkg_name(args[2].as_slice());
+        push_bytes(&mut out, b"{\"ok\":true,\"valid\":");
+        push_bool(&mut out, valid);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    if op == b"validate-path" && args.len() >= 3 {
+        let safe = is_safe_rel_path(args[2].as_slice());
+        push_bytes(&mut out, b"{\"ok\":true,\"safe\":");
+        push_bool(&mut out, safe);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    if op == b"cache-purge" && args.len() >= 4 {
+        let src_c = match parse_bool_flag(args[2].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out);
+        }};
+        let cmp_c = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out);
+        }};
+        let purge = needs_cache_purge(src_c, cmp_c);
+        push_bytes(&mut out, b"{\"ok\":true,\"purge\":");
+        push_bool(&mut out, purge);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    if op == b"plan-steps" && args.len() >= 7 {
+        let is_bin = match parse_bool_flag(args[2].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad is_bin\"}\n"); return (false, out);
+        }};
+        let proved = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad proved\"}\n"); return (false, out);
+        }};
+        let run_tests = match parse_bool_flag(args[4].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad run_tests\"}\n"); return (false, out);
+        }};
+        let cache_stale = match parse_bool_flag(args[5].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad cache_stale\"}\n"); return (false, out);
+        }};
+        let recheck_core = match parse_bool_flag(args[6].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad recheck_core\"}\n"); return (false, out);
+        }};
+        let steps = plan_crate_steps(is_bin, proved, run_tests, cache_stale, recheck_core);
+        let mono = is_monotone_step_plan(steps.as_slice());
+        push_bytes(&mut out, b"{\"ok\":true,\"monotone\":");
+        push_bool(&mut out, mono);
+        push_bytes(&mut out, b",\"steps\":[");
+        let n = steps.len();
+        for i in 0..n {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.push(b'"');
+            push_bytes(&mut out, build_step_label(steps[i]));
+            out.push(b'"');
+        }
+        push_bytes(&mut out, b"]}\n");
+        return (true, out);
+    }
+
+    if op == b"dag-waves" && args.len() >= 3 {
+        let n = match parse_usize_bounded(args[2].as_slice(), 4096) {
+            Some(v) => v,
+            None => {
+                push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad n (0..=4096)\"}\n");
+                return (false, out);
+            }
+        };
+        let edge_count = args.len() - 3;
+        let mut deps: Vec<usize> = Vec::with_capacity(edge_count);
+        let mut dependents: Vec<usize> = Vec::with_capacity(edge_count);
+        for i in 0..edge_count {
+            match parse_edge_pair(args[3 + i].as_slice(), 4096) {
+                Some((u, v)) => {
+                    deps.push(u);
+                    dependents.push(v);
+                }
+                None => {
+                    push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad edge pair\"}\n");
+                    return (false, out);
+                }
+            }
+        }
+        let ord = match topo_order_dag(n, deps.as_slice(), dependents.as_slice()) {
+            Some(o) => o,
+            None => {
+                push_bytes(&mut out, b"{\"ok\":false,\"cycle\":true}\n");
+                return (false, out);
+            }
+        };
+        let waves = match assign_parallel_waves(n, deps.as_slice(), dependents.as_slice()) {
+            Some(w) => w,
+            None => {
+                push_bytes(&mut out, b"{\"ok\":false,\"cycle\":true}\n");
+                return (false, out);
+            }
+        };
+        push_bytes(&mut out, b"{\"ok\":true,\"order\":[");
+        for i in 0..ord.len() {
+            if i > 0 { out.push(b','); }
+            push_usize(&mut out, ord[i]);
+        }
+        push_bytes(&mut out, b"],\"waves\":[");
+        for i in 0..waves.len() {
+            if i > 0 { out.push(b','); }
+            push_usize(&mut out, waves[i]);
+        }
+        push_bytes(&mut out, b"]}\n");
+        return (true, out);
+    }
+
+    if op == b"audit-dep" && args.len() >= 14 {
+        let level = match parse_trust_level(args[2].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad trust level\"}\n"); return (false, out);
+        }};
+        let proved = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => {
+            push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad proved\"}\n"); return (false, out);
+        }};
+        let lim: usize = 1000000;
+        let ax = match parse_usize_bounded(args[4].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let ho = match parse_usize_bounded(args[5].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let unp = match parse_usize_bounded(args[6].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let frn = match parse_usize_bounded(args[7].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let uns = match parse_usize_bounded(args[8].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let unc = match parse_usize_bounded(args[9].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let vac = match parse_usize_bounded(args[10].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let pf = match parse_usize_bounded(args[11].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let cf = match parse_usize_bounded(args[12].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let ucf = match parse_usize_bounded(args[13].as_slice(), lim) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad int\"}\n"); return (false, out); }};
+        let allowed = evaluate_dep_trust(level, proved, ax, ho, unp, frn, uns, unc, vac, pf, cf, ucf);
+        push_bytes(&mut out, b"{\"ok\":true,\"allowed\":");
+        push_bool(&mut out, allowed);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    if op == b"diff-verdict" && args.len() >= 7 {
+        let b1 = match parse_bool_flag(args[2].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let b2 = match parse_bool_flag(args[3].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let b3 = match parse_bool_flag(args[4].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let b4 = match parse_bool_flag(args[5].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let b5 = match parse_bool_flag(args[6].as_slice()) { Some(v) => v, None => { push_bytes(&mut out, b"{\"ok\":false,\"error\":\"bad bool\"}\n"); return (false, out); }};
+        let v = classify_contract_change(b1, b2, b3, b4, b5);
+        push_bytes(&mut out, b"{\"ok\":true,\"verdict\":\"");
+        match v {
+            ContractVerdict::Compatible => push_bytes(&mut out, b"compatible"),
+            ContractVerdict::Weakened => push_bytes(&mut out, b"weakened"),
+        }
+        push_bytes(&mut out, b"\"}\n");
+        return (true, out);
+    }
+
+    if op == b"vacuous" && args.len() >= 3 {
+        let vac = is_vacuous_ensures_bytes(args[2].as_slice());
+        push_bytes(&mut out, b"{\"ok\":true,\"vacuous\":");
+        push_bool(&mut out, vac);
+        push_bytes(&mut out, b"}\n");
+        return (true, out);
+    }
+
+    push_bytes(&mut out, b"{\"ok\":false,\"error\":\"unknown command or missing arguments\"}\n");
+    (false, out)
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    let mut argv: Vec<Vec<u8>> = Vec::new();
+    let mut it = env::args();
+    while let Some(b) = it.next_bytes() {
+        argv.push(b.to_vec());
+    }
+    let (ok, payload) = dispatch_command(argv.as_slice());
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(payload.as_slice());
+    let _ = stdout.flush();
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[test]
+fn test_dispatch_route_and_steps() {
+    let args = vec![b"maraca_planner".to_vec(), b"route".to_vec(), b"shake".to_vec()];
+    let (ok, out) = dispatch_command(args.as_slice());
+    assert!(ok);
+    assert_eq!(out.as_slice(), b"{\"ok\":true,\"subcommand\":\"verify\",\"needs_toolchain\":true,\"enforces_policy\":true}\n");
+
+    let args2 = vec![
+        b"maraca_planner".to_vec(),
+        b"plan-steps".to_vec(),
+        b"1".to_vec(), b"1".to_vec(), b"1".to_vec(), b"1".to_vec(), b"0".to_vec(),
+    ];
+    let (ok2, out2) = dispatch_command(args2.as_slice());
+    assert!(ok2);
+    assert_eq!(
+        out2.as_slice(),
+        b"{\"ok\":true,\"monotone\":true,\"steps\":[\"purge_stale_cache\",\"interface\",\"contracts\",\"bodies\",\"theorem\",\"object\",\"link\",\"verdict\",\"test\"]}\n"
+    );
+}
+
+#[test]
+fn test_dispatch_dag_and_audit() {
+    let args = vec![
+        b"maraca_planner".to_vec(),
+        b"dag-waves".to_vec(),
+        b"4".to_vec(),
+        b"0:1".to_vec(),
+        b"0:2".to_vec(),
+        b"1:3".to_vec(),
+        b"2:3".to_vec(),
+    ];
+    let (ok, out) = dispatch_command(args.as_slice());
+    assert!(ok);
+    assert_eq!(out.as_slice(), b"{\"ok\":true,\"order\":[0,1,2,3],\"waves\":[0,1,1,2]}\n");
+
+    let audit = vec![
+        b"maraca_planner".to_vec(),
+        b"audit-dep".to_vec(),
+        b"used_functional".to_vec(),
+        b"1".to_vec(), b"0".to_vec(), b"0".to_vec(), b"0".to_vec(), b"0".to_vec(),
+        b"0".to_vec(), b"0".to_vec(), b"0".to_vec(), b"37".to_vec(), b"13".to_vec(), b"0".to_vec(),
+    ];
+    let (ok2, out2) = dispatch_command(audit.as_slice());
+    assert!(ok2);
+    assert_eq!(out2.as_slice(), b"{\"ok\":true,\"allowed\":true}\n");
+}

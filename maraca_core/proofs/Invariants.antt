@@ -1,0 +1,25 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, ◌≡◌, ◌≤◌, ◌+◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.maraca_core.crate.given use
+    topo_order_dag-given, assign_parallel_waves-given
+from native.List use length
+
+abbrev pub topo_order_dag : topo_order_dag-given {𝓁, _}
+topo_order_dag = record {
+  loop-i = λ now. length now.indeg ≡ now.i;
+  loop-e = λ now. length now.indeg ≡ now.n;
+  loop-j = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.j);
+  loop-step = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step);
+  loop-cand = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step) × (now.pick ≤ now.n);
+  loop-e2 = λ now. (length now.indeg ≡ now.n) × (length now.done ≡ now.n) × (length now.order ≡ now.step + 1);
+}
+
+abbrev pub assign_parallel_waves : assign_parallel_waves-given {𝓁, _}
+assign_parallel_waves = record {
+  loop-i = λ now. length now.waves ≡ now.i;
+  loop-pass = λ now. length now.waves ≡ now.n;
+  loop-e = λ now. length now.waves ≡ now.n;
+}
