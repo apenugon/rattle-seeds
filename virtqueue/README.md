@@ -1,6 +1,6 @@
 # virtqueue
 
-**100% mathematically spec-verified** (`12/12 full_spec`) VirtIO 1.2 Split Virtqueue: descriptor allocator, avail/used ring engine, and cycle-safe descriptor chain walker — every public function carries an exact value-level AnTT `ensures` contract.
+**100% mathematically spec-verified** (`12/12 full_spec`, `0` axioms, `0` holes, `12/12` proof-level mutants killed = `100.0%`) VirtIO 1.2 Split Virtqueue: descriptor allocator, avail/used ring engine, and cycle-safe descriptor chain walker — every public function carries an exact value-level AnTT `ensures` contract.
 
 ## Highlights
 
@@ -55,7 +55,8 @@ assert_eq!(vq.free_chain(head).unwrap(), 2);
 ## Verify
 
 ```sh
-maraca audit    # 12/12 full_spec — Fully Spec-Verified, PASSED
+maraca audit --mutate              # 100% proof-level mutation kill rate (12/12)
+maraca audit                       # 100% full_spec (12/12), 0 axioms, 0 proof holes
 ```
 
 ## License

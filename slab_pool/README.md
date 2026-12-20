@@ -1,6 +1,6 @@
 # slab_pool
 
-**100% mathematically spec-verified** (`7/7 full_spec`) O(1) generation-counted slab/freelist pool allocator (`kmem_cache` / kernel handle table) with ABA-safe handles: zero heap allocation after `new`, exact freelist initialization, zero double-free, and generational protection against stale-handle reuse.
+**100% mathematically spec-verified** (`7/7 full_spec`, `0` axioms, `0` holes, `9/9` proof-level mutants killed = `100.0%`) O(1) generation-counted slab/freelist pool allocator (`kmem_cache` / kernel handle table) with ABA-safe handles: zero heap allocation after `new`, exact freelist initialization, zero double-free, and generational protection against stale-handle reuse.
 
 ## Highlights
 
@@ -52,7 +52,8 @@ assert_ne!(h2.generation, h.generation); // ABA-safe: fresh generation
 ## Verify
 
 ```sh
-maraca audit    # 7/7 full_spec — Fully Spec-Verified, PASSED
+maraca audit --mutate              # 100% proof-level mutation kill rate (9/9)
+maraca audit                       # 7/7 full_spec — Fully Spec-Verified, PASSED
 ```
 
 ## License

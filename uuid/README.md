@@ -33,9 +33,9 @@ Every public method on `Uuid` carries a machine-checked AnTT `ensures` postcondi
 | `Uuid::max() -> Uuid` | 16 `0xFF` bytes (`all_eq result.bytes 255 ≡ true`) |
 | `Uuid::is_nil(&self) -> bool` | `result ≡ all_eq self.now.bytes 0` |
 | `Uuid::is_max(&self) -> bool` | `result ≡ all_eq self.now.bytes 255` |
-| `Uuid::new_v4(random_bytes: [u8; 16]) -> Uuid` | RFC 9562 §5.4 version (`0x4x`) & variant (`10xx`) bits set; all other 14 bytes preserved |
-| `Uuid::new_v7(unix_ms: u64, rand_a: u16, rand_b: u64) -> Uuid` | RFC 9562 §5.7 exact 48-bit big-endian timestamp + version 7 + `rand_a` + variant `10` + `rand_b` |
-| `Uuid::version(&self) -> u8` | `result ≡ byte_at self.now.bytes 6 / 16` |
+| `Uuid::new_v4_from_random(rand_bytes: [u8; 16]) -> Uuid` | RFC 9562 §5.4 version (`0x4x`) & variant (`10xx`) bits set; all other 14 bytes preserved |
+| `Uuid::new_v7(unix_ms: u64, rand10: [u8; 10]) -> Uuid` | RFC 9562 §5.7 exact 48-bit big-endian timestamp + version 7 + `rand10` bytes + variant `10` |
+| `Uuid::version(&self) -> u8` | `result ≡ VersionOf (byte_at self.now.bytes 6)` |
 | `Uuid::is_rfc9562_variant(&self) -> bool` | `result ≡ eqb (byte_at self.now.bytes 8 / 64) 2` |
 | `Uuid::format_simple(&self) -> [u8; 32]` | exact lowercase hex byte `uuid_simple_byte_at` at every index `0..32` (`u8x16` `VPSHUFB` + `interleave`) |
 | `Uuid::format_hyphenated(&self) -> [u8; 36]` | exact canonical `8-4-4-4-12` hyphenated RFC 9562 layout at every index `0..36` |
@@ -56,13 +56,23 @@ Every public method on `Uuid` carries a machine-checked AnTT `ensures` postcondi
 ## Usage
 
 ```rust
-use uuid::Uuid;
+use uuid::{Error, Uuid};
 
-let u = Uuid::new_v7(0x017f_22e2_79b0, 0x0cc3, 0x18c4_dc0c_0c07_398f);
-assert_eq!(u.version(), 7);
-assert!(u.is_rfc9562_variant());
-let text = u.format_hyphenated();
-assert_eq!(Uuid::parse(text.as_slice()), Ok(u));
+// v4 from 16 random bytes (version + variant bits set, others preserved)
+let v4 = Uuid::new_v4_from_random([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+assert_eq!(v4.version(), 4);
+assert!(v4.is_rfc9562_variant());
+assert_eq!(Uuid::parse(v4.format_hyphenated().as_slice()).unwrap(), v4);
+
+// v7 time-ordered from a 48-bit ms timestamp + 10 random bytes
+let v7 = Uuid::new_v7(0x017F_22E2_79B0, [0x7c, 0xc3, 0x98, 0xc4, 0xdc, 0x0c, 0x0c, 0x07, 0x39, 0x8f]);
+assert_eq!(v7.version(), 7);
+assert_eq!(Uuid::parse(v7.format_simple().as_slice()).unwrap(), v7);
+
+// Strict parsing rejects bad length, hyphen, or hex
+assert_eq!(Uuid::parse(b"too-short"), Err(Error::InvalidLength));
+assert_eq!(Uuid::parse(b"00000000x0000-0000-0000-000000000000"), Err(Error::InvalidHyphen));
+assert_eq!(Uuid::parse(b"00000000-0000-0000-0000-00000000000Z"), Err(Error::InvalidHex));
 ```
 
 ## Verify

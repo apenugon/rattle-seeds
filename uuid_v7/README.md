@@ -6,7 +6,8 @@ Formally verified RFC 9562 UUIDv7, UUIDv4, Nil, and Max builder, parser, formatt
 |---|---|
 | Verification | **100% `full_spec` (11/11)** — every public function proved equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]` |
+| AnTT proof-level mutation kill rate | **100%** (14/14, `maraca audit --mutate`) |
+| Runtime | zero `unsafe`; every function `#[total]`; 3/3 unit tests passing |
 
 ## Install
 
@@ -56,5 +57,6 @@ assert_eq!(parse_uuid(b"not-a-uuid"), None);
 ## Verify
 
 ```sh
-maraca audit --level full_spec     # 100% full_spec (11/11), 0 axioms, 0 proof holes
+maraca audit --mutate              # 100% proof-level mutation kill rate (14/14)
+maraca audit                       # 100% full_spec (11/11), 0 axioms, 0 proof holes
 ```

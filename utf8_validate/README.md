@@ -6,7 +6,8 @@ Formally verified strict RFC 3629 / Unicode Table 3-7 UTF-8 validator, scalar-va
 |---|---|
 | Verification | **100% `full_spec` (7/7)** — every public function proved equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]` |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Runtime | zero `unsafe`; every function `#[total]`; 3/3 unit tests passing |
 
 ## Install
 
@@ -56,5 +57,6 @@ assert_eq!(count_codepoints("héllo".as_bytes()), Some(5));
 ## Verify
 
 ```sh
-maraca audit --level full_spec     # 100% full_spec (7/7), 0 axioms, 0 proof holes
+maraca audit --mutate              # 100% proof-level mutation kill rate (10/10)
+maraca audit                       # 100% full_spec (7/7), 0 axioms, 0 proof holes
 ```

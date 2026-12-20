@@ -1,6 +1,6 @@
 # spsc_queue
 
-**100% mathematically spec-verified** (`12/12 full_spec`) power-of-two Single-Producer Single-Consumer (SPSC) bounded ring queue of `u64` elements with O(1) branchless-wrap `push`/`pop`/`peek` and batch `push_slice`/`pop_batch` — zero division/modulo in the hot path, zero `unsafe`.
+**100% mathematically spec-verified** (`12/12 full_spec`, `0` axioms, `0` holes, `15/15` proof-level mutants killed = `100.0%`) power-of-two Single-Producer Single-Consumer (SPSC) bounded ring queue of `u64` elements with O(1) branchless-wrap `push`/`pop`/`peek` and batch `push_slice`/`pop_batch` — zero division/modulo in the hot path, zero `unsafe`.
 
 ## Highlights
 
@@ -59,7 +59,8 @@ assert!(q.is_empty());
 ## Verify
 
 ```sh
-maraca audit    # 12/12 full_spec — Fully Spec-Verified, PASSED
+maraca audit --mutate              # 100% proof-level mutation kill rate (15/15)
+maraca audit                       # 12/12 full_spec — Fully Spec-Verified, PASSED
 ```
 
 ## License

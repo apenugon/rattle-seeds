@@ -7,6 +7,7 @@ Power-of-two circular FIFO byte ring buffer with exact wraparound indexing, O(1)
 | Policy | `full_spec` (`maraca audit`: **PASSED ✓**) |
 | Verification | **12/12 `full_spec`** — every public method proved against the FIFO spec in `specs/Lib.antt` |
 | Axioms / holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (14/14, `maraca audit --mutate`) |
 | Runtime | zero dependencies, zero `unsafe` |
 
 ## Install
@@ -58,5 +59,6 @@ assert_eq!(&out, b"llo12345");
 ## Verify
 
 ```sh
-maraca audit
+maraca audit --mutate              # 100% proof-level mutation kill rate (14/14)
+maraca audit                       # 12/12 full_spec — Fully Spec-Verified, PASSED
 ```

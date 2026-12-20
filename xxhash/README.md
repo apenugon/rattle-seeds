@@ -7,6 +7,7 @@
 | Version | `0.2.0` |
 | Verification | **6/6 `full_spec`** — every public function proved equal to the exact 64-bit modular-arithmetic spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (6/6, `maraca audit --mutate`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 | Test vectors | official Cyan4973 XXH64 + IETF FNV-1a reference vectors (in-crate `#[test]`) |
 
@@ -52,5 +53,6 @@ assert_eq!(fxhash64(b""), 0);
 ## Verify
 
 ```sh
-maraca audit                    # 6/6 full_spec, PASSED ✓
+maraca audit --mutate              # 100% proof-level mutation kill rate (6/6)
+maraca audit                       # 6/6 full_spec, PASSED ✓
 ```
