@@ -1,0 +1,105 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical sequence-comparison & edit-distance specifications:
+--   - Exact Longest Common Prefix (`lcp_spec`) & Suffix (`lcsuf_spec`)
+--   - Exact Hamming distance (`hamming_spec`)
+--   - Exact subsequence predicate (`is_subseq_spec`)
+--   - Exact textbook recursive Longest Common Subsequence recurrence (`lcs_dp`, `lcs_len_spec`)
+--   - Exact textbook recursive Levenshtein edit-distance recurrence (`lev_dp`, `levenshtein_spec`)
+--   - Exact bounded edit-distance threshold predicate (`edit_distance_within_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub min2 : ℕ → ℕ → ℕ
+min2 a b = cond (leb a b) a b
+
+abbrev pub max2 : ℕ → ℕ → ℕ
+max2 a b = cond (leb a b) b a
+
+abbrev pub min3 : ℕ → ℕ → ℕ → ℕ
+min3 a b c = min2 (min2 a b) c
+
+-- Longest common prefix of `a` and `b` starting from index `i` with `rem = min(|a|,|b|) - i`
+unfoldable pub lcp_go : List ℕ → List ℕ → ℕ → ℕ → ℕ
+lcp_go _ _ _ zero = 0
+lcp_go a b i (suc rem) =
+  cond (eqb (idx a i) (idx b i))
+    (1 + lcp_go a b (i + 1) rem)
+    0
+
+abbrev pub lcp_spec : List ℕ → List ℕ → ℕ
+lcp_spec a b = lcp_go a b 0 (min2 (length a) (length b))
+
+-- Longest common suffix of `a` and `b` counting backwards from end with `rem` steps left
+unfoldable pub lcsuf_go : List ℕ → List ℕ → ℕ → ℕ → ℕ
+lcsuf_go _ _ _ zero = 0
+lcsuf_go a b k (suc rem) =
+  cond (eqb (idx a (length a - 1 - k)) (idx b (length b - 1 - k)))
+    (1 + lcsuf_go a b (k + 1) rem)
+    0
+
+abbrev pub lcsuf_spec : List ℕ → List ℕ → ℕ
+lcsuf_spec a b = lcsuf_go a b 0 (min2 (length a) (length b))
+
+-- Exact Hamming distance over `a[i..]` and `b[i..]` with `rem` bytes left
+unfoldable pub hamming_go : List ℕ → List ℕ → ℕ → ℕ → ℕ
+hamming_go _ _ _ zero = 0
+hamming_go a b i (suc rem) =
+  cond (eqb (idx a i) (idx b i))
+    (hamming_go a b (i + 1) rem)
+    (1 + hamming_go a b (i + 1) rem)
+
+abbrev pub hamming_spec : List ℕ → List ℕ → Option ℕ
+hamming_spec a b =
+  cond (eqb (length a) (length b))
+    (some (hamming_go a b 0 (length a)))
+    none
+
+-- Exact greedy subsequence predicate (`needle[ni..]` inside `haystack[hi..]` with `rem` haystack bytes left)
+unfoldable pub is_subseq_go : List ℕ → List ℕ → ℕ → ℕ → ℕ → Bool
+is_subseq_go needle _ ni _ zero = leb (length needle) ni
+is_subseq_go needle hay ni hi (suc rem) =
+  cond (leb (length needle) ni)
+    true
+    (cond (eqb (idx needle ni) (idx hay hi))
+      (is_subseq_go needle hay (ni + 1) (hi + 1) rem)
+      (is_subseq_go needle hay ni (hi + 1) rem))
+
+abbrev pub is_subseq_spec : List ℕ → List ℕ → Bool
+is_subseq_spec needle hay = is_subseq_go needle hay 0 0 (length hay)
+
+-- Exact textbook recursive Longest Common Subsequence length of `a[0..i]` and `b[0..j]`
+unfoldable pub lcs_dp : List ℕ → List ℕ → ℕ → ℕ → ℕ
+lcs_dp _ _ zero _ = 0
+lcs_dp _ _ (suc _) zero = 0
+lcs_dp a b (suc i) (suc j) =
+  cond (eqb (idx a i) (idx b j))
+    (1 + lcs_dp a b i j)
+    (max2 (lcs_dp a b i (suc j)) (lcs_dp a b (suc i) j))
+
+abbrev pub lcs_len_spec : List ℕ → List ℕ → ℕ
+lcs_len_spec a b = lcs_dp a b (length a) (length b)
+
+-- Exact textbook recursive Levenshtein edit distance of `a[0..i]` and `b[0..j]`
+unfoldable pub lev_dp : List ℕ → List ℕ → ℕ → ℕ → ℕ
+lev_dp _ _ zero j = j
+lev_dp _ _ (suc i) zero = suc i
+lev_dp a b (suc i) (suc j) =
+  cond (eqb (idx a i) (idx b j))
+    (lev_dp a b i j)
+    (1 + min3 (lev_dp a b i (suc j)) (lev_dp a b (suc i) j) (lev_dp a b i j))
+
+abbrev pub levenshtein_spec : List ℕ → List ℕ → ℕ
+levenshtein_spec a b = lev_dp a b (length a) (length b)
+
+abbrev pub edit_distance_within_spec : List ℕ → List ℕ → ℕ → Bool
+edit_distance_within_spec a b max_dist = leb (levenshtein_spec a b) max_dist

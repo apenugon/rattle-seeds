@@ -1,0 +1,94 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.diff_lcs.crate.given use
+    common_prefix_len-given,
+    common_suffix_len-given,
+    hamming_distance-given,
+    is_subsequence-given,
+    lcs_len-given,
+    levenshtein-given
+from Rattle.diff_lcs.specs use
+    idx, lcp_go, lcsuf_go, hamming_go, is_subseq_go, lcs_dp, lev_dp
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub common_prefix_len : common_prefix_len-given {𝓁, _}
+common_prefix_len = record {
+  loop-i = λ now.
+    (now.i ≤ now.lim)
+    × (now.i + lcp_go now.args.a.now now.args.b.now now.i (now.lim - now.i)
+        ≡ lcp_go now.args.a.now now.args.b.now 0 now.lim);
+  loop-i-measure = λ now. now.lim - now.i;
+}
+
+abbrev pub common_suffix_len : common_suffix_len-given {𝓁, _}
+common_suffix_len = record {
+  loop-k = λ now.
+    (now.k ≤ now.lim)
+    × (now.k + lcsuf_go now.args.a.now now.args.b.now now.k (now.lim - now.k)
+        ≡ lcsuf_go now.args.a.now now.args.b.now 0 now.lim);
+  loop-k-measure = λ now. now.lim - now.k;
+}
+
+abbrev pub hamming_distance : hamming_distance-given {𝓁, _}
+hamming_distance = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.dist ≤ now.i)
+    × (now.dist + hamming_go now.args.a.now now.args.b.now now.i (now.n - now.i)
+        ≡ hamming_go now.args.a.now now.args.b.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub is_subsequence : is_subsequence-given {𝓁, _}
+is_subsequence = record {
+  loop-hi = λ now.
+    (now.hi ≤ now.nh)
+    × (now.ni ≤ now.nn)
+    × (is_subseq_go now.args.needle.now now.args.haystack.now now.ni now.hi (now.nh - now.hi)
+        ≡ is_subseq_go now.args.needle.now now.args.haystack.now 0 0 now.nh);
+  loop-hi-measure = λ now. now.nh - now.hi;
+}
+
+abbrev pub lcs_len : lcs_len-given {𝓁, _}
+lcs_len = record {
+  loop-k = λ now.
+    (now.k ≤ now.n + 1)
+    × (length now.prev ≡ now.k)
+    × ((x : ℕ) → x < now.k → idx now.prev x ≡ lcs_dp now.args.a.now now.args.b.now 0 x);
+  loop-k-measure = λ now. (now.n + 1) - now.k;
+  loop-i = λ now.
+    (now.i ≤ now.m)
+    × (length now.prev ≡ now.n + 1)
+    × ((x : ℕ) → x ≤ now.n → idx now.prev x ≡ lcs_dp now.args.a.now now.args.b.now now.i x);
+  loop-i-measure = λ now. now.m - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.curr ≡ now.j + 1)
+    × ((x : ℕ) → x ≤ now.j → idx now.curr x ≡ lcs_dp now.args.a.now now.args.b.now (now.i + 1) x);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub levenshtein : levenshtein-given {𝓁, _}
+levenshtein = record {
+  loop-k = λ now.
+    (now.k ≤ now.n + 1)
+    × (length now.prev ≡ now.k)
+    × ((x : ℕ) → x < now.k → idx now.prev x ≡ lev_dp now.args.a.now now.args.b.now 0 x);
+  loop-k-measure = λ now. (now.n + 1) - now.k;
+  loop-i = λ now.
+    (now.i ≤ now.m)
+    × (length now.prev ≡ now.n + 1)
+    × ((x : ℕ) → x ≤ now.n → idx now.prev x ≡ lev_dp now.args.a.now now.args.b.now now.i x);
+  loop-i-measure = λ now. now.m - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.curr ≡ now.j + 1)
+    × ((x : ℕ) → x ≤ now.j → idx now.curr x ≡ lev_dp now.args.a.now now.args.b.now (now.i + 1) x);
+  loop-j-measure = λ now. now.n - now.j;
+}

@@ -1,0 +1,232 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.diff_lcs.crate.needs use
+    common_prefix_len-returns-then-a-b-goal,
+    common_prefix_len-loop-i-preserved-goal,
+    common_prefix_len-returns-goal,
+    common_suffix_len-returns-then-a-b-goal,
+    common_suffix_len-loop-k-preserved-goal,
+    common_suffix_len-returns-goal,
+    hamming_distance-loop-i-preserved-goal,
+    hamming_distance-returns-goal,
+    is_subsequence-returns-then-ni-nn-goal,
+    is_subsequence-loop-hi-preserved-goal,
+    is_subsequence-returns-goal,
+    lcs_len-loop-k-preserved-goal,
+    lcs_len-loop-j-init-goal,
+    lcs_len-overflow_add-val-goal,
+    lcs_len-loop-j-preserved-goal,
+    levenshtein-loop-k-preserved-goal,
+    levenshtein-loop-j-init-goal,
+    levenshtein-overflow_add-val-goal,
+    levenshtein-loop-j-preserved-goal,
+    edit_distance_within-returns-then-diff-max_dist-goal
+from Rattle.diff_lcs.specs use
+    idx, min2, max2, min3,
+    lcp_go, lcsuf_go, hamming_go, is_subseq_go, lcs_dp, lev_dp
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+len_snoc : (xs : List ℕ) (v : ℕ) → length (xs ++ (v ∷ [])) ≡ length xs + 1
+len_snoc [] _ = refl
+len_snoc (_ ∷ xs) v = grind only (len_snoc xs v)
+
+get_elem_snoc_lt : (xs : List ℕ) (v k : ℕ) → k < length xs → get_elem? (xs ++ (v ∷ [])) k ≡ get_elem? xs k
+get_elem_snoc_lt [] _ _ h = absurd (grind only h)
+get_elem_snoc_lt (_ ∷ _) _ zero _ = refl
+get_elem_snoc_lt (_ ∷ xs) v (suc k) h = get_elem_snoc_lt xs v k (grind only h)
+
+get_elem_snoc_eq : (xs : List ℕ) (v : ℕ) → get_elem? (xs ++ (v ∷ [])) (length xs) ≡ some v
+get_elem_snoc_eq [] _ = refl
+get_elem_snoc_eq (_ ∷ xs) v = get_elem_snoc_eq xs v
+
+lcp_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → lcp_go a b i rem ≡ cond (eqb (idx a i) (idx b i)) (1 + lcp_go a b (i + 1) (rem - 1)) 0
+unfolding lcp_go
+lcp_step _ _ _ zero h = absurd (grind only h)
+lcp_step _ _ _ (suc _) _ = grind
+
+lcsuf_step : (a b : List ℕ) (k rem : ℕ) → 0 < rem
+  → lcsuf_go a b k rem ≡
+      cond (eqb (idx a (length a - 1 - k)) (idx b (length b - 1 - k)))
+        (1 + lcsuf_go a b (k + 1) (rem - 1))
+        0
+unfolding lcsuf_go
+lcsuf_step _ _ _ zero h = absurd (grind only h)
+lcsuf_step _ _ _ (suc _) _ = grind
+
+hamming_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → hamming_go a b i rem ≡
+      cond (eqb (idx a i) (idx b i))
+        (hamming_go a b (i + 1) (rem - 1))
+        (1 + hamming_go a b (i + 1) (rem - 1))
+unfolding hamming_go
+hamming_step _ _ _ zero h = absurd (grind only h)
+hamming_step _ _ _ (suc _) _ = grind
+
+subseq_step : (needle hay : List ℕ) (ni hi rem : ℕ) → 0 < rem
+  → is_subseq_go needle hay ni hi rem ≡
+      cond (leb (length needle) ni) true
+        (cond (eqb (idx needle ni) (idx hay hi))
+          (is_subseq_go needle hay (ni + 1) (hi + 1) (rem - 1))
+          (is_subseq_go needle hay ni (hi + 1) (rem - 1)))
+unfolding is_subseq_go
+subseq_step _ _ _ _ zero h = absurd (grind only h)
+subseq_step _ _ _ _ (suc _) _ = grind
+
+lcs_dp_zero_l : (a b : List ℕ) (j : ℕ) → lcs_dp a b 0 j ≡ 0
+unfolding lcs_dp
+lcs_dp_zero_l _ _ _ = refl
+
+lcs_dp_zero_r : (a b : List ℕ) (i : ℕ) → lcs_dp a b (i + 1) 0 ≡ 0
+unfolding lcs_dp
+lcs_dp_zero_r _ _ zero = refl
+lcs_dp_zero_r _ _ (suc _) = grind
+
+lcs_dp_step : (a b : List ℕ) (i j : ℕ)
+  → lcs_dp a b (i + 1) (j + 1) ≡
+      cond (eqb (idx a i) (idx b j))
+        (1 + lcs_dp a b i j)
+        (max2 (lcs_dp a b i (j + 1)) (lcs_dp a b (i + 1) j))
+unfolding lcs_dp
+lcs_dp_step a b zero zero = refl
+lcs_dp_step a b zero (suc j) = grind
+lcs_dp_step a b (suc i) zero = grind
+lcs_dp_step a b (suc i) (suc j) = grind
+
+lcs_dp_bound : (a b : List ℕ) (i j : ℕ) → (lcs_dp a b i j ≤ i) × (lcs_dp a b i j ≤ j)
+unfolding lcs_dp
+lcs_dp_bound _ _ zero _ = (grind, grind)
+lcs_dp_bound _ _ (suc _) zero = (grind, grind)
+lcs_dp_bound a b (suc i) (suc j) =
+  let h1 = lcs_dp_bound a b i j in
+  let h2 = lcs_dp_bound a b i (suc j) in
+  let h3 = lcs_dp_bound a b (suc i) j in
+  (grind only (h1, h2, h3), grind only (h1, h2, h3))
+
+lev_dp_zero_l : (a b : List ℕ) (j : ℕ) → lev_dp a b 0 j ≡ j
+unfolding lev_dp
+lev_dp_zero_l _ _ _ = refl
+
+lev_dp_zero_r : (a b : List ℕ) (i : ℕ) → lev_dp a b (i + 1) 0 ≡ i + 1
+unfolding lev_dp
+lev_dp_zero_r _ _ zero = refl
+lev_dp_zero_r _ _ (suc _) = grind
+
+lev_dp_step : (a b : List ℕ) (i j : ℕ)
+  → lev_dp a b (i + 1) (j + 1) ≡
+      cond (eqb (idx a i) (idx b j))
+        (lev_dp a b i j)
+        (1 + min3 (lev_dp a b i (j + 1)) (lev_dp a b (i + 1) j) (lev_dp a b i j))
+unfolding lev_dp
+lev_dp_step a b zero zero = refl
+lev_dp_step a b zero (suc j) = grind
+lev_dp_step a b (suc i) zero = grind
+lev_dp_step a b (suc i) (suc j) = grind
+
+lev_dp_upper : (a b : List ℕ) (i j : ℕ) → lev_dp a b i j ≤ i + j
+unfolding lev_dp
+lev_dp_upper _ _ zero _ = grind
+lev_dp_upper _ _ (suc _) zero = grind
+lev_dp_upper a b (suc i) (suc j) =
+  let h1 = lev_dp_upper a b i j in
+  let h2 = lev_dp_upper a b i (suc j) in
+  let h3 = lev_dp_upper a b (suc i) j in
+  grind only (h1, h2, h3)
+
+-- Classic triangle / length-gap lower bound: |i - j| <= lev_dp a b i j
+lev_dp_lower : (a b : List ℕ) (i j : ℕ) → (i ≤ j + lev_dp a b i j) × (j ≤ i + lev_dp a b i j)
+unfolding lev_dp
+lev_dp_lower _ _ zero _ = (grind, grind)
+lev_dp_lower _ _ (suc _) zero = (grind, grind)
+lev_dp_lower a b (suc i) (suc j) =
+  let h1 = lev_dp_lower a b i j in
+  let h2 = lev_dp_lower a b i (suc j) in
+  let h3 = lev_dp_lower a b (suc i) j in
+  (grind only (h1, h2, h3), grind only (h1, h2, h3))
+
+pub common_prefix_len-returns-then-a-b : common_prefix_len-returns-then-a-b-goal {𝓁}
+common_prefix_len-returns-then-a-b known = grind (lcp_step)
+
+pub common_prefix_len-loop-i-preserved : common_prefix_len-loop-i-preserved-goal {𝓁}
+common_prefix_len-loop-i-preserved known = grind (lcp_step)
+
+pub common_prefix_len-returns : common_prefix_len-returns-goal {𝓁}
+unfolding lcp_go
+common_prefix_len-returns known = grind
+
+pub common_suffix_len-returns-then-a-b : common_suffix_len-returns-then-a-b-goal {𝓁}
+common_suffix_len-returns-then-a-b known = grind (lcsuf_step)
+
+pub common_suffix_len-loop-k-preserved : common_suffix_len-loop-k-preserved-goal {𝓁}
+common_suffix_len-loop-k-preserved known = grind (lcsuf_step)
+
+pub common_suffix_len-returns : common_suffix_len-returns-goal {𝓁}
+unfolding lcsuf_go
+common_suffix_len-returns known = grind
+
+pub hamming_distance-loop-i-preserved : hamming_distance-loop-i-preserved-goal {𝓁}
+hamming_distance-loop-i-preserved known = grind (hamming_step)
+
+pub hamming_distance-returns : hamming_distance-returns-goal {𝓁}
+unfolding hamming_go
+hamming_distance-returns known = grind
+
+pub is_subsequence-returns-then-ni-nn : is_subsequence-returns-then-ni-nn-goal {𝓁}
+is_subsequence-returns-then-ni-nn known = grind (subseq_step)
+
+pub is_subsequence-loop-hi-preserved : is_subsequence-loop-hi-preserved-goal {𝓁}
+is_subsequence-loop-hi-preserved known = grind (subseq_step)
+
+pub is_subsequence-returns : is_subsequence-returns-goal {𝓁}
+unfolding is_subseq_go
+is_subsequence-returns known = grind
+
+pub lcs_len-loop-k-preserved : lcs_len-loop-k-preserved-goal {𝓁}
+lcs_len-loop-k-preserved known = grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq, lcs_dp_zero_l)
+
+pub lcs_len-loop-j-init : lcs_len-loop-j-init-goal {𝓁}
+lcs_len-loop-j-init known = grind (lcs_dp_zero_r)
+
+pub lcs_len-overflow_add-val : lcs_len-overflow_add-val-goal {𝓁}
+lcs_len-overflow_add-val known =
+  let hb = lcs_dp_bound known.args.a.now known.args.b.now known.loop-i.i known.loop-j.j in
+  grind (hb)
+
+pub lcs_len-loop-j-preserved : lcs_len-loop-j-preserved-goal {𝓁}
+lcs_len-loop-j-preserved known =
+  let hs = lcs_dp_step known.args.a.now known.args.b.now known.loop-i.i known.loop-j.j in
+  grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq, hs)
+
+pub levenshtein-loop-k-preserved : levenshtein-loop-k-preserved-goal {𝓁}
+levenshtein-loop-k-preserved known = grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq, lev_dp_zero_l)
+
+pub levenshtein-loop-j-init : levenshtein-loop-j-init-goal {𝓁}
+levenshtein-loop-j-init known = grind (lev_dp_zero_r)
+
+pub levenshtein-overflow_add-val : levenshtein-overflow_add-val-goal {𝓁}
+levenshtein-overflow_add-val known =
+  let h1 = lev_dp_upper known.args.a.now known.args.b.now known.loop-i.i (known.loop-j.j + 1) in
+  let h2 = lev_dp_upper known.args.a.now known.args.b.now (known.loop-i.i + 1) known.loop-j.j in
+  let h3 = lev_dp_upper known.args.a.now known.args.b.now known.loop-i.i known.loop-j.j in
+  grind (h1, h2, h3)
+
+pub levenshtein-loop-j-preserved : levenshtein-loop-j-preserved-goal {𝓁}
+levenshtein-loop-j-preserved known =
+  let hs = lev_dp_step known.args.a.now known.args.b.now known.loop-i.i known.loop-j.j in
+  grind (len_snoc, get_elem_snoc_lt, get_elem_snoc_eq, hs)
+
+pub edit_distance_within-returns-then-diff-max_dist : edit_distance_within-returns-then-diff-max_dist-goal {𝓁}
+edit_distance_within-returns-then-diff-max_dist known =
+  let hl = lev_dp_lower known.args.a.now known.args.b.now known.len-m.result known.len-n.result in
+  grind (hl)
