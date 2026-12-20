@@ -12,7 +12,9 @@
 #![total(derives)]
 
 ghost {
-    from Rattle.align_math.specs use IsPow2, IsAligned, AlignedDown, AlignedUp, ValidRange
+    from Rattle.align_math.specs use
+        IsPow2, IsAligned, AlignedDown, AlignedUp, ValidRange,
+        align_down_spec, align_up_spec, page_count_spec, pfn_to_addr_spec
 };
 
 /// Standard 4 KiB hardware page size.
@@ -50,6 +52,7 @@ pub fn is_aligned(addr: u64, align: u64) -> bool
 #[inline(always)]
 pub fn align_down(addr: u64, align: u64) -> u64
     requires { 0 < align }
+    ensures { result ≡ align_down_spec addr align }
     ensures { AlignedDown addr align result }
 {
     if (align & (align - 1)) == 0 {
@@ -64,6 +67,7 @@ pub fn align_down(addr: u64, align: u64) -> u64
 #[inline(always)]
 pub fn align_up(addr: u64, align: u64) -> Option<u64>
     requires { 0 < align }
+    ensures { result ≡ align_up_spec addr align }
     ensures { (r : ℕ) → result ≡ Some r → AlignedUp addr align r }
 {
     let rem = if (align & (align - 1)) == 0 {
@@ -82,6 +86,7 @@ pub fn align_up(addr: u64, align: u64) -> Option<u64>
 #[total]
 #[inline(always)]
 pub fn page_align_down(addr: u64) -> u64
+    ensures { result ≡ align_down_spec addr 4096 }
     ensures { AlignedDown addr 4096 result }
 {
     addr - (addr & 4095u64)
@@ -91,6 +96,7 @@ pub fn page_align_down(addr: u64) -> u64
 #[total]
 #[inline(always)]
 pub fn page_align_up(addr: u64) -> Option<u64>
+    ensures { result ≡ align_up_spec addr 4096 }
     ensures { (r : ℕ) → result ≡ Some r → AlignedUp addr 4096 r }
 {
     align_up(addr, 4096)
@@ -101,6 +107,7 @@ pub fn page_align_up(addr: u64) -> Option<u64>
 #[inline(always)]
 pub fn page_count(len: u64, page_size: u64) -> Option<u64>
     requires { 0 < page_size }
+    ensures { result ≡ page_count_spec len page_size }
     ensures {
         (n : ℕ) → result ≡ Some n →
         (len ≤ n * page_size) × (n * page_size < len + page_size)
@@ -131,6 +138,7 @@ pub fn addr_to_pfn(addr: u64) -> u64
 #[total]
 #[inline(always)]
 pub fn pfn_to_addr(pfn: u64) -> Option<u64>
+    ensures { result ≡ pfn_to_addr_spec pfn }
     ensures {
         (a : ℕ) → result ≡ Some a →
         (a ≡ pfn * 4096) × IsAligned a 4096

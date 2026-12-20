@@ -4,8 +4,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.align_math.crate.needs {𝓁} use
-    align_down-returns-goal, align_up-returns-goal, is_aligned-returns-goal,
-    page_align_down-returns-goal
+    align_down-returns-goal, align_down-returns-clause-unnamed-2-goal,
+    align_up-returns-goal, align_up-returns-clause-unnamed-2-goal,
+    is_aligned-returns-goal,
+    page_align_down-returns-goal, page_align_down-returns-clause-unnamed-2-goal
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from native.Bits use bit_and-sub-one, bit_and-two-pow-sub-one
 
@@ -19,12 +21,27 @@ align_down-returns known =
     let h = bit_and-sub-one known.args.addr known.args.align in
     grind (default_tactic, h)
 
+pub align_down-returns-clause-unnamed-2 : align_down-returns-clause-unnamed-2-goal
+align_down-returns-clause-unnamed-2 known =
+    let h = bit_and-sub-one known.args.addr known.args.align in
+    grind (default_tactic, h)
+
 pub align_up-returns : align_up-returns-goal
 align_up-returns known =
     let h = bit_and-sub-one known.args.addr known.args.align in
     grind (default_tactic, h)
 
+pub align_up-returns-clause-unnamed-2 : align_up-returns-clause-unnamed-2-goal
+align_up-returns-clause-unnamed-2 known =
+    let h = bit_and-sub-one known.args.addr known.args.align in
+    grind (default_tactic, h)
+
 pub page_align_down-returns : page_align_down-returns-goal
 page_align_down-returns known =
+    let h = bit_and-two-pow-sub-one 12 known.args.addr in
+    grind (default_tactic, h)
+
+pub page_align_down-returns-clause-unnamed-2 : page_align_down-returns-clause-unnamed-2-goal
+page_align_down-returns-clause-unnamed-2 known =
     let h = bit_and-two-pow-sub-one 12 known.args.addr in
     grind (default_tactic, h)

@@ -2,6 +2,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 abbrev pub IsPow2 : ℕ → Type 0
@@ -18,3 +21,32 @@ AlignedUp addr align res = (addr ≤ res) × (res % align ≡ 0) × (res < addr 
 
 abbrev pub ValidRange : ℕ → ℕ → Type 0
 ValidRange start len = start + len < 2 ^ 64
+
+-- Exact value-level mathematical specs (full_spec)
+abbrev pub align_down_spec : ℕ → ℕ → ℕ
+align_down_spec addr align = addr - (addr % align)
+
+abbrev pub align_up_spec : ℕ → ℕ → Option ℕ
+align_up_spec addr align =
+  let rem = addr % align in
+  cond (eqb rem 0)
+    (some addr)
+    (cond (ltb (addr + (align - rem)) (2 ^ 64))
+      (some (addr + (align - rem)))
+      none)
+
+abbrev pub page_count_spec : ℕ → ℕ → Option ℕ
+page_count_spec len page_size =
+  cond (eqb len 0)
+    (some 0)
+    (cond (eqb (len % page_size) 0)
+      (some (len / page_size))
+      (cond (ltb (len / page_size + 1) (2 ^ 64))
+        (some (len / page_size + 1))
+        none))
+
+abbrev pub pfn_to_addr_spec : ℕ → Option ℕ
+pfn_to_addr_spec pfn =
+  cond (ltb (pfn * 4096) (2 ^ 64))
+    (some (pfn * 4096))
+    none
