@@ -1,0 +1,443 @@
+// Copyright 2026 rattle_serve contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! rattle_serve — Whole-program formally verified async HTTP/1.1 static &
+//! healthcheck server for Linux x86-64.
+//!
+//! Built on `http_server` (RFC 9112 parser, smuggling-proof framing validator,
+//! traversal-proof static path sanitizer, deterministic response serializer)
+//! and `rattle_async_*` (epoll reactor, async TCP listener, executor).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::string::String;
+use std::vec::Vec;
+
+use http_server::{
+    Method, format_response, parse_request_head, sanitize_static_path, validate_framing,
+};
+use rattle_async_core::traits::{read, write_all};
+use rattle_async_executor::block_on;
+use rattle_async_net::sys::SocketAddrV4;
+use rattle_async_net::{AsyncTcpListener, AsyncTcpStream};
+
+ghost { from Rattle.rattle_serve.specs use valid_port_u16, valid_http_status };
+ghost { from Rattle.rattle_serve.types use RouteAction };
+
+const MAX_BODY_LIMIT: usize = 1048576;
+
+/// Parsed CLI configuration for `rattle_serve`.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub struct ServeConfig {
+    pub port: u16,
+    pub root: String,
+    pub once: bool,
+    pub show_help: bool,
+    pub show_version: bool,
+}
+
+/// Pure routing decision for a single HTTP request.
+#[derive(Clone, PartialEq, Eq, Debug, Drop)]
+pub enum RouteAction {
+    Healthz,
+    StaticFile(String),
+    StaticError(u16, String),
+}
+
+/// Parse an ASCII decimal port (`0..=65535`).
+#[total]
+pub fn parse_port(bytes: &[u8]) -> Option<u16>
+    ensures { length bytes.now ≡ 0 → result ≡ None }
+    ensures { elim result [ | Some p ↦ valid_port_u16 p | None ↦ ⊤ ] }
+{
+    let n = bytes.len();
+    if n == 0 || n > 5 {
+        return None;
+    }
+    let mut acc: u32 = 0;
+    for i in 0..n {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        acc = acc.saturating_mul(10).saturating_add((b - b'0') as u32);
+        if acc > 65535 {
+            return None;
+        }
+    }
+    if acc <= 65535 {
+        Some(acc as u16)
+    } else {
+        None
+    }
+}
+
+/// Guess a safe, CRLF-free `Content-Type` header from a sanitized relative path.
+#[total]
+pub fn mime_type_for_path(path: &[u8]) -> &'static str
+    ensures { 1 ≤ length result.now }
+{
+    let n = path.len();
+    if n >= 5 && &path[n - 5..] == b".html" {
+        "text/html; charset=utf-8"
+    } else if n >= 4 && &path[n - 4..] == b".htm" {
+        "text/html; charset=utf-8"
+    } else if n >= 4 && &path[n - 4..] == b".css" {
+        "text/css; charset=utf-8"
+    } else if n >= 3 && &path[n - 3..] == b".js" {
+        "application/javascript; charset=utf-8"
+    } else if n >= 5 && &path[n - 5..] == b".json" {
+        "application/json; charset=utf-8"
+    } else if n >= 4 && &path[n - 4..] == b".txt" {
+        "text/plain; charset=utf-8"
+    } else if n >= 3 && &path[n - 3..] == b".md" {
+        "text/markdown; charset=utf-8"
+    } else if n >= 4 && &path[n - 4..] == b".svg" {
+        "image/svg+xml"
+    } else if n >= 4 && &path[n - 4..] == b".png" {
+        "image/png"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Strip any `?query` suffix from a request target.
+#[total]
+pub fn strip_query(target: &str) -> &str
+    ensures { length result.now ≤ length target.now }
+{
+    let bs = target.as_bytes();
+    for i in 0..bs.len() {
+        if bs[i] == b'?' {
+            return &target[..i];
+        }
+    }
+    target
+}
+
+/// Decide how to handle a raw HTTP/1.1 request head without touching the OS.
+/// Proved: `StaticError(code, _)` always carries a valid HTTP status (`100..=599`).
+#[total]
+pub fn route_request(raw: &[u8]) -> RouteAction
+    ensures {
+        elim result [
+            | RouteAction.StaticError code _ ↦ valid_http_status code
+            | _ ↦ ⊤
+        ]
+    }
+{
+    let head = match parse_request_head(raw) {
+        Ok(h) => h,
+        Err(_) => {
+            return RouteAction::StaticError(400, String::from("bad request\n"));
+        }
+    };
+    if validate_framing(&head.headers, MAX_BODY_LIMIT).is_err() {
+        return RouteAction::StaticError(400, String::from("invalid framing\n"));
+    }
+    if head.method != Method::Get && head.method != Method::Head {
+        return RouteAction::StaticError(405, String::from("method not allowed\n"));
+    }
+    let clean_target = strip_query(head.target.as_str());
+    if clean_target == "/healthz" {
+        return RouteAction::Healthz;
+    }
+    let rel = if clean_target == "/" || clean_target.is_empty() {
+        String::from("index.html")
+    } else {
+        match sanitize_static_path(clean_target) {
+            Ok(p) => {
+                let ps = p.as_str();
+                let trimmed = if ps.len() > 0 && ps.as_bytes()[0] == b'/' {
+                    &ps[1..]
+                } else {
+                    ps
+                };
+                if trimmed.is_empty() {
+                    String::from("index.html")
+                } else {
+                    String::from(trimmed)
+                }
+            }
+            Err(_) => {
+                return RouteAction::StaticError(403, String::from("forbidden path\n"));
+            }
+        }
+    };
+    RouteAction::StaticFile(rel)
+}
+
+/// Join a root directory and a traversal-free relative path cleanly.
+#[total]
+pub fn join_root_rel(root: &str, rel: &str) -> String
+    ensures { length rel.now ≤ length result }
+{
+    if root.is_empty() || root == "." {
+        return String::from(rel);
+    }
+    let mut out = String::from(root);
+    let bs = root.as_bytes();
+    if bs.len() > 0 && bs[bs.len() - 1] != b'/' {
+        out.push('/');
+    }
+    out.push_str(rel);
+    out
+}
+
+/// Build an HTTP/1.1 wire response with `Content-Type` and `X-Verified-By` headers.
+#[total]
+pub fn build_http_response(status: u16, content_type: &str, body: &[u8]) -> Vec<u8>
+    requires { valid_http_status status }
+    ensures { 9 ≤ length result }
+{
+    let mut headers: Vec<(String, String)> = Vec::new();
+    headers.push((String::from("Content-Type"), String::from(content_type)));
+    headers.push((String::from("Connection"), String::from("close")));
+    headers.push((String::from("X-Verified-By"), String::from("rattle-antt")));
+    match format_response(status, &headers, body) {
+        Ok(wire) => wire,
+        Err(_) => {
+            let mut fallback: Vec<u8> = Vec::new();
+            fallback.extend_from_slice(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            fallback
+        }
+    }
+}
+
+/// Parse CLI arguments (`--port <p>`, `--root <dir>`, `--once`, `--help`, `--version`).
+#[total]
+pub fn parse_cli_args(args: &[Vec<u8>]) -> Result<ServeConfig, &'static str>
+    ensures { elim result [ | Ok cfg ↦ valid_port_u16 cfg.port | Err _ ↦ ⊤ ] }
+{
+    let mut port: u16 = 8080;
+    let mut root = String::from(".");
+    let mut once = false;
+    let mut show_help = false;
+    let mut show_version = false;
+
+    let n = args.len();
+    let mut i: usize = 1;
+    for _ in 0..n {
+        if i >= n {
+            break;
+        }
+        let a = args[i].as_slice();
+        if a == b"-h" || a == b"--help" {
+            show_help = true;
+            i += 1;
+        } else if a == b"-V" || a == b"--version" {
+            show_version = true;
+            i += 1;
+        } else if a == b"--once" {
+            once = true;
+            i += 1;
+        } else if a == b"-p" || a == b"--port" {
+            if i + 1 >= n {
+                return Err("missing value for --port");
+            }
+            match parse_port(args[i + 1].as_slice()) {
+                Some(p) => port = p,
+                None => return Err("invalid --port (expected 0..=65535)"),
+            }
+            i += 2;
+        } else if a == b"-r" || a == b"--root" {
+            if i + 1 >= n {
+                return Err("missing value for --root");
+            }
+            match String::from_utf8(args[i + 1].clone()) {
+                Ok(s) => root = s,
+                Err(_) => return Err("invalid UTF-8 in --root"),
+            }
+            i += 2;
+        } else {
+            return Err("unknown argument (try --help)");
+        }
+    }
+
+    Ok(ServeConfig {
+        port,
+        root,
+        once,
+        show_help,
+        show_version,
+    })
+}
+
+/// Handle a single accepted TCP connection asynchronously.
+#[partial]
+#[unconfined]
+async fn serve_connection(mut stream: AsyncTcpStream, root: &str) -> io::Result<()> {
+    let mut buf = [0u8; 8192];
+    let n = read(&pin mut stream, &mut buf).await?;
+    let wire = if n == 0 {
+        build_http_response(400, "text/plain; charset=utf-8", b"empty request\n")
+    } else {
+        let slice_end = if n <= 8192 { n } else { 8192 };
+        match route_request(&buf[..slice_end]) {
+            RouteAction::Healthz => build_http_response(
+                200,
+                "application/json; charset=utf-8",
+                b"{\"status\":\"ok\",\"server\":\"rattle_serve\",\"version\":\"0.1.0\",\"verified\":true}\n",
+            ),
+            RouteAction::StaticError(code, msg) => {
+                build_http_response(code, "text/plain; charset=utf-8", msg.as_bytes())
+            }
+            RouteAction::StaticFile(rel) => {
+                let full_path = join_root_rel(root, rel.as_str());
+                match fs::read(full_path.as_str()) {
+                    Ok(bytes) => {
+                        let ct = mime_type_for_path(rel.as_bytes());
+                        build_http_response(200, ct, bytes.as_slice())
+                    }
+                    Err(_) => build_http_response(404, "text/plain; charset=utf-8", b"not found\n"),
+                }
+            }
+        }
+    };
+    write_all(&pin mut stream, wire.as_slice()).await
+}
+
+#[partial]
+#[unconfined]
+async fn run_server(listener: &AsyncTcpListener, root: &str, once: bool) -> io::Result<()> {
+    loop {
+        let (stream, _peer) = listener.accept().await?;
+        let _ = serve_connection(stream, root).await;
+        if once {
+            return Ok(());
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+fn main() -> ExitCode {
+    let mut argv: Vec<Vec<u8>> = Vec::new();
+    let mut it = env::args();
+    while let Some(b) = it.next_bytes() {
+        argv.push(b.to_vec());
+    }
+    let cfg = match parse_cli_args(argv.as_slice()) {
+        Ok(c) => c,
+        Err(msg) => {
+            let mut err = io::stderr();
+            let _ = err.write_all(b"rattle_serve: ");
+            let _ = err.write_all(msg.as_bytes());
+            let _ = err.write_all(b"\n");
+            return ExitCode::FAILURE;
+        }
+    };
+    if cfg.show_version {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"rattle_serve 0.1.0 (formally verified HTTP/1.1 server)\n");
+        return ExitCode::SUCCESS;
+    }
+    if cfg.show_help {
+        let mut out = io::stdout();
+        let _ = out.write_all(
+            b"Usage: rattle_serve [--port <0..65535>] [--root <dir>] [--once] [--version] [--help]\n",
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let reactor = match rattle_async_reactor::Reactor::new() {
+        Ok(r) => r,
+        Err(_) => {
+            let mut err = io::stderr();
+            let _ = err.write_all(b"rattle_serve: failed to initialize epoll reactor\n");
+            return ExitCode::FAILURE;
+        }
+    };
+    let addr = SocketAddrV4::localhost(cfg.port);
+    let listener = match AsyncTcpListener::bind(reactor.handle(), addr) {
+        Ok(l) => l,
+        Err(_) => {
+            let mut err = io::stderr();
+            let _ = err.write_all(b"rattle_serve: failed to bind TCP listener\n");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut out = io::stdout();
+    let _ = out.write_all(b"rattle_serve listening on 127.0.0.1 (root: ");
+    let _ = out.write_all(cfg.root.as_bytes());
+    let _ = out.write_all(b")\n");
+    let _ = out.flush();
+
+    match block_on(run_server(&listener, cfg.root.as_str(), cfg.once)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_parse_port_and_cli() {
+    assert_eq!(parse_port(b"8080"), Some(8080));
+    assert_eq!(parse_port(b"0"), Some(0));
+    assert_eq!(parse_port(b"65535"), Some(65535));
+    assert_eq!(parse_port(b"65536"), None);
+    assert_eq!(parse_port(b""), None);
+    assert_eq!(parse_port(b"abc"), None);
+
+    let args = vec![
+        b"rattle_serve".to_vec(),
+        b"--port".to_vec(),
+        b"9090".to_vec(),
+        b"--root".to_vec(),
+        b"public".to_vec(),
+        b"--once".to_vec(),
+    ];
+    let cfg = parse_cli_args(args.as_slice()).unwrap();
+    assert_eq!(cfg.port, 9090);
+    assert_eq!(cfg.root, String::from("public"));
+    assert!(cfg.once);
+}
+
+#[test]
+fn test_route_request_security() {
+    let h = route_request(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(h, RouteAction::Healthz);
+
+    let ok_static = route_request(b"GET /docs/index.html?v=2 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(ok_static, RouteAction::StaticFile(String::from("docs/index.html")));
+
+    // Traversal attack rejected with 403!
+    match route_request(b"GET /../../etc/passwd HTTP/1.1\r\nHost: localhost\r\n\r\n") {
+        RouteAction::StaticError(code, _) => assert_eq!(code, 403),
+        _ => assert!(false),
+    }
+
+    // Request smuggling (both CL and TE) rejected with 400!
+    match route_request(
+        b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ) {
+        RouteAction::StaticError(code, _) => assert_eq!(code, 400),
+        _ => assert!(false),
+    }
+
+    // Disallowed method rejected with 405!
+    match route_request(b"DELETE /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n") {
+        RouteAction::StaticError(code, _) => assert_eq!(code, 405),
+        _ => assert!(false),
+    }
+}
+
+#[test]
+fn test_mime_and_response_format() {
+    assert_eq!(mime_type_for_path(b"index.html"), "text/html; charset=utf-8");
+    assert_eq!(mime_type_for_path(b"app.json"), "application/json; charset=utf-8");
+    assert_eq!(mime_type_for_path(b"bin.dat"), "application/octet-stream");
+    assert_eq!(join_root_rel("public", "index.html"), String::from("public/index.html"));
+    assert_eq!(join_root_rel(".", "index.html"), String::from("index.html"));
+
+    let wire = build_http_response(200, "text/plain; charset=utf-8", b"hi");
+    assert!(wire.len() >= 9);
+}

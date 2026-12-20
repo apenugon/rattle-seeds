@@ -1,0 +1,17 @@
+-- Copyright 2026 rattle_serve contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal specifications for `rattle_serve`: whole-program-verified async HTTP/1.1
+-- static file and healthcheck server.
+
+from RattleGenerated.Prelude use ℕ, Bool, true, false, ◌≡◌, ◌≤◌, ◌<◌
+
+mod specs where
+
+-- Valid TCP port number (1..=65535; 0 means OS-assigned ephemeral port).
+abbrev pub valid_port_u16 : ℕ → Type 0
+valid_port_u16 p = p ≤ 65535
+
+-- Valid HTTP status code (100..=599).
+abbrev pub valid_http_status : ℕ → Type 0
+valid_http_status code = (100 ≤ code) × (code ≤ 599)

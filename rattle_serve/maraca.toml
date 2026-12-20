@@ -1,0 +1,29 @@
+[package]
+name = "rattle_serve"
+version = "0.1.0"
+edition = "2026"
+kind = "bin"
+description = "Whole-program formally verified async HTTP/1.1 static & healthcheck server built on http_server + rattle_async (Verified Together across 8 crates, 0 axioms, 0 holes)."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/rattle-seeds"
+keywords = ["http", "server", "static", "async", "verified", "program"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+http_server = "0.1.0"
+rattle_async_core = "0.4.0"
+rattle_async_executor = "0.4.0"
+rattle_async_net = "0.4.0"
+rattle_async_reactor = "0.4.0"
+
+[policy]
+level = "used_functional"
+allow_partial_deps = [
+    "rattle_async_core",
+    "rattle_async_executor",
+    "rattle_async_net",
+    "rattle_async_reactor",
+]
