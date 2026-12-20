@@ -1,0 +1,163 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bloom_filter.crate.needs use
+    impl-BloomFilter-new-loop-i-init-goal,
+    impl-BloomFilter-new-loop-i-preserved-goal,
+    impl-BloomFilter-is_empty-returns-then-deref-ne0-goal,
+    impl-BloomFilter-is_empty-loop-i-preserved-goal,
+    impl-BloomFilter-is_empty-returns-goal,
+    impl-BloomFilter-insert-loop-k-preserved-goal,
+    impl-BloomFilter-insert-returns-goal,
+    impl-BloomFilter-contains-returns-then-deref-eq0-goal,
+    impl-BloomFilter-contains-loop-k-preserved-goal,
+    impl-BloomFilter-contains-returns-goal,
+    impl-BloomFilter-clear-loop-i-init-goal,
+    impl-BloomFilter-clear-loop-i-preserved-goal,
+    impl-BloomFilter-union-loop-i-preserved-goal,
+    impl-BloomFilter-union-returns-goal,
+    impl-BloomFilter-intersect-loop-i-preserved-goal,
+    impl-BloomFilter-intersect-returns-goal
+from Rattle.bloom_filter.specs use
+    idx, repeat_zero, all_zero_go, zip_or_go, zip_and_go,
+    probe_index_spec, bloom_get_bit, bloom_set_bit,
+    bloom_insert_go, bloom_contains_go
+from native.Bool use eqb
+from native.List use length, set
+from std.Bool use ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+repeat_zero_snoc : (n : ℕ) → repeat_zero n ++ (0 ∷ []) ≡ repeat_zero (n + 1)
+unfolding repeat_zero
+repeat_zero_snoc zero = refl
+repeat_zero_snoc (suc n) =
+  let ih = repeat_zero_snoc n in
+  grind only ih
+
+len_repeat_zero : (n : ℕ) → length (repeat_zero n) ≡ n
+unfolding repeat_zero
+len_repeat_zero zero = refl
+len_repeat_zero (suc n) = grind only (len_repeat_zero n)
+
+len_set : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = grind only (len_set xs i v)
+
+all_zero_step : (xs : List ℕ) (i rem : ℕ) → 0 < rem
+  → all_zero_go xs i rem ≡ (eqb (idx xs i) 0 && all_zero_go xs (i + 1) (rem - 1))
+unfolding all_zero_go
+all_zero_step _ _ zero h = absurd (grind only h)
+all_zero_step _ _ (suc _) _ = grind
+
+zip_or_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → zip_or_go a b i rem ≡ (bit_or (idx a i) (idx b i) ∷ zip_or_go a b (i + 1) (rem - 1))
+unfolding zip_or_go
+zip_or_step _ _ _ zero h = absurd (grind only h)
+zip_or_step _ _ _ (suc _) _ = grind
+
+zip_and_step : (a b : List ℕ) (i rem : ℕ) → 0 < rem
+  → zip_and_go a b i rem ≡ (bit_and (idx a i) (idx b i) ∷ zip_and_go a b (i + 1) (rem - 1))
+unfolding zip_and_go
+zip_and_step _ _ _ zero h = absurd (grind only h)
+zip_and_step _ _ _ (suc _) _ = grind
+
+insert_step : (words : List ℕ) (h1 h2 m_bits k rem : ℕ) → 0 < rem
+  → bloom_insert_go words h1 h2 m_bits k rem
+      ≡ bloom_insert_go (bloom_set_bit words (probe_index_spec h1 h2 k m_bits)) h1 h2 m_bits (k + 1) (rem - 1)
+unfolding bloom_insert_go
+insert_step _ _ _ _ _ zero h = absurd (grind only h)
+insert_step _ _ _ _ _ (suc _) _ = grind
+
+contains_step : (words : List ℕ) (h1 h2 m_bits k rem : ℕ) → 0 < rem
+  → bloom_contains_go words h1 h2 m_bits k rem
+      ≡ (bloom_get_bit words (probe_index_spec h1 h2 k m_bits)
+         && bloom_contains_go words h1 h2 m_bits (k + 1) (rem - 1))
+unfolding bloom_contains_go
+contains_step _ _ _ _ _ zero h = absurd (grind only h)
+contains_step _ _ _ _ _ (suc _) _ = grind
+
+pub impl-BloomFilter-new-loop-i-init : impl-BloomFilter-new-loop-i-init-goal {𝓁}
+unfolding repeat_zero
+impl-BloomFilter-new-loop-i-init known = grind
+
+pub impl-BloomFilter-new-loop-i-preserved : impl-BloomFilter-new-loop-i-preserved-goal {𝓁}
+impl-BloomFilter-new-loop-i-preserved known = grind (repeat_zero_snoc, len_repeat_zero)
+
+pub impl-BloomFilter-is_empty-returns-then-deref-ne0 : impl-BloomFilter-is_empty-returns-then-deref-ne0-goal {𝓁}
+impl-BloomFilter-is_empty-returns-then-deref-ne0 known = grind (all_zero_step)
+
+pub impl-BloomFilter-is_empty-loop-i-preserved : impl-BloomFilter-is_empty-loop-i-preserved-goal {𝓁}
+impl-BloomFilter-is_empty-loop-i-preserved known = grind (all_zero_step)
+
+pub impl-BloomFilter-is_empty-returns : impl-BloomFilter-is_empty-returns-goal {𝓁}
+unfolding all_zero_go
+impl-BloomFilter-is_empty-returns known = grind
+
+pub impl-BloomFilter-insert-loop-k-preserved : impl-BloomFilter-insert-loop-k-preserved-goal {𝓁}
+impl-BloomFilter-insert-loop-k-preserved known =
+  let hs = insert_step known.loop-k.self-words known.xxh64-h1.result known.h2.result known.m_bits.result known.loop-k.k (known.args.self.old.num_hashes - known.loop-k.k) (grind) in
+  grind (hs, len_set)
+
+pub impl-BloomFilter-insert-returns : impl-BloomFilter-insert-returns-goal {𝓁}
+unfolding bloom_insert_go
+impl-BloomFilter-insert-returns known = grind
+
+pub impl-BloomFilter-contains-returns-then-deref-eq0 : impl-BloomFilter-contains-returns-then-deref-eq0-goal {𝓁}
+impl-BloomFilter-contains-returns-then-deref-eq0 known = grind (contains_step)
+
+pub impl-BloomFilter-contains-loop-k-preserved : impl-BloomFilter-contains-loop-k-preserved-goal {𝓁}
+impl-BloomFilter-contains-loop-k-preserved known = grind (contains_step)
+
+pub impl-BloomFilter-contains-returns : impl-BloomFilter-contains-returns-goal {𝓁}
+unfolding bloom_contains_go
+impl-BloomFilter-contains-returns known = grind
+
+pub impl-BloomFilter-clear-loop-i-init : impl-BloomFilter-clear-loop-i-init-goal {𝓁}
+unfolding repeat_zero
+impl-BloomFilter-clear-loop-i-init known = grind
+
+pub impl-BloomFilter-clear-loop-i-preserved : impl-BloomFilter-clear-loop-i-preserved-goal {𝓁}
+impl-BloomFilter-clear-loop-i-preserved known = grind (repeat_zero_snoc, len_repeat_zero)
+
+pub impl-BloomFilter-union-loop-i-preserved : impl-BloomFilter-union-loop-i-preserved-goal {𝓁}
+impl-BloomFilter-union-loop-i-preserved known = grind (zip_or_step, list_append_assoc)
+
+len_zip_or : (a b : List ℕ) (i rem : ℕ) → length (zip_or_go a b i rem) ≡ rem
+unfolding zip_or_go
+len_zip_or _ _ _ zero = refl
+len_zip_or a b i (suc rem) = grind only (len_zip_or a b (i + 1) rem)
+
+len_zip_and : (a b : List ℕ) (i rem : ℕ) → length (zip_and_go a b i rem) ≡ rem
+unfolding zip_and_go
+len_zip_and _ _ _ zero = refl
+len_zip_and a b i (suc rem) = grind only (len_zip_and a b (i + 1) rem)
+
+pub impl-BloomFilter-union-returns : impl-BloomFilter-union-returns-goal {𝓁}
+unfolding zip_or_go
+impl-BloomFilter-union-returns known =
+  let hl = len_zip_or known.args.self.now.words known.args.other.now.words 0 known.len-n.result in
+  grind (list_append_nil, hl)
+
+pub impl-BloomFilter-intersect-loop-i-preserved : impl-BloomFilter-intersect-loop-i-preserved-goal {𝓁}
+impl-BloomFilter-intersect-loop-i-preserved known = grind (zip_and_step, list_append_assoc)
+
+pub impl-BloomFilter-intersect-returns : impl-BloomFilter-intersect-returns-goal {𝓁}
+unfolding zip_and_go
+impl-BloomFilter-intersect-returns known =
+  let hl = len_zip_and known.args.self.now.words known.args.other.now.words 0 known.len-n.result in
+  grind (list_append_nil, hl)

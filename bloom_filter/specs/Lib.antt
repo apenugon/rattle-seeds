@@ -1,0 +1,98 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical specification for `bloom_filter`:
+--   1. Exact Kirsch-Mitzenmacher (2006) double-hashing probe index composing `Rattle.xxhash.specs.xxh64_spec`
+--   2. Exact 64-bit word-array bit get/set, clear, bitwise OR union, bitwise AND intersection
+--   3. Exact `bloom_insert_spec` and `bloom_contains_spec`
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.xxhash.specs use xxh64_spec
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+mod specs where
+
+abbrev pub U64_MOD : ℕ
+U64_MOD = 18446744073709551616
+
+abbrev pub SEED2 : ℕ
+SEED2 = 11400714819323198485
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Exact 64-bit word bit helpers matching Rattle's native `bit_and` / `bit_or` / `<<`
+abbrev pub bit_mask64 : ℕ → ℕ
+bit_mask64 b = (1 * (2 ^ b)) % (2 ^ 64)
+
+abbrev pub bit_is_set : ℕ → ℕ → Bool
+bit_is_set w b = not (eqb (bit_and w (bit_mask64 b)) 0)
+
+abbrev pub word_set_bit : ℕ → ℕ → ℕ
+word_set_bit w b = bit_or w (bit_mask64 b)
+
+unfoldable pub repeat_zero : ℕ → List ℕ
+repeat_zero zero = []
+repeat_zero (suc n) = 0 ∷ repeat_zero n
+
+unfoldable pub set_nth : List ℕ → ℕ → ℕ → List ℕ
+set_nth [] _ _ = []
+set_nth (_ ∷ xs) zero v = v ∷ xs
+set_nth (x ∷ xs) (suc i) v = x ∷ set_nth xs i v
+
+unfoldable pub all_zero_go : List ℕ → ℕ → ℕ → Bool
+all_zero_go _ _ zero = true
+all_zero_go xs i (suc rem) = eqb (idx xs i) 0 && all_zero_go xs (i + 1) rem
+
+unfoldable pub zip_or_go : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+zip_or_go _ _ _ zero = []
+zip_or_go a b i (suc rem) = bit_or (idx a i) (idx b i) ∷ zip_or_go a b (i + 1) rem
+
+unfoldable pub zip_and_go : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+zip_and_go _ _ _ zero = []
+zip_and_go a b i (suc rem) = bit_and (idx a i) (idx b i) ∷ zip_and_go a b (i + 1) rem
+
+-- Kirsch-Mitzenmacher (2006) double-hashing probe index:
+--   h1 = xxh64(item, 0)
+--   h2 = xxh64(item, SEED2) | 1   (odd stride)
+--   probe(k) = (h1 + k * h2 mod 2^64) mod m_bits
+abbrev pub probe_index_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+probe_index_spec h1 h2 k m_bits =
+  ((h1 + (k * h2) % U64_MOD) % U64_MOD) % m_bits
+
+abbrev pub bloom_get_bit : List ℕ → ℕ → Bool
+bloom_get_bit words pos = bit_is_set (idx words (pos / 64)) (pos % 64)
+
+abbrev pub bloom_set_bit : List ℕ → ℕ → List ℕ
+bloom_set_bit words pos =
+  let wi = pos / 64 in
+  let bi = pos % 64 in
+  set words wi (word_set_bit (idx words wi) bi)
+
+unfoldable pub bloom_insert_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+bloom_insert_go words _ _ _ _ zero = words
+bloom_insert_go words h1 h2 m_bits k (suc rem) =
+  let pos = probe_index_spec h1 h2 k m_bits in
+  bloom_insert_go (bloom_set_bit words pos) h1 h2 m_bits (k + 1) rem
+
+abbrev pub bloom_insert_spec : List ℕ → ℕ → List ℕ → List ℕ
+bloom_insert_spec words num_hashes item =
+  let h1 = xxh64_spec item 0 in
+  let h2 = bit_or (xxh64_spec item SEED2) 1 in
+  bloom_insert_go words h1 h2 (length words * 64) 0 num_hashes
+
+unfoldable pub bloom_contains_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+bloom_contains_go _ _ _ _ _ zero = true
+bloom_contains_go words h1 h2 m_bits k (suc rem) =
+  let pos = probe_index_spec h1 h2 k m_bits in
+  bloom_get_bit words pos && bloom_contains_go words h1 h2 m_bits (k + 1) rem
+
+abbrev pub bloom_contains_spec : List ℕ → ℕ → List ℕ → Bool
+bloom_contains_spec words num_hashes item =
+  let h1 = xxh64_spec item 0 in
+  let h2 = bit_or (xxh64_spec item SEED2) 1 in
+  bloom_contains_go words h1 h2 (length words * 64) 0 num_hashes

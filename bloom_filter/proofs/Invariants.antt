@@ -1,0 +1,85 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bloom_filter.crate.given use
+    impl-BloomFilter-new-given,
+    impl-BloomFilter-is_empty-given,
+    impl-BloomFilter-insert-given,
+    impl-BloomFilter-contains-given,
+    impl-BloomFilter-clear-given,
+    impl-BloomFilter-union-given,
+    impl-BloomFilter-intersect-given
+from Rattle.bloom_filter.specs use
+    repeat_zero, all_zero_go, zip_or_go, zip_and_go,
+    bloom_insert_go, bloom_contains_go
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub impl-BloomFilter-new : impl-BloomFilter-new-given {𝓁, _}
+impl-BloomFilter-new = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.num_words)
+    × (now.words ≡ repeat_zero now.i)
+    × (length now.words ≡ now.i);
+  loop-i-measure = λ now. now.args.num_words - now.i;
+}
+
+abbrev pub impl-BloomFilter-is_empty : impl-BloomFilter-is_empty-given {𝓁, _}
+impl-BloomFilter-is_empty = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (all_zero_go now.args.self.now.words now.i (now.n - now.i)
+        ≡ all_zero_go now.args.self.now.words 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-BloomFilter-insert : impl-BloomFilter-insert-given {𝓁, _}
+impl-BloomFilter-insert = record {
+  loop-k = λ now.
+    (now.k ≤ now.args.self.old.num_hashes)
+    × (length now.self.old.words ≡ length now.args.self.old.words)
+    × (bloom_insert_go now.self.old.words now.h1 now.h2 now.m_bits now.k (now.args.self.old.num_hashes - now.k)
+        ≡ bloom_insert_go now.args.self.old.words now.h1 now.h2 now.m_bits 0 now.args.self.old.num_hashes);
+  loop-k-measure = λ now. now.args.self.num_hashes - now.k;
+}
+
+abbrev pub impl-BloomFilter-contains : impl-BloomFilter-contains-given {𝓁, _}
+impl-BloomFilter-contains = record {
+  loop-k = λ now.
+    (now.k ≤ now.args.self.now.num_hashes)
+    × (bloom_contains_go now.args.self.now.words now.h1 now.h2 now.m_bits now.k (now.args.self.now.num_hashes - now.k)
+        ≡ bloom_contains_go now.args.self.now.words now.h1 now.h2 now.m_bits 0 now.args.self.now.num_hashes);
+  loop-k-measure = λ now. now.args.self.num_hashes - now.k;
+}
+
+abbrev pub impl-BloomFilter-clear : impl-BloomFilter-clear-given {𝓁, _}
+impl-BloomFilter-clear = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ≡ repeat_zero now.i)
+    × (length now.out ≡ now.i);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-BloomFilter-union : impl-BloomFilter-union-given {𝓁, _}
+impl-BloomFilter-union = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ++ zip_or_go now.args.self.now.words now.args.other.now.words now.i (now.n - now.i)
+        ≡ zip_or_go now.args.self.now.words now.args.other.now.words 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub impl-BloomFilter-intersect : impl-BloomFilter-intersect-given {𝓁, _}
+impl-BloomFilter-intersect = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.out ++ zip_and_go now.args.self.now.words now.args.other.now.words now.i (now.n - now.i)
+        ≡ zip_and_go now.args.self.now.words now.args.other.now.words 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}

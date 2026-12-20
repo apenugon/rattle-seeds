@@ -1,0 +1,314 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified** Kirsch-Mitzenmacher (2006) double-hashing
+//! Bloom filter composing verified [`xxhash`](https://maraca.dev/seeds/xxhash) (`^0.2.0`).
+//!
+//! Every public function carries a machine-checked AnTT `ensures` postcondition
+//! tying its exact bit-level word array to `specs/Lib.antt`, including:
+//! - Exact Kirsch-Mitzenmacher double-hashing probe indexing (`probe_index`)
+//! - Exact word-array insertion & membership test (`insert`, `contains`)
+//! - Exact set union (bitwise OR), intersection (bitwise AND), clear, and emptiness check
+//!
+//! **Verified Together (2):** `bloom_filter` + `xxhash` (`100% full_spec`).
+//! Zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+use xxhash::xxh64;
+
+ghost {
+    from Rattle.xxhash.specs use xxh64_spec
+};
+ghost {
+    from Rattle.bloom_filter.specs use
+        SEED2, repeat_zero, all_zero_go, zip_or_go, zip_and_go,
+        probe_index_spec, bloom_get_bit, bloom_set_bit,
+        bloom_insert_spec, bloom_contains_spec
+};
+
+const GOLDEN_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Kirsch-Mitzenmacher (2006) double-hashing probe position:
+/// `(h1 + k * h2 mod 2^64) mod m_bits`.
+#[total]
+#[inline(always)]
+pub fn probe_index(h1: u64, h2: u64, k: usize, m_bits: usize) -> usize
+    requires { 0 < m_bits }
+    ensures { (result ≡ probe_index_spec h1 h2 k m_bits) × (result < m_bits) }
+{
+    let prod = (k as u64).wrapping_mul(h2);
+    let combined = h1.wrapping_add(prod);
+    (combined % (m_bits as u64)) as usize
+}
+
+/// Fixed-width 64-bit word Bloom filter using verified `xxhash::xxh64` double hashing.
+#[derive(Drop)]
+pub struct BloomFilter {
+    words: Vec<u64>,
+    num_hashes: usize,
+}
+
+impl BloomFilter {
+    /// Create an empty Bloom filter with `num_words * 64` bits and `num_hashes` probes.
+    /// Requires `1 <= num_words <= 1_048_576` (up to 64 Mbits) and `1 <= num_hashes <= 16`.
+    #[total]
+    #[inline]
+    pub fn new(num_words: usize, num_hashes: usize) -> BloomFilter
+        requires { 1 ≤ num_words }
+        requires { num_words ≤ 1048576 }
+        requires { 1 ≤ num_hashes }
+        requires { num_hashes ≤ 16 }
+        ensures {
+            (result.words ≡ repeat_zero num_words)
+            × (length result.words ≡ num_words)
+            × (result.num_hashes ≡ num_hashes)
+        }
+    {
+        let mut words: Vec<u64> = Vec::with_capacity(num_words);
+        let mut i: usize = 0;
+        while i < num_words {
+            words.push(0u64);
+            i = i + 1;
+        }
+        BloomFilter { words, num_hashes }
+    }
+
+    /// Total bit capacity (`words.len() * 64`).
+    #[total]
+    #[inline(always)]
+    pub fn bit_len(&self) -> usize
+        requires { length self.now.words ≤ 1048576 }
+        ensures { result ≡ length self.now.words * 64 }
+    {
+        self.words.len() * 64
+    }
+
+    /// Number of hash probe functions `k`.
+    #[total]
+    #[inline(always)]
+    pub fn num_hashes(&self) -> usize
+        ensures { result ≡ self.now.num_hashes }
+    {
+        self.num_hashes
+    }
+
+    /// Number of 64-bit backing words.
+    #[total]
+    #[inline(always)]
+    pub fn word_len(&self) -> usize
+        ensures { result ≡ length self.now.words }
+    {
+        self.words.len()
+    }
+
+    /// Return `true` iff every bit in the filter is `0`.
+    #[total]
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ all_zero_go self.now.words 0 (length self.now.words) }
+    {
+        let n = self.words.len();
+        let mut i: usize = 0;
+        while i < n {
+            if self.words[i] != 0 {
+                return false;
+            }
+            i = i + 1;
+        }
+        true
+    }
+
+    /// Read a single bit at `pos < bit_len()`.
+    #[total]
+    #[inline(always)]
+    pub fn get_bit(&self, pos: usize) -> bool
+        requires { length self.now.words ≤ 1048576 }
+        requires { pos < length self.now.words * 64 }
+        ensures { result ≡ bloom_get_bit self.now.words pos }
+    {
+        let wi = pos / 64;
+        let bi = pos % 64;
+        let mask: u64 = 1u64 << (bi as u32);
+        (self.words[wi] & mask) != 0
+    }
+
+    /// Insert `item` into the Bloom filter using `num_hashes` Kirsch-Mitzenmacher probes
+    /// backed by verified `xxhash::xxh64`.
+    #[total]
+    #[inline]
+    pub fn insert(&mut self, item: &[u8])
+        requires { 1 ≤ length self.old.words }
+        requires { length self.old.words ≤ 1048576 }
+        requires { 1 ≤ self.old.num_hashes }
+        requires { self.old.num_hashes ≤ 16 }
+        ensures {
+            (self.new.words ≡ bloom_insert_spec self.old.words self.old.num_hashes item.now)
+            × (length self.new.words ≡ length self.old.words)
+            × (self.new.num_hashes ≡ self.old.num_hashes)
+        }
+    {
+        let m_bits = self.words.len() * 64;
+        let h1 = xxh64(item, 0);
+        let h2 = xxh64(item, GOLDEN_SEED) | 1u64;
+        let mut k: usize = 0;
+        while k < self.num_hashes {
+            let pos = probe_index(h1, h2, k, m_bits);
+            let wi = pos / 64;
+            let bi = pos % 64;
+            let mask: u64 = 1u64 << (bi as u32);
+            self.words[wi] = self.words[wi] | mask;
+            k = k + 1;
+        }
+    }
+
+    /// Query membership of `item`. Guaranteed zero false negatives: any previously
+    /// inserted item always returns `true`.
+    #[total]
+    #[inline]
+    pub fn contains(&self, item: &[u8]) -> bool
+        requires { 1 ≤ length self.now.words }
+        requires { length self.now.words ≤ 1048576 }
+        requires { 1 ≤ self.now.num_hashes }
+        requires { self.now.num_hashes ≤ 16 }
+        ensures { result ≡ bloom_contains_spec self.now.words self.now.num_hashes item.now }
+    {
+        let m_bits = self.words.len() * 64;
+        let h1 = xxh64(item, 0);
+        let h2 = xxh64(item, GOLDEN_SEED) | 1u64;
+        let mut k: usize = 0;
+        while k < self.num_hashes {
+            let pos = probe_index(h1, h2, k, m_bits);
+            let wi = pos / 64;
+            let bi = pos % 64;
+            let mask: u64 = 1u64 << (bi as u32);
+            if (self.words[wi] & mask) == 0 {
+                return false;
+            }
+            k = k + 1;
+        }
+        true
+    }
+
+    /// Reset all bits to zero while preserving shape (`word_len`, `num_hashes`).
+    #[total]
+    #[inline]
+    pub fn clear(&mut self)
+        ensures {
+            (self.new.words ≡ repeat_zero (length self.old.words))
+            × (length self.new.words ≡ length self.old.words)
+            × (self.new.num_hashes ≡ self.old.num_hashes)
+        }
+    {
+        let n = self.words.len();
+        let mut out: Vec<u64> = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            out.push(0u64);
+            i = i + 1;
+        }
+        self.words = out;
+    }
+
+    /// Exact set union (bitwise OR) of two Bloom filters with identical shape.
+    /// Returns `None` if `word_len()` or `num_hashes()` differ.
+    #[total]
+    #[inline]
+    pub fn union(&self, other: &BloomFilter) -> Option<BloomFilter>
+        ensures {
+            elim result [
+              | None ↦ (not (eqb (length self.now.words) (length other.now.words)
+                            && eqb self.now.num_hashes other.now.num_hashes) ≡ true)
+              | Some bf ↦
+                  (length self.now.words ≡ length other.now.words)
+                  × (self.now.num_hashes ≡ other.now.num_hashes)
+                  × (bf.words ≡ zip_or_go self.now.words other.now.words 0 (length self.now.words))
+                  × (length bf.words ≡ length self.now.words)
+                  × (bf.num_hashes ≡ self.now.num_hashes)
+            ]
+        }
+    {
+        if self.words.len() != other.words.len() || self.num_hashes != other.num_hashes {
+            return None;
+        }
+        let n = self.words.len();
+        let mut out: Vec<u64> = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            out.push(self.words[i] | other.words[i]);
+            i = i + 1;
+        }
+        Some(BloomFilter { words: out, num_hashes: self.num_hashes })
+    }
+
+    /// Exact set intersection (bitwise AND) of two Bloom filters with identical shape.
+    /// Returns `None` if `word_len()` or `num_hashes()` differ.
+    #[total]
+    #[inline]
+    pub fn intersect(&self, other: &BloomFilter) -> Option<BloomFilter>
+        ensures {
+            elim result [
+              | None ↦ (not (eqb (length self.now.words) (length other.now.words)
+                            && eqb self.now.num_hashes other.now.num_hashes) ≡ true)
+              | Some bf ↦
+                  (length self.now.words ≡ length other.now.words)
+                  × (self.now.num_hashes ≡ other.now.num_hashes)
+                  × (bf.words ≡ zip_and_go self.now.words other.now.words 0 (length self.now.words))
+                  × (length bf.words ≡ length self.now.words)
+                  × (bf.num_hashes ≡ self.now.num_hashes)
+            ]
+        }
+    {
+        if self.words.len() != other.words.len() || self.num_hashes != other.num_hashes {
+            return None;
+        }
+        let n = self.words.len();
+        let mut out: Vec<u64> = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            out.push(self.words[i] & other.words[i]);
+            i = i + 1;
+        }
+        Some(BloomFilter { words: out, num_hashes: self.num_hashes })
+    }
+}
+
+#[test]
+#[unconfined]
+pub fn test_bloom_filter_zero_false_negatives_and_set_ops() {
+    let mut a = BloomFilter::new(16, 4);
+    assert!(a.is_empty());
+    assert_eq!(a.bit_len(), 1024);
+    assert_eq!(a.word_len(), 16);
+    assert_eq!(a.num_hashes(), 4);
+
+    a.insert(b"apple");
+    a.insert(b"banana");
+    assert!(!a.is_empty());
+    assert!(a.contains(b"apple"));
+    assert!(a.contains(b"banana"));
+    assert!(!a.contains(b"definitely-not-inserted-xyz-12345"));
+
+    let mut b = BloomFilter::new(16, 4);
+    b.insert(b"banana");
+    b.insert(b"cherry");
+
+    let u = a.union(&b).unwrap();
+    assert!(u.contains(b"apple"));
+    assert!(u.contains(b"banana"));
+    assert!(u.contains(b"cherry"));
+
+    let inter = a.intersect(&b).unwrap();
+    assert!(inter.contains(b"banana"));
+
+    // Shape mismatch returns None
+    let c = BloomFilter::new(8, 4);
+    assert!(a.union(&c).is_none());
+    assert!(a.intersect(&c).is_none());
+
+    a.clear();
+    assert!(a.is_empty());
+    assert!(!a.contains(b"apple"));
+}
