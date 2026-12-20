@@ -1,0 +1,45 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.adler32.crate.needs {𝓁} use
+    fold_pair-loop-rem-preserved-goal,
+    fold_pair-returns-goal,
+    fold_pair-returns-clause-unnamed-2-goal
+from Rattle.adler32.specs use
+    MOD_ADLER, adler_s1_step, adler_fold_s1, adler_fold_s2, idx
+from std.List use List
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+s1_step : (s1 : ℕ) → (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → adler_fold_s1 s1 xs off rem
+    ≡ adler_fold_s1 (adler_s1_step s1 (idx xs off)) xs (off + 1) (rem - 1)
+unfolding adler_fold_s1
+s1_step _ _ _ zero h = absurd (omega h)
+s1_step _ _ _ (suc _) _ = grind default_tactic
+
+s2_step : (s1 s2 : ℕ) → (xs : List ℕ) → (off rem : ℕ) → 0 < rem
+  → adler_fold_s2 s1 s2 xs off rem
+    ≡ adler_fold_s2 (adler_s1_step s1 (idx xs off)) ((s2 + adler_s1_step s1 (idx xs off)) % MOD_ADLER) xs (off + 1) (rem - 1)
+unfolding adler_fold_s2
+s2_step _ _ _ _ zero h = absurd (omega h)
+s2_step _ _ _ _ (suc _) _ = grind default_tactic
+
+pub fold_pair-loop-rem-preserved : fold_pair-loop-rem-preserved-goal
+unfolding adler_fold_s1 adler_fold_s2
+fold_pair-loop-rem-preserved known =
+  let h1 = s1_step known.loop-rem.s1 known.args.data.now known.loop-rem.off known.loop-rem.rem (omega) in
+  let h2 = s2_step known.loop-rem.s1 known.loop-rem.s2 known.args.data.now known.loop-rem.off known.loop-rem.rem (omega) in
+  grind (default_tactic, h1, h2)
+
+pub fold_pair-returns : fold_pair-returns-goal
+unfolding adler_fold_s1
+fold_pair-returns known = grind default_tactic
+
+pub fold_pair-returns-clause-unnamed-2 : fold_pair-returns-clause-unnamed-2-goal
+unfolding adler_fold_s2
+fold_pair-returns-clause-unnamed-2 known = grind default_tactic

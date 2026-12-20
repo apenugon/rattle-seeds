@@ -1,0 +1,23 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌<◌
+from Rattle.adler32.crate.given {𝓁} use fold_pair-given
+from Rattle.adler32.specs use adler_fold_s1, adler_fold_s2
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub fold_pair : fold_pair-given
+fold_pair = record {
+  loop-rem = λ now.
+      (now.off + now.rem ≡ length now.args.data.now)
+      × (now.s1 < 65536)
+      × (now.s2 < 65536)
+      × (adler_fold_s1 now.s1 now.args.data.now now.off now.rem
+         ≡ adler_fold_s1 now.args.s1 now.args.data.now 0 (length now.args.data.now))
+      × (adler_fold_s2 now.s1 now.s2 now.args.data.now now.off now.rem
+         ≡ adler_fold_s2 now.args.s1 now.args.s2 now.args.data.now 0 (length now.args.data.now));
+  loop-rem-measure = λ now. now.rem;
+}

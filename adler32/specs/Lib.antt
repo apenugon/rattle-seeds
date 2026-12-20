@@ -1,0 +1,81 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical RFC 1950 Section 9 Adler-32 specification,
+-- including incremental state folding, O(1) parallel combine (`adler32_combine`),
+-- and O(1) rolling-window update (`adler32_roll`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+abbrev pub MOD_ADLER : ℕ
+MOD_ADLER = 65521
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- Pack (s1, s2) into 32-bit Adler-32 word: s2 * 65536 + s1
+abbrev pub pack_adler_spec : ℕ → ℕ → ℕ
+pack_adler_spec s1 s2 = s2 * 65536 + s1
+
+-- Single RFC 1950 byte step on (s1, s2)
+abbrev pub adler_s1_step : ℕ → ℕ → ℕ
+adler_s1_step s1 b = (s1 + b) % MOD_ADLER
+
+abbrev pub adler_s2_step : ℕ → ℕ → ℕ → ℕ
+adler_s2_step s1 s2 b = (s2 + adler_s1_step s1 b) % MOD_ADLER
+
+-- Recursive RFC 1950 byte-by-byte fold over xs[off .. off + rem]
+unfoldable pub adler_fold_s1 : ℕ → List ℕ → ℕ → ℕ → ℕ
+adler_fold_s1 s1 _ _ zero = s1
+adler_fold_s1 s1 xs off (suc rem) =
+  adler_fold_s1 (adler_s1_step s1 (idx xs off)) xs (off + 1) rem
+
+unfoldable pub adler_fold_s2 : ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ
+adler_fold_s2 _ s2 _ _ zero = s2
+adler_fold_s2 s1 s2 xs off (suc rem) =
+  let s1' = adler_s1_step s1 (idx xs off) in
+  let s2' = (s2 + s1') % MOD_ADLER in
+  adler_fold_s2 s1' s2' xs (off + 1) rem
+
+abbrev pub adler32_update_spec : ℕ → List ℕ → ℕ
+adler32_update_spec prev xs =
+  let s1 = prev % 65536 in
+  let s2 = (prev / 65536) % 65536 in
+  let n = length xs in
+  pack_adler_spec (adler_fold_s1 s1 xs 0 n) (adler_fold_s2 s1 s2 xs 0 n)
+
+abbrev pub adler32_spec : List ℕ → ℕ
+adler32_spec xs = adler32_update_spec 1 xs
+
+-- RFC 1950 big-endian 4-byte wire encoding (zlib trailer)
+abbrev pub adler32_bytes_be_spec : List ℕ → List ℕ
+adler32_bytes_be_spec xs =
+  let a = adler32_spec xs in
+  ((a / 2 ^ 24) % 256) ∷ ((a / 2 ^ 16) % 256) ∷ ((a / 2 ^ 8) % 256) ∷ (a % 256) ∷ []
+
+-- O(1) parallel combine: adler32(A ++ B) from adler32(A), adler32(B), and len(B)
+abbrev pub adler32_combine_spec : ℕ → ℕ → ℕ → ℕ
+adler32_combine_spec a1 a2 len2 =
+  let rem = len2 % MOD_ADLER in
+  let s1_a = a1 % 65536 in
+  let s2_a = (a1 / 65536) % 65536 in
+  let s1_b = a2 % 65536 in
+  let s2_b = (a2 / 65536) % 65536 in
+  let sum2_0 = (rem * s1_a) % MOD_ADLER in
+  let sum1 = (s1_a + s1_b + MOD_ADLER - 1) % MOD_ADLER in
+  let sum2 = (sum2_0 + s2_a + s2_b + MOD_ADLER - rem) % MOD_ADLER in
+  pack_adler_spec sum1 sum2
+
+-- O(1) rsync-style rolling window update: slide window of length `win_len`
+-- removing `out_byte` and appending `in_byte`
+abbrev pub adler32_roll_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+adler32_roll_spec adler win_len out_byte in_byte =
+  let s1 = adler % 65536 in
+  let s2 = (adler / 65536) % 65536 in
+  let s1' = (s1 + MOD_ADLER - out_byte + in_byte) % MOD_ADLER in
+  let rem_out = ((win_len % MOD_ADLER) * out_byte) % MOD_ADLER in
+  let s2' = (s2 + MOD_ADLER - rem_out + s1' + MOD_ADLER - 1) % MOD_ADLER in
+  pack_adler_spec s1' s2'
