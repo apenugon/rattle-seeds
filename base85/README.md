@@ -6,7 +6,9 @@ Formally verified ZeroMQ Z85 (RFC 32) and Adobe Ascii85 binary-to-ASCII codecs w
 |---|---|
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact alphabet / block / tail spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Tests | 2/2 passing (`maraca verify`) |
+| Version | `0.1.0` |
 | Runtime | zero `unsafe` |
 
 ## Install
@@ -62,6 +64,6 @@ assert!(ascii85_decode(b"uuuuu").is_none()); // u32 overflow rejected
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
+maraca audit                        # 10/10 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

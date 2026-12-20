@@ -4,9 +4,11 @@ Formally verified, zero-dependency BLAKE3 cryptographic hash, keyed MAC, KDF, an
 
 | | |
 |---|---|
+| Version | `0.2.1` |
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Tests | 4/4 passing (`maraca verify`) |
 | Runtime | zero `unsafe` |
 
 ## Install
@@ -61,6 +63,6 @@ assert_eq!(xof.len(), 0);
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
+maraca audit                        # 9/9 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

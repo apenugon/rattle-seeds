@@ -7,6 +7,8 @@ Formally verified RFC 4648 §6 (**Standard Base32**) and §7 (**Base32Hex**) enc
 | Version | `0.1.0` |
 | Verification | **9/9 `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (9/9, `maraca audit --mutate`) |
+| Tests | 3/3 passing (`maraca verify`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
@@ -60,5 +62,6 @@ assert!(decode(b"MZXW6YT8").is_none());   // '8' not in Std Base32
 ## Verify
 
 ```sh
-maraca audit                    # 9/9 full_spec, PASSED ✓
+maraca audit --mutate               # 100% proof-level mutation kill rate (9/9)
+maraca audit                        # 9/9 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

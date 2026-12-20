@@ -4,9 +4,11 @@
 
 | | |
 |---|---|
+| Version | `0.1.0` |
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact mathematical spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (15/15, `maraca audit --mutate`) |
+| Tests | 1/1 passing (`maraca verify`) |
 | Verified Together | `xxhash` (also 100% `full_spec`) — probe hashing uses the proved `xxh64` |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
@@ -67,6 +69,6 @@ assert!(a.union(&BloomFilter::new(8, 4)).is_none()); // shape mismatch
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (15/15)
+maraca audit                        # 12/12 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

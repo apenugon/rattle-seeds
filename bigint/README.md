@@ -7,6 +7,8 @@ Fast, formally verified fixed-width 256-bit unsigned integer (`U256 = [u64; 4]` 
 | Version | `0.1.0` |
 | Verification | **17/17 `full_spec`** — every public method proved equal to the exact mathematical spec in `specs/Lib.antt` centered on `u256_val limbs = l0 + l1·2^64 + l2·2^128 + l3·2^192` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (4/4, `maraca audit --mutate`) |
+| Tests | 9/9 passing (`maraca verify`) |
 | Runtime | zero `unsafe`; every method `#[total]` |
 
 ## Install
@@ -66,5 +68,6 @@ assert_eq!(U256::from_u64(42).cmp_val(&U256::from_u128(1u128 << 64)), -1);
 ## Verify
 
 ```sh
-maraca audit                    # 17/17 full_spec, PASSED ✓
+maraca audit --mutate               # 100% proof-level mutation kill rate (4/4)
+maraca audit                        # 17/17 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

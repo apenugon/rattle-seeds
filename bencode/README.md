@@ -6,7 +6,9 @@ Formally verified canonical BitTorrent BEP 3 Bencode codec with strict lexicogra
 |---|---|
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact BEP 3 spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Tests | 1/1 passing (`maraca verify`) |
+| Version | `0.1.0` |
 | Runtime | zero `unsafe` |
 
 ## Install
@@ -61,6 +63,6 @@ assert!(!validate_bencode(b"i42eX"));           // trailing garbage
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
+maraca audit                        # 8/8 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

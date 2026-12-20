@@ -4,9 +4,11 @@ Formally verified binary min-heap, keyed `(priority, value)` min-heap, `heap_sor
 
 | | |
 |---|---|
+| Version | `0.2.1` |
 | Verification | **100% `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
-| AnTT proof-level mutation kill rate | **100%** (`maraca shake --mutate`) |
+| AnTT proof-level mutation kill rate | **100%** (16/16, `maraca audit --mutate`) |
+| Tests | 6/6 passing (`maraca verify`) |
 | Runtime | zero `unsafe`, zero panics |
 
 ## Install
@@ -69,6 +71,6 @@ assert_eq!(q.pop(), Some((2, 4)));
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (16/16)
+maraca audit                        # 16/16 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

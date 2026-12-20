@@ -7,6 +7,8 @@ Formally verified Bitcoin/Solana Base58 encoder and decoder: exact digit-to-ASCI
 | Version | `0.1.0` |
 | Verification | **9/9 `full_spec`** — every public function proved equal to the exact spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Tests | 4/4 passing (`maraca verify`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
@@ -59,5 +61,6 @@ assert_eq!(decode_u64(b""), None);              // empty rejected
 ## Verify
 
 ```sh
-maraca audit                    # 9/9 full_spec, PASSED ✓
+maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
+maraca audit                        # 9/9 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

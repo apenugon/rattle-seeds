@@ -4,8 +4,11 @@ Formally verified RFC 8949 §4.2.1 Core Deterministic CBOR encoder, strict canon
 
 | | |
 |---|---|
+| Version | `0.1.0` |
 | Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (12/12, `maraca audit --mutate`) |
+| Tests | 1/1 passing (`maraca verify`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
@@ -77,6 +80,6 @@ assert!(!validate_cbor(&[0xa2, 0x61, 0x61, 0x01]));  // truncated
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate               # 100% proof-level mutation kill rate (12/12)
+maraca audit                        # 11/11 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```

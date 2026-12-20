@@ -7,6 +7,8 @@ Formally verified BIP-173 (Bech32) and BIP-350 (Bech32m) checksum, charset, bit-
 | Version | `0.1.0` |
 | Verification | **8/8 `full_spec`** — every public function proved equal to the exact BIP-173/350 spec in `specs/Lib.antt` (`maraca audit`, PASSED ✓) |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (10/10, `maraca audit --mutate`) |
+| Tests | 4/4 passing (`maraca verify`) |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
 ## Install
@@ -61,5 +63,6 @@ assert!(!is_valid_hrp(b"bc 1"));       // space excluded
 ## Verify
 
 ```sh
-maraca audit                    # 8/8 full_spec, PASSED ✓
+maraca audit --mutate               # 100% proof-level mutation kill rate (10/10)
+maraca audit                        # 8/8 full_spec, 0 axioms, 0 proof holes, PASSED ✓
 ```
