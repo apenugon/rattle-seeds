@@ -1,7 +1,16 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+-- Complete mathematical x86-64 4-level paging & W^X specification:
+--   - Exact canonical VA decomposition/composition (`compose_va_spec`)
+--   - Exact 4K / 4K-W^X / 2M / 1G PTE constructors & error tags
+--   - Exact W^X security predicate (`is_wx_safe_spec`, `WxSafeRaw`)
+--   - Exact 52-bit physical frame extraction & 4K/2M address translation
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 abbrev pub ValidIndex : ℕ → Type 0
@@ -22,4 +31,63 @@ PhysAligned1G addr = (addr % 1073741824 ≡ 0) × (addr < 2 ^ 52)
 -- W^X invariant: a present page cannot be simultaneously writable (bit 1) and executable (NX bit 63 == 0).
 abbrev pub WxSafeRaw : ℕ → Type 0
 WxSafeRaw raw =
-    (bit_and raw 1 ≡ 1) → (bit_and raw 2 ≡ 2) → (raw / 2 ^ 63 ≡ 1)
+  (bit_and raw 1 ≡ 1) → (bit_and raw 2 ≡ 2) → (raw / 2 ^ 63 ≡ 1)
+
+abbrev pub FLAGS_MASK_SPEC : ℕ
+FLAGS_MASK_SPEC = 18442240474082185215
+
+abbrev pub compose_va_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+compose_va_spec p4 p3 p2 p1 off =
+  let low48 = p4 * 549755813888 + p3 * 1073741824 + p2 * 2097152 + p1 * 4096 + off in
+  cond (leb 256 p4) (65535 * 2 ^ 48 + low48) low48
+
+abbrev pub pte_raw_4k_spec : ℕ → ℕ → ℕ
+pte_raw_4k_spec phys flags = bit_or phys (bit_and flags FLAGS_MASK_SPEC)
+
+abbrev pub pte_raw_huge_spec : ℕ → ℕ → ℕ
+pte_raw_huge_spec phys flags = bit_or (bit_or phys (bit_and flags FLAGS_MASK_SPEC)) 128
+
+abbrev pub is_wx_safe_spec : ℕ → Bool
+is_wx_safe_spec raw =
+  not (eqb (bit_and raw 1) 1 && eqb (bit_and raw 2) 2 && eqb (raw / 2 ^ 63) 0)
+
+-- Error tags: 0 = Ok, 1 = PhysicalAddressOutOfRange, 2 = UnalignedPhysicalAddress, 3 = WriteExecuteViolation
+abbrev pub new_4k_tag_spec : ℕ → ℕ
+new_4k_tag_spec phys =
+  cond (leb (2 ^ 52) phys) 1
+    (cond (eqb (phys % 4096) 0) 0 2)
+
+abbrev pub new_4k_wx_tag_spec : ℕ → ℕ → ℕ
+new_4k_wx_tag_spec phys flags =
+  cond (leb (2 ^ 52) phys) 1
+    (cond (eqb (phys % 4096) 0)
+      (cond (is_wx_safe_spec (pte_raw_4k_spec phys flags)) 0 3)
+      2)
+
+abbrev pub new_2m_tag_spec : ℕ → ℕ
+new_2m_tag_spec phys =
+  cond (leb (2 ^ 52) phys) 1
+    (cond (eqb (phys % 2097152) 0) 0 2)
+
+abbrev pub new_1g_tag_spec : ℕ → ℕ
+new_1g_tag_spec phys =
+  cond (leb (2 ^ 52) phys) 1
+    (cond (eqb (phys % 1073741824) 0) 0 2)
+
+abbrev pub phys_addr_spec : ℕ → ℕ
+phys_addr_spec raw =
+  let low52 = raw % 2 ^ 52 in
+  low52 - low52 % 4096
+
+abbrev pub translate_4k_spec : ℕ → ℕ → Option ℕ
+translate_4k_spec raw va =
+  cond (eqb (bit_and raw 1) 1)
+    (some (phys_addr_spec raw + va % 4096))
+    none
+
+abbrev pub translate_2m_spec : ℕ → ℕ → Option ℕ
+translate_2m_spec raw va =
+  cond (eqb (bit_and raw 1) 1 && eqb (bit_and raw 128) 128)
+    (let low52 = raw % 2 ^ 52 in
+     some ((low52 - low52 % 2097152) + va % 2097152))
+    none

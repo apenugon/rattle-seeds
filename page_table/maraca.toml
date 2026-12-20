@@ -1,14 +1,18 @@
 [seed]
 name = "page_table"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified x86-64 4-level page-table entry (PTE) encoding, canonical VA decomposition, and W^X enforcement."
+description = "Formally verified x86-64 4-level page-table entry (PTE) encoding, canonical VA decomposition, huge-page translation, and W^X enforcement (100% full_spec)."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
 keywords = ["kernel", "x86_64", "paging", "mmu", "page-table", "security"]
 
 [toolchain]
 rattle = "0.1.0"
+require_proved = true
+
+[policy]
+level = "full_spec"
 
 [dependencies]
