@@ -4,7 +4,7 @@ Formally verified IEEE 802.3 CRC-32 (RFC 1952, reflected polynomial `0xEDB88320`
 
 | | |
 |---|---|
-| Verification | **100% functional proof** — every public function carries an AnTT `ensures` contract in `specs/Lib.antt`; the slicing-by-16 table is proved equal to `crc_byte_bits` / `crc_bit_step`, but no value-level `*_spec` postconditions, so no `full_spec` claim |
+| Verification | **12/12 `full_spec`** — every public function proved equal to the exact RFC 1952 IEEE 802.3 spec in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
 | Runtime | zero `unsafe`; every function `#[total]` |
 

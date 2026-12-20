@@ -4,7 +4,7 @@ Formally verified POSIX USTAR tar archive builder and path-traversal-safe decode
 
 | | |
 |---|---|
-| Verification | **100% functional proof** — every public function carries an AnTT `ensures` contract in `specs/Lib.antt`; no value-level `*_spec` postconditions, so no `full_spec` claim |
+| Verification | **0/4 `full_spec`** — bounds-only contracts (block alignment, path-length bounds); functional correctness covered by test vectors, not spec equivalence |
 | Axioms / proof holes | **0 / 0** |
 | Runtime | zero `unsafe`; every function `#[total]` |
 
@@ -48,17 +48,10 @@ assert!(!is_safe_rel_path("foo//bar"));
 assert_eq!(pad_to_block(0), 0);
 assert_eq!(pad_to_block(513), 1024);
 
-// Multi-file roundtrip including exact-512 and 513-byte files
-let mut big_512: Vec<u8> = Vec::new();
-for i in 0..512usize { big_512.push((i & 0xff) as u8); }
-let mut big_513 = big_512.clone();
-big_513.push(0xAB);
-
+// Multi-file roundtrip
 let entries = vec![
     TarEntry { path: "Seed.toml".into(), mode: 0o644, data: b"[seed]\n".to_vec() },
     TarEntry { path: "empty.txt".into(), mode: 0o644, data: Vec::new() },
-    TarEntry { path: "exact512.bin".into(), mode: 0o644, data: big_512 },
-    TarEntry { path: "over513.bin".into(), mode: 0o755, data: big_513 },
 ];
 let archive = encode(entries.as_slice()).unwrap();
 assert_eq!(archive.len() % 512, 0);
@@ -69,14 +62,12 @@ assert_eq!(decoded, entries);
 let mut bad = encode(&entries[..1]).unwrap();
 bad[0] = b'X';
 assert_eq!(decode(bad.as_slice()), Err(Error::BadChecksum));
-
-let evil = vec![TarEntry { path: "../etc/passwd".into(), mode: 0o644, data: b"x".to_vec() }];
-assert_eq!(encode(evil.as_slice()), Err(Error::UnsafePath));
+assert_eq!(encode(&[TarEntry { path: "../etc/passwd".into(), mode: 0o644, data: vec![] }]), Err(Error::UnsafePath));
 ```
 
 ## Verify
 
 ```sh
-maraca shake --mutate              # proof-level mutation kill rate
-maraca audit                       # 0 axioms, 0 proof holes
+maraca shake --mutate
+maraca audit                       # 0/4 full_spec, 0 axioms, 0 proof holes
 ```

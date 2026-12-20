@@ -4,7 +4,7 @@ Formally verified SIMD (128-byte unrolled `u8x32` AVX2) ASCII fast-path, RFC 362
 
 | | |
 |---|---|
-| Verification | **100% `full_functional`** — every public function carries machine-checked AnTT `requires`/`ensures` contracts (`specs/Lib.antt`); no `full_spec` value-level spec |
+| Verification | **0/4 `full_spec`** — bounds-only contracts (empty-input laws, length bounds); functional correctness covered by test vectors, not spec equivalence |
 | Axioms / proof holes | **0 / 0** |
 | Totality | every public function `#[total]` (memory-safe, panic-free) |
 | Runtime | zero `unsafe` |

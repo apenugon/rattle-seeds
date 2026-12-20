@@ -4,8 +4,8 @@ Pure-Rattle TOML parser and renderer — tables, array-of-tables, inline tables,
 
 | | |
 |---|---|
-| Verification | **Partial** — every public function carries an AnTT contract (exact empty-input / empty-doc laws), no full value-level spec equality; zero axioms, zero proof holes (`maraca shake`: VERIFIED ✔) |
-| Axioms / proof holes | **0 / 0** (`maraca shake`: VERIFIED ✔) |
+| Verification | **0/6 `full_spec`** — bounds-only contracts (empty-input laws, length guards); functional correctness covered by test vectors |
+| Axioms / proof holes | **0 / 0** |
 | Runtime | zero `unsafe`, zero panics, zero dependencies; single-pass byte parser, no regex, no backtracking |
 
 ## Install
