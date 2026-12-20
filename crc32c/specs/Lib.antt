@@ -4,7 +4,7 @@
 -- Complete mathematical Castagnoli CRC-32C specification in AnTT (RFC 3720 / NVMe / ext4 / Btrfs).
 
 from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-pub from Rattle.core.specs.Numbers.Bits use little_endian
+pub from Rattle.core.specs.Numbers.Bits use little_endian, rotate_left, rotate_right
 from native.Bool use eqb
 from std.Bool use cond
 from std.List use List, [], ◌∷◌
@@ -51,3 +51,10 @@ crc32c_bytes_le_spec bytes = little_endian 4 (crc32c_spec bytes)
 
 abbrev pub ValidCrc32c : ℕ → Type 0
 ValidCrc32c c = c < 2 ^ 32
+
+-- LevelDB / RocksDB / Snappy / gRPC CRC-32C masking & unmasking
+abbrev pub crc32c_mask_spec : ℕ → ℕ
+crc32c_mask_spec crc = (rotate_right 32 crc 15 + 0xA282EAD8) % 2 ^ 32
+
+abbrev pub crc32c_unmask_spec : ℕ → ℕ
+crc32c_unmask_spec masked = rotate_left 32 ((masked + 2 ^ 32 - 0xA282EAD8) % 2 ^ 32) 15

@@ -14,7 +14,8 @@
 ghost {
     from Rattle.crc32c.specs use
         poly_castagnoli, crc_bit_step, crc_byte_bits, crc_step_byte, crc_init, crc_finalize,
-        crc32c_fold, crc32c_update_spec, crc32c_spec, crc32c_bytes_le_spec, ValidCrc32c
+        crc32c_fold, crc32c_update_spec, crc32c_spec, crc32c_bytes_le_spec, ValidCrc32c,
+        crc32c_mask_spec, crc32c_unmask_spec
 };
 
 const POLY: u32 = 0x82F6_3B78;
@@ -729,6 +730,7 @@ pub fn crc32c_bytes_le(data: &[u8]) -> [u8; 4]
 #[total]
 #[inline(always)]
 pub fn mask(crc: u32) -> u32
+    ensures { result ≡ crc32c_mask_spec crc }
     ensures { ValidCrc32c result }
 {
     crc.rotate_right(15).wrapping_add(0xA282_EAD8)
@@ -738,6 +740,7 @@ pub fn mask(crc: u32) -> u32
 #[total]
 #[inline(always)]
 pub fn unmask(masked: u32) -> u32
+    ensures { result ≡ crc32c_unmask_spec masked }
     ensures { ValidCrc32c result }
 {
     masked.wrapping_sub(0xA282_EAD8).rotate_left(15)
