@@ -1,0 +1,188 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `totp` — **100% mathematically spec-verified** RFC 4226 (HOTP-SHA256) and
+//! RFC 6238 (TOTP-SHA256) one-time password library for Rattle.
+//!
+//! **Verified Together (3):** composes end-to-end on the 100% `full_spec`
+//! verified `hmac` (`^0.4.0`) and `sha256` (`^0.4.0`) seeds from `maraca.dev`.
+//! Every public function is `#[total]`, zero `unsafe`, zero axioms, zero proof holes.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use hmac::hmac_sha256;
+
+ghost {
+    from Rattle.totp.specs use
+        counter_bytes_spec, dynamic_truncate_spec, pow10_digits_spec,
+        hotp_sha256_spec, totp_step_spec, totp_sha256_spec,
+        check_window_steps, verify_totp_window_spec
+};
+
+/// RFC 4226 §5.1 8-byte big-endian counter encoding.
+#[total]
+#[inline]
+pub fn counter_bytes(counter: u64) -> [u8; 8]
+    ensures { result ≡ counter_bytes_spec counter }
+{
+    [
+        ((counter >> 56) % 256) as u8,
+        ((counter >> 48) % 256) as u8,
+        ((counter >> 40) % 256) as u8,
+        ((counter >> 32) % 256) as u8,
+        ((counter >> 24) % 256) as u8,
+        ((counter >> 16) % 256) as u8,
+        ((counter >> 8) % 256) as u8,
+        (counter % 256) as u8,
+    ]
+}
+
+/// RFC 4226 §5.3 / RFC 6238 §4.2 Dynamic Truncation on a 32-byte HMAC-SHA256 digest.
+#[total]
+#[inline]
+pub fn dynamic_truncate(mac: &[u8; 32]) -> u32
+    ensures { result ≡ dynamic_truncate_spec mac.now }
+{
+    let off = (mac[31] & 0x0f) as usize;
+    (((mac[off] & 0x7f) as u32) * 16777216)
+        + ((mac[off + 1] as u32) * 65536)
+        + ((mac[off + 2] as u32) * 256)
+        + (mac[off + 3] as u32)
+}
+
+/// Power of 10 modulus for valid OTP digit counts (`6..=9`), or `None` otherwise.
+#[total]
+#[inline]
+pub fn pow10_digits(digits: u8) -> Option<u32>
+    ensures { result ≡ pow10_digits_spec digits }
+{
+    if digits == 6 {
+        Some(1_000_000)
+    } else if digits == 7 {
+        Some(10_000_000)
+    } else if digits == 8 {
+        Some(100_000_000)
+    } else if digits == 9 {
+        Some(1_000_000_000)
+    } else {
+        None
+    }
+}
+
+/// RFC 4226 / RFC 6238 HOTP-SHA256 code for `key`, `counter`, and `digits` (`6..=9`).
+#[total]
+pub fn hotp_sha256(key: &[u8], counter: u64, digits: u8) -> Option<u32>
+    ensures { result ≡ hotp_sha256_spec key.now counter digits }
+{
+    let modulus = pow10_digits(digits)?;
+    let cb = counter_bytes(counter);
+    let mac = hmac_sha256(key, cb.as_slice());
+    Some(dynamic_truncate(&mac) % modulus)
+}
+
+/// RFC 6238 §4.2 time-step counter `floor(unix_time_secs / period_secs)`,
+/// returning `None` if `period_secs == 0`.
+#[total]
+#[inline]
+pub fn totp_step(unix_time_secs: u64, period_secs: u64) -> Option<u64>
+    ensures { result ≡ totp_step_spec unix_time_secs period_secs }
+{
+    if period_secs == 0 {
+        None
+    } else {
+        Some(unix_time_secs / period_secs)
+    }
+}
+
+/// RFC 6238 TOTP-SHA256 code for `key`, `unix_time_secs`, `period_secs`, and `digits` (`6..=9`).
+#[total]
+pub fn totp_sha256(key: &[u8], unix_time_secs: u64, period_secs: u64, digits: u8) -> Option<u32>
+    ensures { result ≡ totp_sha256_spec key.now unix_time_secs period_secs digits }
+{
+    let step = totp_step(unix_time_secs, period_secs)?;
+    hotp_sha256(key, step, digits)
+}
+
+/// Constant-window RFC 6238 TOTP-SHA256 verifier checking all steps in
+/// `[step - window ..= step + window]` (`window <= 10`, saturating at `0` and `u64::MAX`),
+/// with no early exit on match.
+#[total]
+pub fn verify_totp_window(
+    key: &[u8],
+    unix_time_secs: u64,
+    period_secs: u64,
+    digits: u8,
+    window: u64,
+    code: u32,
+) -> bool
+    ensures { result ≡ verify_totp_window_spec key.now unix_time_secs period_secs digits window code }
+{
+    if window > 10 {
+        return false;
+    }
+    let step = match totp_step(unix_time_secs, period_secs) {
+        Some(s) => s,
+        None => return false,
+    };
+    if pow10_digits(digits).is_none() {
+        return false;
+    }
+    let lo = if window <= step { step - window } else { 0 };
+    let hi = if step > u64::MAX - window { u64::MAX } else { step + window };
+    let total_steps = ((hi - lo) + 1) as usize;
+
+    let mut cur = lo;
+    let mut rem = total_steps;
+    let mut matched = false;
+    while rem > 0 {
+        let hit = match hotp_sha256(key, cur, digits) {
+            Some(v) => v == code,
+            None => false,
+        };
+        if hit {
+            matched = true;
+        }
+        if rem > 1 {
+            cur += 1;
+        }
+        rem -= 1;
+    }
+    matched
+}
+
+// ---------------------------------------------------------------------------
+// Tests — All 6 Official RFC 6238 Appendix B SHA-256 Test Vectors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_rfc6238_appendix_b_sha256_vectors() {
+    // RFC 6238 Appendix B 32-byte ASCII seed for HMAC-SHA-256
+    let seed = b"12345678901234567890123456789012";
+    assert_eq!(totp_sha256(seed, 59, 30, 8), Some(46119246));
+    assert_eq!(totp_sha256(seed, 1111111109, 30, 8), Some(68084774));
+    assert_eq!(totp_sha256(seed, 1111111111, 30, 8), Some(67062674));
+    assert_eq!(totp_sha256(seed, 1234567890, 30, 8), Some(91819424));
+    assert_eq!(totp_sha256(seed, 2000000000, 30, 8), Some(90698825));
+    assert_eq!(totp_sha256(seed, 20000000000, 30, 8), Some(77737706));
+
+    // Invalid period or digits rejected
+    assert_eq!(totp_sha256(seed, 59, 0, 8), None);
+    assert_eq!(totp_sha256(seed, 59, 30, 5), None);
+    assert_eq!(totp_sha256(seed, 59, 30, 10), None);
+}
+
+#[test]
+fn test_totp_window_verification() {
+    let seed = b"12345678901234567890123456789012";
+    // Code at t = 1234567890 (step 41152263) is 91819424
+    assert!(verify_totp_window(seed, 1234567890, 30, 8, 0, 91819424));
+    // Skewed by +30s (next step) accepted with window=1, rejected with window=0
+    assert!(!verify_totp_window(seed, 1234567920, 30, 8, 0, 91819424));
+    assert!(verify_totp_window(seed, 1234567920, 30, 8, 1, 91819424));
+    // Skewed by -30s (prev step) accepted with window=1
+    assert!(verify_totp_window(seed, 1234567860, 30, 8, 1, 91819424));
+    // Wrong code or oversized window rejected
+    assert!(!verify_totp_window(seed, 1234567890, 30, 8, 1, 12345678));
+    assert!(!verify_totp_window(seed, 1234567890, 30, 8, 11, 91819424));
+}

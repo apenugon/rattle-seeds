@@ -1,0 +1,35 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.totp.crate.needs {𝓁} use
+    verify_totp_window-loop-rem-preserved-goal,
+    verify_totp_window-returns-goal
+from Rattle.totp.specs use check_window_steps, hotp_sha256_spec
+from native.Bool use eqb
+from std.Bool use Bool, false, ◌||◌
+from std.List use List
+from std.Option use none, some
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+check_step : (key : List ℕ) → (start digits code rem : ℕ) → 0 < rem
+  → check_window_steps key start digits code rem
+    ≡ (elim (hotp_sha256_spec key start digits) [ | none ↦ false | some v ↦ eqb v code ])
+      || check_window_steps key (start + 1) digits code (rem - 1)
+unfolding check_window_steps
+check_step _ _ _ _ zero h = absurd (omega h)
+check_step _ _ _ _ (suc _) _ = grind default_tactic
+
+pub verify_totp_window-loop-rem-preserved : verify_totp_window-loop-rem-preserved-goal
+unfolding check_window_steps
+verify_totp_window-loop-rem-preserved known =
+  let hs = check_step known.args.key.now known.loop-rem.cur known.args.digits known.args.code known.loop-rem.rem (omega) in
+  grind (default_tactic, hs)
+
+pub verify_totp_window-returns : verify_totp_window-returns-goal
+unfolding check_window_steps
+verify_totp_window-returns known = grind default_tactic

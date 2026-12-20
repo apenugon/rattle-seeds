@@ -1,0 +1,89 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete end-to-end mathematical RFC 4226 (HOTP-SHA256) & RFC 6238
+-- (TOTP-SHA256) specification, composed on `hmac_sha256_spec` (which itself
+-- composes on `sha256_spec`).
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.hmac.specs use hmac_sha256_spec
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub byte_at : ℕ → ℕ → ℕ
+byte_at x s = (x / 2 ^ s) % 256
+
+-- RFC 4226 Section 5.1: 8-byte big-endian moving factor (counter)
+abbrev pub counter_bytes_spec : ℕ → List ℕ
+counter_bytes_spec c =
+  byte_at c 56 ∷ byte_at c 48 ∷ byte_at c 40 ∷ byte_at c 32 ∷
+  byte_at c 24 ∷ byte_at c 16 ∷ byte_at c 8 ∷ byte_at c 0 ∷ []
+
+-- RFC 4226 Section 5.3 / RFC 6238 Section 4.2: Dynamic Truncation of 32-byte HMAC-SHA256
+abbrev pub dynamic_truncate_spec : List ℕ → ℕ
+dynamic_truncate_spec mac =
+  let off = bit_and (idx mac 31) 15 in
+  (bit_and (idx mac off) 127) * 2 ^ 24 +
+  idx mac (off + 1) * 2 ^ 16 +
+  idx mac (off + 2) * 2 ^ 8 +
+  idx mac (off + 3)
+
+-- Allowed OTP digit counts (6..=9) -> 10^digits
+abbrev pub pow10_digits_spec : ℕ → Option ℕ
+pow10_digits_spec d =
+  cond (eqb d 6) (some 1000000)
+    (cond (eqb d 7) (some 10000000)
+      (cond (eqb d 8) (some 100000000)
+        (cond (eqb d 9) (some 1000000000) none)))
+
+-- RFC 4226 / RFC 6238 HOTP-SHA256
+abbrev pub hotp_sha256_spec : List ℕ → ℕ → ℕ → Option ℕ
+hotp_sha256_spec key counter digits =
+  elim (pow10_digits_spec digits) [
+    | none ↦ none
+    | some m ↦ some (dynamic_truncate_spec (hmac_sha256_spec key (counter_bytes_spec counter)) % m)
+  ]
+
+-- RFC 6238 Section 4.2 time-step counter T = floor(unix_time / period)
+abbrev pub totp_step_spec : ℕ → ℕ → Option ℕ
+totp_step_spec t period =
+  cond (eqb period 0) none (some (t / period))
+
+-- RFC 6238 TOTP-SHA256
+abbrev pub totp_sha256_spec : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+totp_sha256_spec key t period digits =
+  elim (totp_step_spec t period) [
+    | none ↦ none
+    | some step ↦ hotp_sha256_spec key step digits
+  ]
+
+-- Exact skew-window verification over `count` consecutive time steps starting at `start`
+unfoldable pub check_window_steps : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+check_window_steps _ _ _ _ zero = false
+check_window_steps key start digits code (suc rem) =
+  let matched : Bool = elim (hotp_sha256_spec key start digits) [
+    | none ↦ false
+    | some v ↦ eqb v code
+  ] in
+  matched || check_window_steps key (start + 1) digits code rem
+
+abbrev pub verify_totp_window_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+verify_totp_window_spec key t period digits window code =
+  cond (ltb 10 window) false
+    (elim (totp_step_spec t period) [
+      | none ↦ false
+      | some step ↦
+          elim (pow10_digits_spec digits) [
+            | none ↦ false
+            | some _ ↦
+                let lo = cond (leb window step) (step - window) 0 in
+                let hi = cond (ltb (2 ^ 64 - 1 - window) step) (2 ^ 64 - 1) (step + window) in
+                check_window_steps key lo digits code (hi - lo + 1)
+          ]
+    ])

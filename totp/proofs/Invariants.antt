@@ -1,0 +1,19 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.totp.crate.given {𝓁} use verify_totp_window-given
+from Rattle.totp.specs use check_window_steps
+from std.Bool use ◌||◌
+from std.Path use ◌≡◌
+
+abbrev pub verify_totp_window : verify_totp_window-given
+verify_totp_window = record {
+  loop-rem = λ now.
+      (now.cur + now.rem ≤ 2 ^ 64)
+      × ((now.matched || check_window_steps now.args.key.now now.cur now.args.digits now.args.code now.rem)
+         ≡ check_window_steps now.args.key.now now.lo now.args.digits now.args.code (now.hi - now.lo + 1));
+  loop-rem-measure = λ now. now.rem;
+}
