@@ -1,1 +1,24 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.civil_time.crate.needs use
+    days_in_month-returns-goal,
+    from_unix_timestamp-returns-goal
+from Rattle.civil_time.specs use days_in_month_spec, shift_int_to_nat
+from RattleIntegers.Integer use pos, ◌-ℤ◌
+from std.Path use ◌≡◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+shift_sub_add : (n : ℕ) → shift_int_to_nat (pos n -ℤ pos 719162) 719468 ≡ n + 306
+shift_sub_add n = grind
+
+pub days_in_month-returns : days_in_month-returns-goal {𝓁}
+unfolding days_in_month_spec
+days_in_month-returns known = grind
+
+pub from_unix_timestamp-returns : from_unix_timestamp-returns-goal {𝓁}
+from_unix_timestamp-returns known = grind (shift_sub_add)

@@ -1,7 +1,23 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+-- Complete mathematical proleptic Gregorian calendar & RFC 3339 specification:
+--   - Exact leap-year rule (`is_leap_year_spec`) and month lengths (`days_in_month_spec`)
+--   - Exact Howard Hinnant O(1) `days_since_0000_03_01_spec`, `days_from_civil_spec`,
+--     `civil_year_spec` / `civil_month_spec` / `civil_day_spec`, and `weekday_from_days_spec`
+--   - Exact Unix timestamp round-trip specs (`to_unix_timestamp_spec`, `from_unix_*_spec`)
+--   - Exact 20-byte RFC 3339 formatting & strict validation/parsing specs
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use ℤ, negsuc, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
 
 -- Valid Gregorian calendar month (1..=12).
 abbrev pub ValidMonth : ℕ → Type 0
@@ -14,3 +30,183 @@ ValidDay d = (1 ≤ d) × (d ≤ 31)
 -- Valid clock time components (0..24, 0..60, 0..60).
 abbrev pub ValidClock : ℕ → ℕ → ℕ → Type 0
 ValidClock h mi s = (h < 24) × (mi < 60) × (s < 60)
+
+-- Shift a signed integer `z >= -off` into `ℕ`: `z + off`.
+abbrev pub shift_int_to_nat : ℤ → ℕ → ℕ
+shift_int_to_nat z off =
+  elim z [
+    | pos n ↦ n + off
+    | negsuc k ↦ off - (k + 1)
+  ]
+
+abbrev pub is_leap_year_spec : ℕ → Bool
+is_leap_year_spec year =
+  (eqb (year % 4) 0 && not (eqb (year % 100) 0)) || eqb (year % 400) 0
+
+unfoldable pub days_in_month_spec : ℕ → ℕ → ℕ
+days_in_month_spec year month =
+  cond (eqb month 1 || eqb month 3 || eqb month 5 || eqb month 7 || eqb month 8 || eqb month 10 || eqb month 12) 31
+    (cond (eqb month 4 || eqb month 6 || eqb month 9 || eqb month 11) 30
+      (cond (eqb month 2)
+        (cond (is_leap_year_spec year) 29 28)
+        0))
+
+abbrev pub days_since_0000_03_01_spec : ℕ → ℕ → ℕ → ℕ
+days_since_0000_03_01_spec year month day =
+  let y = cond (leb month 2) (cond (ltb 0 year) (year - 1) 0) year in
+  let era = y / 400 in
+  let yoe = y - era * 400 in
+  let mp = cond (ltb 2 month) (month - 3) (month + 9) in
+  let doy = (153 * mp + 2) / 5 + day - 1 in
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy in
+  era * 146097 + doe
+
+abbrev pub days_from_civil_spec : ℕ → ℕ → ℕ → ℤ
+days_from_civil_spec year month day =
+  pos (days_since_0000_03_01_spec year month day) -ℤ pos 719468
+
+abbrev pub civil_yoe_from_z : ℕ → ℕ
+civil_yoe_from_z z =
+  let era = z / 146097 in
+  let doe = z - era * 146097 in
+  (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+
+abbrev pub civil_doy_from_z : ℕ → ℕ
+civil_doy_from_z z =
+  let era = z / 146097 in
+  let doe = z - era * 146097 in
+  let yoe = civil_yoe_from_z z in
+  doe - (365 * yoe + yoe / 4 - yoe / 100)
+
+abbrev pub civil_month_from_z : ℕ → ℕ
+civil_month_from_z z =
+  let doy = civil_doy_from_z z in
+  let mp = (5 * doy + 2) / 153 in
+  cond (ltb mp 10) (mp + 3) (mp - 9)
+
+abbrev pub civil_day_from_z : ℕ → ℕ
+civil_day_from_z z =
+  let doy = civil_doy_from_z z in
+  let mp = (5 * doy + 2) / 153 in
+  doy - (153 * mp + 2) / 5 + 1
+
+abbrev pub civil_year_from_z : ℕ → ℕ
+civil_year_from_z z =
+  let era = z / 146097 in
+  let yoe = civil_yoe_from_z z in
+  let y = yoe + era * 400 in
+  let m = civil_month_from_z z in
+  cond (leb m 2) (y + 1) y
+
+abbrev pub civil_year_spec : ℤ → ℕ
+civil_year_spec unix_days = civil_year_from_z (shift_int_to_nat unix_days 719468)
+
+abbrev pub civil_month_spec : ℤ → ℕ
+civil_month_spec unix_days = civil_month_from_z (shift_int_to_nat unix_days 719468)
+
+abbrev pub civil_day_spec : ℤ → ℕ
+civil_day_spec unix_days = civil_day_from_z (shift_int_to_nat unix_days 719468)
+
+abbrev pub weekday_from_days_spec : ℤ → ℕ
+weekday_from_days_spec unix_days = (shift_int_to_nat unix_days 719471) % 7
+
+abbrev pub to_unix_timestamp_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℤ
+to_unix_timestamp_spec year month day hour minute second =
+  days_from_civil_spec year month day *ℤ pos 86400
+    +ℤ pos (hour * 3600 + minute * 60 + second)
+
+abbrev pub from_unix_z : ℤ → ℕ
+from_unix_z ts = shift_int_to_nat ts 62135596800 / 86400 + 306
+
+abbrev pub from_unix_rem_secs : ℤ → ℕ
+from_unix_rem_secs ts = shift_int_to_nat ts 62135596800 % 86400
+
+abbrev pub from_unix_year_spec : ℤ → ℕ
+from_unix_year_spec ts = civil_year_from_z (from_unix_z ts)
+
+abbrev pub from_unix_month_spec : ℤ → ℕ
+from_unix_month_spec ts = civil_month_from_z (from_unix_z ts)
+
+abbrev pub from_unix_day_spec : ℤ → ℕ
+from_unix_day_spec ts = civil_day_from_z (from_unix_z ts)
+
+abbrev pub from_unix_hour_spec : ℤ → ℕ
+from_unix_hour_spec ts = from_unix_rem_secs ts / 3600
+
+abbrev pub from_unix_minute_spec : ℤ → ℕ
+from_unix_minute_spec ts = (from_unix_rem_secs ts % 3600) / 60
+
+abbrev pub from_unix_second_spec : ℤ → ℕ
+from_unix_second_spec ts = from_unix_rem_secs ts % 60
+
+abbrev pub format_rfc3339_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+format_rfc3339_spec y mo d h mi s =
+  (48 + (y / 1000) % 10)
+    ∷ (48 + (y / 100) % 10)
+    ∷ (48 + (y / 10) % 10)
+    ∷ (48 + y % 10)
+    ∷ 45
+    ∷ (48 + mo / 10)
+    ∷ (48 + mo % 10)
+    ∷ 45
+    ∷ (48 + d / 10)
+    ∷ (48 + d % 10)
+    ∷ 84
+    ∷ (48 + h / 10)
+    ∷ (48 + h % 10)
+    ∷ 58
+    ∷ (48 + mi / 10)
+    ∷ (48 + mi % 10)
+    ∷ 58
+    ∷ (48 + s / 10)
+    ∷ (48 + s % 10)
+    ∷ 90
+    ∷ []
+
+abbrev pub is_digit_b : ℕ → Bool
+is_digit_b b = leb 48 b && leb b 57
+
+abbrev pub parse_2_digits_spec : ℕ → ℕ → Option ℕ
+parse_2_digits_spec a b =
+  cond (is_digit_b a && is_digit_b b)
+    (some ((a - 48) * 10 + (b - 48)))
+    none
+
+abbrev pub parse_rfc3339_year : List ℕ → ℕ
+parse_rfc3339_year s =
+  ((idx s 0 - 48) * 10 + (idx s 1 - 48)) * 100
+    + ((idx s 2 - 48) * 10 + (idx s 3 - 48))
+
+abbrev pub parse_rfc3339_month : List ℕ → ℕ
+parse_rfc3339_month s = (idx s 5 - 48) * 10 + (idx s 6 - 48)
+
+abbrev pub parse_rfc3339_day : List ℕ → ℕ
+parse_rfc3339_day s = (idx s 8 - 48) * 10 + (idx s 9 - 48)
+
+abbrev pub parse_rfc3339_hour : List ℕ → ℕ
+parse_rfc3339_hour s = (idx s 11 - 48) * 10 + (idx s 12 - 48)
+
+abbrev pub parse_rfc3339_minute : List ℕ → ℕ
+parse_rfc3339_minute s = (idx s 14 - 48) * 10 + (idx s 15 - 48)
+
+abbrev pub parse_rfc3339_second : List ℕ → ℕ
+parse_rfc3339_second s = (idx s 17 - 48) * 10 + (idx s 18 - 48)
+
+abbrev pub parse_rfc3339_ok_spec : List ℕ → Bool
+parse_rfc3339_ok_spec s =
+  eqb (length s) 20
+    && eqb (idx s 4) 45 && eqb (idx s 7) 45 && eqb (idx s 10) 84
+    && eqb (idx s 13) 58 && eqb (idx s 16) 58 && eqb (idx s 19) 90
+    && is_digit_b (idx s 0) && is_digit_b (idx s 1)
+    && is_digit_b (idx s 2) && is_digit_b (idx s 3)
+    && is_digit_b (idx s 5) && is_digit_b (idx s 6)
+    && is_digit_b (idx s 8) && is_digit_b (idx s 9)
+    && is_digit_b (idx s 11) && is_digit_b (idx s 12)
+    && is_digit_b (idx s 14) && is_digit_b (idx s 15)
+    && is_digit_b (idx s 17) && is_digit_b (idx s 18)
+    && leb 1 (parse_rfc3339_month s) && leb (parse_rfc3339_month s) 12
+    && leb 1 (parse_rfc3339_day s)
+    && leb (parse_rfc3339_day s) (days_in_month_spec (parse_rfc3339_year s) (parse_rfc3339_month s))
+    && ltb (parse_rfc3339_hour s) 24
+    && ltb (parse_rfc3339_minute s) 60
+    && ltb (parse_rfc3339_second s) 60

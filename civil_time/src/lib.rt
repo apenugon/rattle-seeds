@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Formally verified branchless `O(1)` proleptic Gregorian calendar & RFC 3339 codec
-//! using Howard Hinnant's civil-from-days / days-from-civil algorithms.
+//! using Howard Hinnant's civil-from-days / days-from-civil algorithms
+//! (`100% full_spec`, `0` axioms, `0` proof holes).
 
 #![targets("x86_64-linux")]
 
-ghost { from Rattle.civil_time.specs use ValidMonth, ValidDay, ValidClock };
+ghost { from Rattle.civil_time.specs use ValidMonth, ValidDay, ValidClock, is_leap_year_spec, days_in_month_spec, days_since_0000_03_01_spec, days_from_civil_spec, civil_year_spec, civil_month_spec, civil_day_spec, weekday_from_days_spec, to_unix_timestamp_spec, from_unix_year_spec, from_unix_month_spec, from_unix_day_spec, from_unix_hour_spec, from_unix_minute_spec, from_unix_second_spec, format_rfc3339_spec, parse_2_digits_spec, parse_rfc3339_ok_spec, parse_rfc3339_year, parse_rfc3339_month, parse_rfc3339_day, parse_rfc3339_hour, parse_rfc3339_minute, parse_rfc3339_second };
+ghost { from Rattle.civil_time.types use Date, DateTime };
 ghost { from RattleIntegers.Integer use neg_ℤ, pos, ◌≤ℤ◌ };
 
 /// Proleptic Gregorian civil date (`year` in `0..=9999`, `month` in `1..=12`, `day` in `1..=31`).
@@ -32,8 +34,7 @@ pub struct DateTime {
 #[total]
 #[inline(always)]
 pub fn is_leap_year(year: u32) -> bool
-    ensures { (year % 400 ≡ 0) → result ≡ true }
-    ensures { (¬ (year % 4 ≡ 0)) → result ≡ false }
+    ensures { result ≡ is_leap_year_spec year }
 {
     (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
 }
@@ -42,8 +43,7 @@ pub fn is_leap_year(year: u32) -> bool
 #[total]
 #[inline(always)]
 pub fn days_in_month(year: u32, month: u8) -> u8
-    ensures { ValidMonth month → (28 ≤ result) × (result ≤ 31) }
-    ensures { (month ≡ 0) → result ≡ 0 }
+    ensures { (result ≡ days_in_month_spec year month) × (result ≤ 31) }
 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -68,8 +68,8 @@ pub fn days_since_0000_03_01(year: u32, month: u8, day: u8) -> u64
     requires { year ≤ 9999 }
     requires { ValidMonth month }
     requires { ValidDay day }
+    ensures { result ≡ days_since_0000_03_01_spec year month day }
     ensures { result ≤ 3652425 }
-    ensures { (year ≡ 1970) → (month ≡ 1) → (day ≡ 1) → result ≡ 719468 }
 {
     let y: u64 = if month <= 2 {
         if year > 0 { (year - 1) as u64 } else { 0 }
@@ -93,9 +93,9 @@ pub fn days_from_civil(year: u32, month: u8, day: u8) -> i64
     requires { year ≤ 9999 }
     requires { ValidMonth month }
     requires { ValidDay day }
+    ensures { result ≡ days_from_civil_spec year month day }
     ensures { neg_ℤ (pos 719468) ≤ℤ result }
     ensures { result ≤ℤ pos 2932957 }
-    ensures { (year ≡ 1970) → (month ≡ 1) → (day ≡ 1) → result ≡ pos 0 }
 {
     let z = days_since_0000_03_01(year, month, day);
     (z as i64) - 719468
@@ -109,9 +109,14 @@ pub fn days_from_civil(year: u32, month: u8, day: u8) -> i64
 pub fn civil_from_days(unix_days: i64) -> Date
     requires { neg_ℤ (pos 719162) ≤ℤ unix_days }
     requires { unix_days ≤ℤ pos 2932896 }
-    ensures { result.year ≤ 9999 }
-    ensures { ValidMonth result.month }
-    ensures { ValidDay result.day }
+    ensures {
+        (result.year ≡ civil_year_spec unix_days)
+        × (result.month ≡ civil_month_spec unix_days)
+        × (result.day ≡ civil_day_spec unix_days)
+        × (result.year ≤ 9999)
+        × (ValidMonth result.month)
+        × (ValidDay result.day)
+    }
 {
     let z: u64 = (unix_days + 719468) as u64;
     let era: u64 = z / 146097;
@@ -137,8 +142,8 @@ pub fn civil_from_days(unix_days: i64) -> Date
 pub fn weekday_from_days(unix_days: i64) -> u8
     requires { neg_ℤ (pos 719162) ≤ℤ unix_days }
     requires { unix_days ≤ℤ pos 2932896 }
+    ensures { result ≡ weekday_from_days_spec unix_days }
     ensures { result < 7 }
-    ensures { unix_days ≡ pos 0 → result ≡ 4 }
 {
     let shifted: u64 = (unix_days + 719471) as u64;
     (shifted % 7) as u8
@@ -152,6 +157,7 @@ pub fn to_unix_timestamp(dt: DateTime) -> i64
     requires { ValidMonth dt.month }
     requires { ValidDay dt.day }
     requires { ValidClock dt.hour dt.minute dt.second }
+    ensures { result ≡ to_unix_timestamp_spec dt.year dt.month dt.day dt.hour dt.minute dt.second }
     ensures { neg_ℤ (pos 62162035200) ≤ℤ result }
     ensures { result ≤ℤ pos 253407571199 }
 {
@@ -166,10 +172,18 @@ pub fn to_unix_timestamp(dt: DateTime) -> i64
 pub fn from_unix_timestamp(ts: i64) -> DateTime
     requires { neg_ℤ (pos 62135596800) ≤ℤ ts }
     requires { ts ≤ℤ pos 253402300799 }
-    ensures { result.year ≤ 9999 }
-    ensures { ValidMonth result.month }
-    ensures { ValidDay result.day }
-    ensures { ValidClock result.hour result.minute result.second }
+    ensures {
+        (result.year ≡ from_unix_year_spec ts)
+        × (result.month ≡ from_unix_month_spec ts)
+        × (result.day ≡ from_unix_day_spec ts)
+        × (result.hour ≡ from_unix_hour_spec ts)
+        × (result.minute ≡ from_unix_minute_spec ts)
+        × (result.second ≡ from_unix_second_spec ts)
+        × (result.year ≤ 9999)
+        × (ValidMonth result.month)
+        × (ValidDay result.day)
+        × (ValidClock result.hour result.minute result.second)
+    }
 {
     let shifted: u64 = (ts + 62135596800) as u64;
     let total_days: u64 = shifted / 86400;
@@ -199,7 +213,7 @@ pub fn format_rfc3339(dt: DateTime) -> [u8; 20]
     requires { ValidMonth dt.month }
     requires { ValidDay dt.day }
     requires { ValidClock dt.hour dt.minute dt.second }
-    ensures { length result ≡ 20 }
+    ensures { result ≡ format_rfc3339_spec dt.year dt.month dt.day dt.hour dt.minute dt.second }
 {
     let y = dt.year;
     let y0 = b'0' + ((y / 1000) % 10) as u8;
@@ -225,12 +239,7 @@ pub fn format_rfc3339(dt: DateTime) -> [u8; 20]
 #[total]
 #[inline(always)]
 fn parse_2_digits(a: u8, b: u8) -> Option<u8>
-    ensures {
-        elim result [
-            | None ↦ ⊤
-            | Some v ↦ v ≤ 99
-        ]
-    }
+    ensures { result ≡ parse_2_digits_spec a b }
 {
     if a >= b'0' && a <= b'9' && b >= b'0' && b <= b'9' {
         Some((a - b'0') * 10 + (b - b'0'))
@@ -245,9 +254,20 @@ fn parse_2_digits(a: u8, b: u8) -> Option<u8>
 #[inline]
 pub fn parse_rfc3339(s: &[u8]) -> Option<DateTime>
     ensures {
-        elim result [
-            | None ↦ ⊤
-            | Some dt ↦ (dt.year ≤ 9999) × (ValidMonth dt.month) × (ValidDay dt.day) × (ValidClock dt.hour dt.minute dt.second)
+        elim (parse_rfc3339_ok_spec s.now) [
+            | false ↦ result ≡ None
+            | true ↦ (result ≢ None)
+                × ((dt : DateTime) → result ≡ Some dt →
+                    (dt.year ≡ parse_rfc3339_year s.now)
+                    × (dt.month ≡ parse_rfc3339_month s.now)
+                    × (dt.day ≡ parse_rfc3339_day s.now)
+                    × (dt.hour ≡ parse_rfc3339_hour s.now)
+                    × (dt.minute ≡ parse_rfc3339_minute s.now)
+                    × (dt.second ≡ parse_rfc3339_second s.now)
+                    × (dt.year ≤ 9999)
+                    × (ValidMonth dt.month)
+                    × (ValidDay dt.day)
+                    × (ValidClock dt.hour dt.minute dt.second))
         ]
     }
 {
