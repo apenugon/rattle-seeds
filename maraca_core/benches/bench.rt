@@ -1,0 +1,313 @@
+#![targets("x86_64-linux")]
+
+use maraca_core::{
+    assign_parallel_waves, classify_contract_change, evaluate_dep_trust, evaluate_lock_entry,
+    is_monotone_step_plan, is_safe_rel_path, is_valid_pkg_name, is_valid_sha256_hex,
+    lock_drift_blocks_build, parse_subcommand, plan_crate_steps, step_rank,
+    subcommand_enforces_policy, subcommand_needs_toolchain, topo_order_dag, BuildStep,
+    ContractVerdict, LockVerdict, TrustLevel,
+};
+use std::time::Instant;
+
+const ITERS_PARSE_SUBCMD: u64 = 200000;
+const ITERS_PKG_NAME: u64 = 100000;
+const ITERS_SAFE_PATH: u64 = 100000;
+const ITERS_SHA256: u64 = 100000;
+const ITERS_STEP_RANK: u64 = 100000;
+const ITERS_PLAN_STEPS: u64 = 50000;
+const ITERS_MONOTONE: u64 = 50000;
+const ITERS_TRUST_EVAL: u64 = 100000;
+const ITERS_LOCK_ENTRY: u64 = 100000;
+const ITERS_TOPO_DAG: u64 = 50000;
+const ITERS_WAVES: u64 = 25000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_subcommand() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARSE_SUBCMD {
+        let cmd: &[u8] = match i % 5 {
+            0 => b"build",
+            1 => b"shake",
+            2 => b"test",
+            3 => b"add",
+            _ => b"verify",
+        };
+        match parse_subcommand(cmd) {
+            Some(_) => acc = acc.wrapping_add(1),
+            None => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_subcommand", ns, ITERS_PARSE_SUBCMD);
+}
+
+#[unconfined]
+fn bench_is_valid_pkg_name() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PKG_NAME {
+        let name: &[u8] = match i % 4 {
+            0 => b"maraca_core",
+            1 => b"varint",
+            2 => b"ulid_bench",
+            _ => b"x",
+        };
+        if is_valid_pkg_name(name) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_valid_pkg_name", ns, ITERS_PKG_NAME);
+}
+
+#[unconfined]
+fn bench_is_safe_rel_path() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SAFE_PATH {
+        let path: &[u8] = match i % 5 {
+            0 => b"src/lib.rt",
+            1 => b"crates/core/maraca.toml",
+            2 => b"benches/bench.rt",
+            3 => b"tests/integration.rs",
+            _ => b"../escape",
+        };
+        if is_safe_rel_path(path) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_safe_rel_path", ns, ITERS_SAFE_PATH);
+}
+
+#[unconfined]
+fn bench_is_valid_sha256_hex() {
+    let valid = b"f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_SHA256 {
+        if is_valid_sha256_hex(valid) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_valid_sha256_hex", ns, ITERS_SHA256);
+}
+
+#[unconfined]
+fn bench_step_rank() {
+    let steps = [
+        BuildStep::PurgeStaleCache,
+        BuildStep::Interface,
+        BuildStep::Contracts,
+        BuildStep::Bodies,
+        BuildStep::Theorem,
+        BuildStep::Object,
+        BuildStep::Link,
+        BuildStep::Verdict,
+        BuildStep::Test,
+        BuildStep::CoreRecheck,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_STEP_RANK {
+        let idx = (i % 10) as usize;
+        let step = steps[idx];
+        acc = acc.wrapping_add(step_rank(step) as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("step_rank", ns, ITERS_STEP_RANK);
+}
+
+#[unconfined]
+fn bench_plan_crate_steps() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PLAN_STEPS {
+        let is_bin = (i & 1) == 0;
+        let proved = (i & 2) != 0;
+        let run_tests = (i & 4) != 0;
+        let cache_stale = (i & 8) != 0;
+        let recheck_core = (i & 16) != 0;
+        let steps = plan_crate_steps(is_bin, proved, run_tests, cache_stale, recheck_core);
+        acc = acc.wrapping_add(steps.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("plan_crate_steps", ns, ITERS_PLAN_STEPS);
+}
+
+#[unconfined]
+fn bench_is_monotone_step_plan() {
+    let steps = vec![
+        BuildStep::Interface,
+        BuildStep::Bodies,
+        BuildStep::Object,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_MONOTONE {
+        if is_monotone_step_plan(steps.as_slice()) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_monotone_step_plan", ns, ITERS_MONOTONE);
+}
+
+#[unconfined]
+fn bench_evaluate_dep_trust() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_TRUST_EVAL {
+        let level = match i % 6 {
+            0 => TrustLevel::Strict,
+            1 => TrustLevel::FullSpec,
+            2 => TrustLevel::FullFunctional,
+            3 => TrustLevel::UsedFunctional,
+            4 => TrustLevel::Proved,
+            _ => TrustLevel::Permissive,
+        };
+        let proved = (i & 1) == 0;
+        let result = evaluate_dep_trust(
+            level, proved, 0, 0, 0, 0, 0, 0, 0, 37, 37, 37, 0,
+        );
+        if result {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("evaluate_dep_trust", ns, ITERS_TRUST_EVAL);
+}
+
+#[unconfined]
+fn bench_evaluate_lock_entry() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_LOCK_ENTRY {
+        let version_matches = (i & 1) == 0;
+        let source_matches = (i & 2) != 0;
+        let checksum_matches = (i & 4) != 0;
+        let compiler_matches = (i & 8) != 0;
+        let proved = (i & 16) != 0;
+        let result = evaluate_lock_entry(
+            version_matches,
+            source_matches,
+            checksum_matches,
+            compiler_matches,
+            proved,
+            0,
+            0,
+        );
+        match result {
+            LockVerdict::Match => acc = acc.wrapping_add(1),
+            LockVerdict::VersionDrift => acc = acc.wrapping_add(2),
+            LockVerdict::SourceDrift => acc = acc.wrapping_add(3),
+            LockVerdict::ChecksumDrift => acc = acc.wrapping_add(4),
+            LockVerdict::CompilerDrift => acc = acc.wrapping_add(5),
+            LockVerdict::ProofRegression => acc = acc.wrapping_add(6),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("evaluate_lock_entry", ns, ITERS_LOCK_ENTRY);
+}
+
+#[unconfined]
+fn bench_topo_order_dag() {
+    let deps: Vec<usize> = vec![0, 0, 1, 2];
+    let dependents: Vec<usize> = vec![1, 2, 3, 3];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_TOPO_DAG {
+        match topo_order_dag(4, deps.as_slice(), dependents.as_slice()) {
+            Some(order) => {
+                for &node in order.as_slice() {
+                    acc = acc.wrapping_add(node as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("topo_order_dag", ns, ITERS_TOPO_DAG);
+}
+
+#[unconfined]
+fn bench_assign_parallel_waves() {
+    let deps: Vec<usize> = vec![0, 0, 1, 2];
+    let dependents: Vec<usize> = vec![1, 2, 3, 3];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_WAVES {
+        match assign_parallel_waves(4, deps.as_slice(), dependents.as_slice()) {
+            Some(waves) => {
+                for &wave in waves.as_slice() {
+                    acc = acc.wrapping_add(wave as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("assign_parallel_waves", ns, ITERS_WAVES);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_subcommand();
+    bench_is_valid_pkg_name();
+    bench_is_safe_rel_path();
+    bench_is_valid_sha256_hex();
+    bench_step_rank();
+    bench_plan_crate_steps();
+    bench_is_monotone_step_plan();
+    bench_evaluate_dep_trust();
+    bench_evaluate_lock_entry();
+    bench_topo_order_dag();
+    bench_assign_parallel_waves();
+}

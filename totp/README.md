@@ -6,10 +6,11 @@ Every public function is `#[total]`, zero `unsafe`, zero axioms, zero proof hole
 
 ## Verification Certificate
 
+- **Version:** `0.1.0`
 - **Spec compliance:** `7/7 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
-- **Verified Together:** Composes end-to-end on formally verified `hmac v0.4.0` + `sha256 v0.4.0`
+- **Verified Together (3):** Composes end-to-end on formally verified `hmac v0.4.0` + `sha256 v0.4.0` (2 deps + self = 3 verified seeds)
 - **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
-- **Tests:** All 6 official **RFC 6238 Appendix B** HMAC-SHA256 test vectors + skew-window verification.
+- **Tests:** 2 test functions covering all 6 official **RFC 6238 Appendix B** HMAC-SHA256 vectors (T = 59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000) + skew-window verification.
 
 ## What Is Mathematically Proved (`specs/Lib.antt`)
 
@@ -25,9 +26,15 @@ Every public function is `#[total]`, zero `unsafe`, zero axioms, zero proof hole
 
 ## Usage
 
+Current version `0.1.0`. Exact `maraca.toml` dependency snippet (including totp's own composition deps):
+
 ```toml
 [dependencies]
 totp = "^0.1.0"
+
+# totp's own maraca.toml:
+hmac = "^0.4.0"
+sha256 = "^0.4.0"
 ```
 
 ```rust

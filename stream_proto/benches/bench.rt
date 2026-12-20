@@ -1,0 +1,210 @@
+#![targets("x86_64-linux")]
+
+use stream_proto::{decode_grpc_frame, decode_ndjson_line, decode_sse_event, decode_ws_frame, encode_grpc_frame,
+    encode_ndjson_line, encode_sse_event, encode_ws_frame, DecodeResult, WsOpcode};
+use std::time::Instant;
+
+const ITERS_WS_ENCODE: u64 = 100000;
+const ITERS_WS_DECODE: u64 = 100000;
+const ITERS_SSE_ENCODE: u64 = 50000;
+const ITERS_SSE_DECODE: u64 = 50000;
+const ITERS_GRPC_ENCODE: u64 = 200000;
+const ITERS_GRPC_DECODE: u64 = 200000;
+const ITERS_NDJSON_ENCODE: u64 = 200000;
+const ITERS_NDJSON_DECODE: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_ws_frame() {
+    let payload = b"hello world, this is a websocket payload";
+    let key = [0x37, 0xFA, 0x21, 0x3D];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_WS_ENCODE {
+        let mut buf = payload.to_vec();
+        buf[0] = (i & 0xff) as u8;
+        let fin = i & 1 == 0;
+        let frame = encode_ws_frame(fin, WsOpcode::Binary, Some(&key), buf.as_slice());
+        acc = acc.wrapping_add(frame[0] as u64).wrapping_add(frame[frame.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_ws_frame", ns, ITERS_WS_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode_ws_frame() {
+    let payload = b"hello world, this is a websocket payload";
+    let key = [0x37, 0xFA, 0x21, 0x3D];
+    let frame = encode_ws_frame(true, WsOpcode::Binary, Some(&key), payload);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_WS_DECODE {
+        let mut buf = frame.clone();
+        buf[1] = (i & 0x7f) as u8;
+        match decode_ws_frame(buf.as_slice(), 4096) {
+            Some((_fin, _op, _mask, _decoded, consumed)) => {
+                acc = acc.wrapping_add(consumed as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_ws_frame", ns, ITERS_WS_DECODE);
+}
+
+#[unconfined]
+fn bench_encode_sse_event() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SSE_ENCODE {
+        let retry = if i & 1 == 0 { Some(3000 + i) } else { None };
+        match encode_sse_event("msg", "1", retry, "hello from sse") {
+            Ok(s) => {
+                let bytes = s.as_bytes();
+                acc = acc.wrapping_add(bytes[0] as u64).wrapping_add(bytes[bytes.len() - 1] as u64);
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_sse_event", ns, ITERS_SSE_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode_sse_event() {
+    let buf = b"event: msg\nid: 42\ndata: hello from sse\n\n";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SSE_DECODE {
+        let mut b = buf.to_vec();
+        b[11] = (i & 0x7f) as u8;
+        match decode_sse_event(b.as_slice()) {
+            DecodeResult::Complete { consumed, .. } => {
+                acc = acc.wrapping_add(consumed as u64);
+            }
+            DecodeResult::Incomplete => acc = acc.wrapping_add(1),
+            DecodeResult::Invalid => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_sse_event", ns, ITERS_SSE_DECODE);
+}
+
+#[unconfined]
+fn bench_encode_grpc_frame() {
+    let payload = b"gRPC length-prefixed message body";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_GRPC_ENCODE {
+        let compressed = i & 1 == 0;
+        let frame = encode_grpc_frame(compressed, payload);
+        acc = acc.wrapping_add(frame[0] as u64).wrapping_add(frame[frame.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_grpc_frame", ns, ITERS_GRPC_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode_grpc_frame() {
+    let payload = b"gRPC length-prefixed message body";
+    let frame = encode_grpc_frame(false, payload);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_GRPC_DECODE {
+        let mut buf = frame.clone();
+        buf[5] = (i & 0xff) as u8;
+        match decode_grpc_frame(buf.as_slice(), 4096) {
+            Some((_compressed, _decoded, consumed)) => {
+                acc = acc.wrapping_add(consumed as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_grpc_frame", ns, ITERS_GRPC_DECODE);
+}
+
+#[unconfined]
+fn bench_encode_ndjson_line() {
+    let payload = b"{\"key\": \"value\", \"count\": 12345}";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NDJSON_ENCODE {
+        let mut buf = payload.to_vec();
+        buf[1] = (i & 0x7f) as u8;
+        match encode_ndjson_line(buf.as_slice()) {
+            Ok(line) => {
+                acc = acc.wrapping_add(line[0] as u64).wrapping_add(line[line.len() - 1] as u64);
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_ndjson_line", ns, ITERS_NDJSON_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode_ndjson_line() {
+    let encoded = encode_ndjson_line(b"{\"key\": \"value\", \"count\": 12345}").unwrap();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_NDJSON_DECODE {
+        let mut buf = encoded.clone();
+        buf[0] = (i & 0x7f) as u8;
+        match decode_ndjson_line(buf.as_slice(), 4096) {
+            Some((_content, consumed)) => {
+                acc = acc.wrapping_add(consumed as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_ndjson_line", ns, ITERS_NDJSON_DECODE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_ws_frame();
+    bench_decode_ws_frame();
+    bench_encode_sse_event();
+    bench_decode_sse_event();
+    bench_encode_grpc_frame();
+    bench_decode_grpc_frame();
+    bench_encode_ndjson_line();
+    bench_decode_ndjson_line();
+}

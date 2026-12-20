@@ -1,0 +1,210 @@
+#![targets("x86_64-linux")]
+
+use http_server::{
+    format_response, is_serveable, match_route, parse_request_head, sanitize_static_path,
+    status_reason, validate_framing, RouteSegment,
+};
+use std::string::String;
+use std::vec::Vec;
+use std::time::Instant;
+
+const ITERS_PARSE_HEAD: u64 = 100000;
+const ITERS_FORMAT_RESPONSE: u64 = 50000;
+const ITERS_SANITIZE: u64 = 100000;
+const ITERS_MATCH_ROUTE: u64 = 50000;
+const ITERS_VALIDATE_FRAMING: u64 = 100000;
+const ITERS_STATUS_REASON: u64 = 200000;
+const ITERS_SERVEABLE: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_parse_request_head() {
+    let raw = b"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE_HEAD {
+        match parse_request_head(raw) {
+            Ok(head) => {
+                acc = acc.wrapping_add(head.method as u64).wrapping_add(head.headers.len() as u64);
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("parse_request_head", ns, ITERS_PARSE_HEAD);
+}
+
+#[unconfined]
+fn bench_format_response() {
+    let headers: Vec<(String, String)> = vec![
+        (String::from("Content-Type"), String::from("text/plain")),
+        (String::from("X-Frame-Options"), String::from("DENY")),
+    ];
+    let body = b"Hello, World!";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_FORMAT_RESPONSE {
+        match format_response(200, headers.as_slice(), body) {
+            Ok(w) => {
+                if w.len() > 0 {
+                    acc = acc.wrapping_add(w[0] as u64).wrapping_add(w[w.len() - 1] as u64);
+                }
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("format_response", ns, ITERS_FORMAT_RESPONSE);
+}
+
+#[unconfined]
+fn bench_sanitize_static_path() {
+    let paths: [&str; 5] = [
+        "/api/users/42",
+        "/static/js/main.js",
+        "/a/b/c",
+        "/api/../admin",
+        "/./path/to/file",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SANITIZE {
+        let idx = (i % 5) as usize;
+        let path = paths[idx];
+        match sanitize_static_path(path) {
+            Ok(s) => {
+                let b = s.as_bytes();
+                if b.len() > 0 {
+                    acc = acc.wrapping_add(b[0] as u64);
+                }
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("sanitize_static_path", ns, ITERS_SANITIZE);
+}
+
+#[unconfined]
+fn bench_match_route() {
+    let pat = vec![
+        RouteSegment::Literal(String::from("api")),
+        RouteSegment::Param(String::from("id")),
+    ];
+    let path = "/api/42";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_MATCH_ROUTE {
+        match match_route(pat.as_slice(), path) {
+            Some(params) => {
+                for (name, value) in params.as_slice() {
+                    acc = acc.wrapping_add(name.len() as u64).wrapping_add(value.len() as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("match_route", ns, ITERS_MATCH_ROUTE);
+}
+
+#[unconfined]
+fn bench_validate_framing() {
+    let headers: Vec<(String, String)> = vec![
+        (String::from("Content-Length"), String::from("1024")),
+        (String::from("Content-Type"), String::from("application/json")),
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_VALIDATE_FRAMING {
+        match validate_framing(headers.as_slice(), 8 * 1024 * 1024) {
+            Ok(_) => acc = acc.wrapping_add(1),
+            Err(_) => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("validate_framing", ns, ITERS_VALIDATE_FRAMING);
+}
+
+#[unconfined]
+fn bench_status_reason() {
+    let codes: [u16; 8] = [200, 404, 500, 301, 400, 401, 403, 429];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_STATUS_REASON {
+        let idx = (i % 8) as usize;
+        let code = codes[idx];
+        let reason = status_reason(code);
+        let b = reason.as_bytes();
+        if b.len() > 0 {
+            acc = acc.wrapping_add(b[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("status_reason", ns, ITERS_STATUS_REASON);
+}
+
+#[unconfined]
+fn bench_is_serveable() {
+    let paths: [&str; 5] = [
+        "/api/users",
+        "/static/file.js",
+        "/../etc/passwd",
+        "/a\\b",
+        "/api/v1/data",
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SERVEABLE {
+        let idx = (i % 5) as usize;
+        let path = paths[idx];
+        if is_serveable(path) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("is_serveable", ns, ITERS_SERVEABLE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_parse_request_head();
+    bench_format_response();
+    bench_sanitize_static_path();
+    bench_match_route();
+    bench_validate_framing();
+    bench_status_reason();
+    bench_is_serveable();
+}

@@ -6,8 +6,8 @@ Every single public function is `#[total]`, zero `unsafe`, zero axioms, zero pro
 
 ## Verification Certificate
 
-- **Spec compliance:** `11/11 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
-- **Verified Together (4):** Composes formally verified `sha256`, `blake3`, and `keccak256` end-to-end across crate boundaries
+- **Version:** `0.2.0` — **Spec compliance:** `11/11 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
+- **Verified Together (4):** Composes formally verified `sha256 v0.4.0`, `blake3 v0.2.1`, and `keccak256 v0.1.0` end-to-end across crate boundaries (3 deps + self = 4 verified seeds)
 - **Proof-level mutation testing:** `15/15 mutants killed (100.0%)` via `maraca shake --mutate`
 
 ## What Is Mathematically Proved (`specs/Lib.antt`)
@@ -28,9 +28,16 @@ Every single public function is `#[total]`, zero `unsafe`, zero axioms, zero pro
 
 ## Usage
 
+Current version `0.2.0`. Exact `maraca.toml` dependency snippet (including the transitive `Verified Together` composition):
+
 ```toml
 [dependencies]
 merkle = "^0.2.0"
+
+# merkle's own maraca.toml:
+sha256 = "^0.4.0"
+blake3 = "^0.2.1"
+keccak256 = "^0.1.0"
 ```
 
 ```rust

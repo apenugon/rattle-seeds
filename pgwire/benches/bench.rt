@@ -1,0 +1,346 @@
+#![targets("x86_64-linux")]
+
+use pgwire::{
+    base64_decode, base64_encode, decode_backend_frame, decode_data_row, decode_error_response,
+    encode_query, encode_startup, scram_client_first, scram_client_proof, scram_salted_password,
+    scram_verify_signature, validate_row, validate_schema, quote_ident, quote_literal, PgOid, PgValue,
+    ColumnDef, TableSchema, INT4, TEXT,
+};
+use std::string::String;
+use std::vec::Vec;
+use std::time::Instant;
+
+const ITERS_ENCODE_STARTUP: u64 = 100000;
+const ITERS_ENCODE_QUERY: u64 = 200000;
+const ITERS_DECODE_FRAME: u64 = 200000;
+const ITERS_DECODE_ROW: u64 = 50000;
+const ITERS_DECODE_ERROR: u64 = 100000;
+const ITERS_QUOTE_IDENT: u64 = 100000;
+const ITERS_QUOTE_LITERAL: u64 = 100000;
+const ITERS_SCRAM_FIRST: u64 = 50000;
+const ITERS_SCRAM_SALTED: u64 = 10000;
+const ITERS_BASE64_ENCODE: u64 = 100000;
+const ITERS_BASE64_DECODE: u64 = 100000;
+const ITERS_VALIDATE_SCHEMA: u64 = 50000;
+const ITERS_VALIDATE_ROW: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_startup() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_STARTUP {
+        let user = "alice";
+        let db = "mydb";
+        let msg = encode_startup(user, db);
+        acc = acc.wrapping_add(msg.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_startup", ns, ITERS_ENCODE_STARTUP);
+}
+
+#[unconfined]
+fn bench_encode_query() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_QUERY {
+        let query = match i % 3 {
+            0 => "SELECT 1",
+            1 => "SELECT * FROM users WHERE id = $1",
+            _ => "INSERT INTO logs VALUES ($1, $2)",
+        };
+        let msg = encode_query(query);
+        acc = acc.wrapping_add(msg.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_query", ns, ITERS_ENCODE_QUERY);
+}
+
+#[unconfined]
+fn bench_decode_backend_frame() {
+    let buf: Vec<u8> = vec![b'Z', 0, 0, 0, 5, b'I'];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DECODE_FRAME {
+        match decode_backend_frame(buf.as_slice()) {
+            Some((tag, len)) => {
+                acc = acc.wrapping_add(tag as u64).wrapping_add(len as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_backend_frame", ns, ITERS_DECODE_FRAME);
+}
+
+#[unconfined]
+fn bench_decode_data_row() {
+    let row_buf: Vec<u8> = vec![
+        b'D', 0, 0, 0, 17,
+        0, 2,
+        0, 0, 0, 3, b'a', b'b', b'c',
+        0xFF, 0xFF, 0xFF, 0xFF,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DECODE_ROW {
+        match decode_data_row(row_buf.as_slice(), 0) {
+            Some((count, cols)) => {
+                acc = acc.wrapping_add(count as u64);
+                for col in cols.as_slice() {
+                    if col.is_some() {
+                        acc = acc.wrapping_add(1);
+                    }
+                }
+            }
+            None => acc = acc.wrapping_add(2),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_data_row", ns, ITERS_DECODE_ROW);
+}
+
+#[unconfined]
+fn bench_decode_error_response() {
+    let err_buf: Vec<u8> = vec![
+        b'E', 0, 0, 0, 18,
+        b'S', b'E', b'R', b'R', 0,
+        b'M', b'b', b'o', b'o', b'm', 0,
+        0,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_DECODE_ERROR {
+        match decode_error_response(err_buf.as_slice()) {
+            Some(msg) => {
+                if msg.len() > 0 {
+                    acc = acc.wrapping_add(msg[0] as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_error_response", ns, ITERS_DECODE_ERROR);
+}
+
+#[unconfined]
+fn bench_quote_ident() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_QUOTE_IDENT {
+        let ident = match i % 4 {
+            0 => "table_name",
+            1 => "col\"umn",
+            2 => "simple",
+            _ => "a\\b",
+        };
+        match quote_ident(ident) {
+            Ok(q) => {
+                let b = q.as_bytes();
+                if b.len() > 0 {
+                    acc = acc.wrapping_add(b[0] as u64).wrapping_add(b.len() as u64);
+                }
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("quote_ident", ns, ITERS_QUOTE_IDENT);
+}
+
+#[unconfined]
+fn bench_quote_literal() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_QUOTE_LITERAL {
+        let literal = match i % 4 {
+            0 => "hello",
+            1 => "'; DROP TABLE t; --",
+            2 => "normal text",
+            _ => "a\\b",
+        };
+        match quote_literal(literal) {
+            Ok(q) => {
+                let b = q.as_bytes();
+                if b.len() > 0 {
+                    acc = acc.wrapping_add(b[0] as u64).wrapping_add(b.len() as u64);
+                }
+            }
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("quote_literal", ns, ITERS_QUOTE_LITERAL);
+}
+
+#[unconfined]
+fn bench_scram_client_first() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_SCRAM_FIRST {
+        let cf = scram_client_first("alice", "rOprNGfwEbeRWgbNEkqO");
+        let b = cf.as_bytes();
+        if b.len() > 0 {
+            acc = acc.wrapping_add(b[0] as u64).wrapping_add(b.len() as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("scram_client_first", ns, ITERS_SCRAM_FIRST);
+}
+
+#[unconfined]
+fn bench_scram_salted_password() {
+    let salt = b"salt";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_SCRAM_SALTED {
+        let sp = scram_salted_password("pencil", salt, 4);
+        if sp.len() > 0 {
+            acc = acc.wrapping_add(sp[0] as u64).wrapping_add(sp[sp.len() - 1] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("scram_salted_password", ns, ITERS_SCRAM_SALTED);
+}
+
+#[unconfined]
+fn bench_base64_encode() {
+    let data = b"hello";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_BASE64_ENCODE {
+        let encoded = base64_encode(data);
+        let b = encoded.as_bytes();
+        if b.len() > 0 {
+            acc = acc.wrapping_add(b[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_encode", ns, ITERS_BASE64_ENCODE);
+}
+
+#[unconfined]
+fn bench_base64_decode() {
+    let encoded = base64_encode(b"hello");
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_BASE64_DECODE {
+        match base64_decode(encoded.as_str()) {
+            Some(decoded) => {
+                if decoded.len() > 0 {
+                    acc = acc.wrapping_add(decoded[0] as u64);
+                }
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_decode", ns, ITERS_BASE64_DECODE);
+}
+
+#[unconfined]
+fn bench_validate_schema() {
+    let schema = TableSchema {
+        columns: vec![
+            ColumnDef { name: String::from("id"), oid: INT4, not_null: true },
+            ColumnDef { name: String::from("name"), oid: TEXT, not_null: false },
+        ],
+    };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_VALIDATE_SCHEMA {
+        if validate_schema(&schema) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("validate_schema", ns, ITERS_VALIDATE_SCHEMA);
+}
+
+#[unconfined]
+fn bench_validate_row() {
+    let schema = TableSchema {
+        columns: vec![
+            ColumnDef { name: String::from("id"), oid: INT4, not_null: true },
+            ColumnDef { name: String::from("name"), oid: TEXT, not_null: false },
+        ],
+    };
+    let row: Vec<Option<Vec<u8>>> = vec![Some(vec![0, 0, 0, 1]), None];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_VALIDATE_ROW {
+        if validate_row(&schema, row.as_slice()) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("validate_row", ns, ITERS_VALIDATE_ROW);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_startup();
+    bench_encode_query();
+    bench_decode_backend_frame();
+    bench_decode_data_row();
+    bench_decode_error_response();
+    bench_quote_ident();
+    bench_quote_literal();
+    bench_scram_client_first();
+    bench_scram_salted_password();
+    bench_base64_encode();
+    bench_base64_decode();
+    bench_validate_schema();
+    bench_validate_row();
+}

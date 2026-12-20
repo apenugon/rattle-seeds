@@ -4,6 +4,7 @@
 
 ## Verification Certificate
 
+- **Version:** `0.1.0` (zero dependencies)
 - **Spec compliance:** `7/7 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
 - **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
 - **Strictness:** Rejects overlong sequences (`C0 80`, `E0 80 80`, `F0 80 80 80`), UTF-16 surrogates (`ED A0 80`..`ED BF BF`), codepoints `> U+10FFFF` (`F4 90 80 80`, `F5..`), truncated sequences, and bare continuation bytes (`80..BF`).
@@ -21,6 +22,8 @@
 | `is_valid_utf8(bs) -> bool` | `result ≡ valid_utf8_spec bs.now` (exact whole-buffer RFC 3629 validity) |
 
 ## Usage
+
+Current version `0.1.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
 
 ```toml
 [dependencies]

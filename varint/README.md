@@ -4,6 +4,7 @@
 
 ## Verification Certificate
 
+- **Version:** `0.1.0` (zero dependencies)
 - **Spec compliance:** `7/7 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
 - **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
 - **Strictness:** Rejects empty input, truncated continuation bytes, >10-byte streams, and 10th-byte `u64` overflow (`payload > 1`).
@@ -21,6 +22,8 @@
 | `decode_i64(bs) -> Option<(i64, usize)>` | `result ≡ decode_i64_spec bs.now` (LEB128 + ZigZag) |
 
 ## Usage
+
+Current version `0.1.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
 
 ```toml
 [dependencies]

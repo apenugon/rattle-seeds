@@ -1,0 +1,183 @@
+#![targets("x86_64-linux")]
+
+use proptest_rt::{
+    shrink_i64, shrink_step_u64, shrink_u64, shrink_vec_u64, FaultDecision, FaultInjector,
+    FaultKind, FaultPolicy, PartitionTable, RngState,
+};
+use std::time::Instant;
+
+const ITERS_NEXT_U64: u64 = 1000000;
+const ITERS_GEN_RANGE: u64 = 500000;
+const ITERS_SHRINK_U64: u64 = 100000;
+const ITERS_SHRINK_I64: u64 = 100000;
+const ITERS_SHRINK_VEC: u64 = 50000;
+const ITERS_SHRINK_STEP: u64 = 500000;
+const ITERS_DECIDE_FAULT: u64 = 500000;
+const ITERS_PARTITION_OPS: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_next_u64() {
+    let mut rng = RngState::new(0x5EED_1234_ABCD);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _i in 0..ITERS_NEXT_U64 {
+        acc = acc.wrapping_add(rng.next_u64());
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("next_u64", ns, ITERS_NEXT_U64);
+}
+
+#[unconfined]
+fn bench_gen_range_u64() {
+    let mut rng = RngState::new(0xDEAD_BEEF);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_GEN_RANGE {
+        let hi = 1000 + (i % 1000);
+        acc = acc.wrapping_add(rng.gen_range_u64(0, hi));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("gen_range_u64", ns, ITERS_GEN_RANGE);
+}
+
+#[unconfined]
+fn bench_shrink_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SHRINK_U64 {
+        let val = 1u64.wrapping_mul(i).wrapping_add(1_000_000);
+        let candidates = shrink_u64(val, 0);
+        acc = acc.wrapping_add(candidates.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("shrink_u64", ns, ITERS_SHRINK_U64);
+}
+
+#[unconfined]
+fn bench_shrink_i64() {
+    let mut acc: i64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SHRINK_I64 {
+        let candidates = shrink_i64(i as i64 + 1);
+        acc = acc.wrapping_add(candidates.len() as i64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == i64::MAX {
+        println!("never {}", acc);
+    }
+    print_bench("shrink_i64", ns, ITERS_SHRINK_I64);
+}
+
+#[unconfined]
+fn bench_shrink_vec_u64() {
+    let xs = [1u64, 2, 3, 4, 5, 6, 7, 8];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _i in 0..ITERS_SHRINK_VEC {
+        let candidates = shrink_vec_u64(&xs);
+        acc = acc.wrapping_add(candidates.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("shrink_vec_u64", ns, ITERS_SHRINK_VEC);
+}
+
+#[unconfined]
+fn bench_shrink_step_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_SHRINK_STEP {
+        match shrink_step_u64(1_000_000 + i, 0) {
+            Some(next) => acc = acc.wrapping_add(next),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("shrink_step_u64", ns, ITERS_SHRINK_STEP);
+}
+
+#[unconfined]
+fn bench_decide_fault() {
+    let policy = FaultPolicy {
+        rate_ppm: 500_000,
+        max_faults: 0xFFFF_FFFF_FFFF_FFFF,
+        fault_kind: FaultKind::CorruptByte,
+    };
+    let mut injector = FaultInjector::new(policy);
+    let mut rng = RngState::new(4242);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECIDE_FAULT {
+        match injector.decide_fault(&mut rng, i) {
+            FaultDecision::Inject(_) => acc = acc.wrapping_add(2),
+            FaultDecision::Pass => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("decide_fault", ns, ITERS_DECIDE_FAULT);
+}
+
+#[unconfined]
+fn bench_partition_ops() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_PARTITION_OPS {
+        let a = (i % 8) as usize;
+        let b = ((i / 8) % 8) as usize;
+        let mut table = PartitionTable::new(8);
+        table.isolate_node(a, b);
+        if table.is_partitioned(a, b) {
+            acc = acc.wrapping_add(1);
+        }
+        table.heal_node(a, b);
+        if table.is_partitioned(a, b) {
+            acc = acc.wrapping_add(2);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+    print_bench("partition_ops", ns, ITERS_PARTITION_OPS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_next_u64();
+    bench_gen_range_u64();
+    bench_shrink_u64();
+    bench_shrink_i64();
+    bench_shrink_vec_u64();
+    bench_shrink_step_u64();
+    bench_decide_fault();
+    bench_partition_ops();
+}

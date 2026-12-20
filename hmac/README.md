@@ -17,10 +17,10 @@ maraca add hmac
 | `ct_xor_byte` | `(u8, u8) -> u8` | constant-time XOR |
 | `hkdf_extract` | `(salt, ikm) -> [u8;32]` | empty salt ⇒ 32 zero bytes |
 | `hkdf_expand` | `(prk, info, len) -> Option<[u8]>` | `ValidHkdfLen` (`len ≤ 8160`) |
-| `hkdf_label_len` | `(label, ctx) -> usize` | `≡ 2 + 1 + 6 + len(label) + 1 + len(ctx)` |
+| `hkdf_label_len` | `(label_len, ctx_len) -> usize` | `≡ 2 + 1 + 6 + label_len + 1 + ctx_len` |
 | `hkdf_expand_label` | TLS 1.3 labeled expand | auto `"tls13 "` prefix; label ≤ 249, ctx ≤ 255 |
 | `derive_secret` | TLS 1.3 `Derive-Secret` | built on verified labeled expand |
-| `hkdf_expand_label_32` / `hkdf_expand_label_12` | typed TLS outputs | `IvLen` (`n ≡ 12`) for IVs |
+| `hkdf_expand_label_32` / `hkdf_expand_label_12` | typed TLS outputs | `HashLen` (`n ≡ 32`) / `IvLen` (`n ≡ 12`) for IVs |
 | `encode_u16_be` / `ct_diff_bytes` / `ct_eq_32` | wire/compare helpers | `be_u16_hi/lo`; `≡ ct_diff_fold`; `≡ ct_eq_spec` |
 
 ## Formal Verification Guarantees
@@ -29,6 +29,20 @@ maraca add hmac
 - Constant-time comparison is proven, not assumed: `ct_eq_32 ≡ ct_eq_spec` via the folding relation.
 - Test vectors: RFC 4231 (HMAC TC1/2/6), RFC 5869 A.1 (HKDF TC1), RFC 8448 (TLS 1.3 Early Secret).
 - **100% of public functions functionally verified — 0 axioms, 0 proof holes.**
+
+## Version & Dependencies
+
+Current version `0.4.0`. Exact `maraca.toml` dependency snippet:
+
+```toml
+[dependencies]
+hmac = "^0.4.0"
+
+[dependencies] # of hmac itself:
+sha256 = "^0.4.0"
+```
+
+**Verified Together (2):** composes end-to-end on the 100% `full_spec` verified [`sha256`](https://maraca.dev/#/seed/sha256) (`^0.4.0`) seed — the hash core inherits its proofs.
 
 ## Performance & Implementation Highlights
 

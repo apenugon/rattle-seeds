@@ -1,0 +1,176 @@
+#![targets("x86_64-linux")]
+
+use ulid::{build_ulid, crockford_decode, crockford_encode, decode_ulid, encode_ulid, increment_monotonic, timestamp_ms};
+use std::time::Instant;
+
+const ITERS_CROCKFORD_ENC: u64 = 500000;
+const ITERS_CROCKFORD_DEC: u64 = 500000;
+const ITERS_BUILD_ULID: u64 = 200000;
+const ITERS_TIMESTAMP: u64 = 300000;
+const ITERS_ENCODE_ULID: u64 = 200000;
+const ITERS_DECODE_ULID: u64 = 200000;
+const ITERS_INCREMENT: u64 = 300000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_crockford_encode() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CROCKFORD_ENC {
+        let v = (i % 32) as u8;
+        match crockford_encode(v) {
+            Some(ch) => acc = acc.wrapping_add(ch as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("crockford_encode", ns, ITERS_CROCKFORD_ENC);
+}
+
+#[unconfined]
+fn bench_crockford_decode() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_CROCKFORD_DEC {
+        let b = match i % 4 {
+            0 => b'A',
+            1 => b'0',
+            2 => b'Z',
+            _ => b'm',
+        };
+        match crockford_decode(b) {
+            Some(v) => acc = acc.wrapping_add(v as u64),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("crockford_decode", ns, ITERS_CROCKFORD_DEC);
+}
+
+#[unconfined]
+fn bench_build_ulid() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_BUILD_ULID {
+        let ts: u64 = 1_766_217_600_000 + i;
+        let rand_hi: u16 = (i % 65536) as u16;
+        let rand_lo: u64 = i.wrapping_mul(2654435761);
+        let u = build_ulid(ts, rand_hi, rand_lo);
+        acc = acc.wrapping_add(u[0] as u64).wrapping_add(u[15] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("build_ulid", ns, ITERS_BUILD_ULID);
+}
+
+#[unconfined]
+fn bench_timestamp_ms() {
+    let u = build_ulid(1_766_217_600_000, 0x0CC3, 0x18C4_DC0C_0C07_398F);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_TIMESTAMP {
+        let mut tmp = u;
+        tmp[0] = (i & 0xff) as u8;
+        acc = acc.wrapping_add(timestamp_ms(&tmp));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("timestamp_ms", ns, ITERS_TIMESTAMP);
+}
+
+#[unconfined]
+fn bench_encode_ulid() {
+    let u = build_ulid(1_766_217_600_000, 0x0CC3, 0x18C4_DC0C_0C07_398F);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_ULID {
+        let mut tmp = u;
+        tmp[0] = (i & 0xff) as u8;
+        let enc = encode_ulid(&tmp);
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[25] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_ulid", ns, ITERS_ENCODE_ULID);
+}
+
+#[unconfined]
+fn bench_decode_ulid() {
+    let u = build_ulid(1_766_217_600_000, 0x0CC3, 0x18C4_DC0C_0C07_398F);
+    let enc = encode_ulid(&u);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECODE_ULID {
+        let mut buf = enc;
+        buf[0] = b'0' + ((i % 10) as u8);
+        match decode_ulid(buf.as_slice()) {
+            Some(decoded) => {
+                acc = acc.wrapping_add(decoded[0] as u64).wrapping_add(decoded[15] as u64);
+            }
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_ulid", ns, ITERS_DECODE_ULID);
+}
+
+#[unconfined]
+fn bench_increment_monotonic() {
+    let mut u = build_ulid(1_700_000_000_000, 0x0000, 0x0000_0000_0000_00FF);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_INCREMENT {
+        match increment_monotonic(&u) {
+            Some(next) => {
+                u = next;
+                acc = acc.wrapping_add(u[6] as u64).wrapping_add(u[15] as u64);
+            }
+            None => {
+                acc = acc.wrapping_add(1);
+                break;
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("increment_monotonic", ns, ITERS_INCREMENT);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_crockford_encode();
+    bench_crockford_decode();
+    bench_build_ulid();
+    bench_timestamp_ms();
+    bench_encode_ulid();
+    bench_decode_ulid();
+    bench_increment_monotonic();
+}

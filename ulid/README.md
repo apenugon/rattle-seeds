@@ -4,6 +4,7 @@
 
 ## Verification Certificate
 
+- **Version:** `0.1.0` (zero dependencies)
 - **Spec compliance:** `7/7 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
 - **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
 - **Strictness:** Official Crockford Base32 (`O/o -> 0`, `I/i/L/l -> 1`, rejects `U/u`), rejects strings above 128-bit max (`7ZZZZZZZZZZZZZZZZZZZZZZZZZ`), and detects 80-bit monotonic overflow without corrupting the 48-bit timestamp.
@@ -21,6 +22,8 @@
 | `increment_monotonic(u) -> Option<[u8; 16]>` | `result ≡ inc_monotonic_spec u.now` (exact 80-bit carry, `None` on overflow) |
 
 ## Usage
+
+Current version `0.1.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
 
 ```toml
 [dependencies]

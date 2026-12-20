@@ -1,0 +1,133 @@
+#![targets("x86_64-linux")]
+
+use varint::{encode_i64, encode_u64, decode_i64, decode_u64, zigzag_decode_i64, zigzag_encode_i64};
+use std::time::Instant;
+
+const ITERS_ZIGZAG_ENC: u64 = 500000;
+const ITERS_ZIGZAG_DEC: u64 = 500000;
+const ITERS_ENCODE_U64: u64 = 200000;
+const ITERS_DECODE_U64: u64 = 300000;
+const ITERS_ENCODE_I64: u64 = 200000;
+const ITERS_DECODE_I64: u64 = 300000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_zigzag_encode() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ZIGZAG_ENC {
+        let n = ((i as i64) % 1000000) - 500000;
+        acc = acc.wrapping_add(zigzag_encode_i64(n));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("zigzag_encode", ns, ITERS_ZIGZAG_ENC);
+}
+
+#[unconfined]
+fn bench_zigzag_decode() {
+    let mut acc: i64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ZIGZAG_DEC {
+        let u = ((i as u64) % 1000000).wrapping_mul(2654435761);
+        acc = acc.wrapping_add(zigzag_decode_i64(u));
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == i64::MIN as i64 {
+        println!("never {}", acc);
+    }
+    print_bench("zigzag_decode", ns, ITERS_ZIGZAG_DEC);
+}
+
+#[unconfined]
+fn bench_encode_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_U64 {
+        let v = ((i as u64) % 1000000).wrapping_mul(2654435761);
+        let enc = encode_u64(v);
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[enc.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_u64", ns, ITERS_ENCODE_U64);
+}
+
+#[unconfined]
+fn bench_decode_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECODE_U64 {
+        let v = ((i as u64) % 100000).wrapping_mul(2654435761);
+        let enc = encode_u64(v);
+        match decode_u64(enc.as_slice()) {
+            Some((dec, _)) => acc = acc.wrapping_add(dec),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_u64", ns, ITERS_DECODE_U64);
+}
+
+#[unconfined]
+fn bench_encode_i64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_I64 {
+        let n = ((i as i64) % 500000) - 250000;
+        let enc = encode_i64(n);
+        acc = acc.wrapping_add(enc[0] as u64).wrapping_add(enc[enc.len() - 1] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_i64", ns, ITERS_ENCODE_I64);
+}
+
+#[unconfined]
+fn bench_decode_i64() {
+    let mut acc: i64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECODE_I64 {
+        let n = ((i as i64) % 50000) - 25000;
+        let enc = encode_i64(n);
+        match decode_i64(enc.as_slice()) {
+            Some((dec, _)) => acc = acc.wrapping_add(dec),
+            None => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == i64::MIN as i64 {
+        println!("never {}", acc);
+    }
+    print_bench("decode_i64", ns, ITERS_DECODE_I64);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_zigzag_encode();
+    bench_zigzag_decode();
+    bench_encode_u64();
+    bench_decode_u64();
+    bench_encode_i64();
+    bench_decode_i64();
+}

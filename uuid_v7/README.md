@@ -4,6 +4,7 @@
 
 ## Verification Certificate
 
+- **Version:** `0.1.0` (zero dependencies)
 - **Spec compliance:** `11/11 full_spec ★` (`0 axioms`, `0 proof holes`, `0 unproved modules`)
 - **Proof-level mutation testing:** `100.0%` mutants killed via `maraca shake --mutate`
 - **Tests:** RFC 9562 Appendix A.6 official UUIDv7 vector (`017f22e2-79b0-7cc3-98c4-dc0c0c07398f`), Nil/Max/v4 round-trips, and strict malformed-input rejection.
@@ -25,6 +26,8 @@
 | `parse_uuid(s) -> Option<[u8; 16]>` | `result ≡ parse_uuid_spec s.now` (strict 36-byte case-insensitive hex parser) |
 
 ## Usage
+
+Current version `0.1.0`. Exact `maraca.toml` dependency snippet (`[dependencies]` is empty — zero deps):
 
 ```toml
 [dependencies]
