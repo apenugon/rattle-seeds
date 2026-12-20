@@ -1,0 +1,439 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Formally verified RFC 3492 IDNA Punycode (Bootstring) encoder & decoder
+//! (`100% full_spec`, `0` axioms, `0` proof holes).
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use std::vec::Vec;
+
+ghost { from Rattle.punycode.specs use BASE, TMIN, TMAX, SKEW, DAMP, INITIAL_BIAS, INITIAL_N, MAX_CODEPOINT, encode_digit_spec, decode_digit_spec, threshold_spec, adapt_loop_spec, adapt_bias_spec, encode_varint_go, encode_varint_spec, all_valid_cp_go, filter_basic_go, min_ge_go, encode_pass_go, encode_outer_go, punycode_encode_spec, find_last_dash_go, all_basic_go, decode_varint_go, insert_at, decode_outer_go, punycode_decode_spec };
+
+/// RFC 3492 §5: encode a base-36 digit (`0..36`) to its lowercase ASCII byte (`a-z`, `0-9`).
+#[total]
+#[inline(always)]
+pub fn encode_digit(d: u32) -> u8
+    requires { d < 36 }
+    ensures { result ≡ encode_digit_spec d }
+{
+    if d < 26 {
+        (97 + d) as u8
+    } else {
+        (48 + (d - 26)) as u8
+    }
+}
+
+/// RFC 3492 §5: decode an ASCII base-36 digit (`a-z`, `A-Z`, `0-9`) into `0..36`, or `None`.
+#[total]
+#[inline(always)]
+pub fn decode_digit(b: u8) -> Option<u32>
+    ensures { (result ≡ decode_digit_spec b) × ((v : ℕ) → result ≡ Some v → v < 36) }
+{
+    if b >= b'a' && b <= b'z' {
+        Some((b - b'a') as u32)
+    } else if b >= b'A' && b <= b'Z' {
+        Some((b - b'A') as u32)
+    } else if b >= b'0' && b <= b'9' {
+        Some((26 + (b - b'0')) as u32)
+    } else {
+        None
+    }
+}
+
+/// RFC 3492 §6.1: compute generalized variable-length threshold clamped to `[1, 26]`.
+#[total]
+#[inline(always)]
+pub fn threshold(k: u32, bias: u32) -> u32
+    requires { bias ≤ 1000000 }
+    requires { k ≤ 1000000 }
+    ensures { (result ≡ threshold_spec k bias) × (1 ≤ result) × (result ≤ 26) }
+{
+    if k <= bias + 1 {
+        1
+    } else if k >= bias + 26 {
+        26
+    } else {
+        k - bias
+    }
+}
+
+/// RFC 3492 §6.1: adapt bias after encoding or decoding a delta.
+#[total]
+#[inline]
+pub fn adapt_bias(delta: u64, num_points: u64, first_time: bool) -> u32
+    requires { delta ≤ 10000000000000 }
+    requires { 1 ≤ num_points }
+    ensures { (result ≡ adapt_bias_spec delta num_points first_time) × (result ≤ 1000) }
+{
+    let d1 = if first_time { delta / 700 } else { delta / 2 };
+    let mut d = d1 + d1 / num_points;
+    let mut k: u64 = 0;
+    let mut fuel: usize = 16;
+    while fuel > 0 {
+        if d <= 455 {
+            break;
+        }
+        d = d / 35;
+        k = k + 36;
+        fuel = fuel - 1;
+    }
+    (k + (36 * d) / (d + 38)) as u32
+}
+
+/// RFC 3492 §6.3: encode a non-negative delta into generalized variable-length base-36 bytes.
+#[total]
+#[inline]
+pub fn encode_varint(delta: u64, bias: u32) -> Vec<u8>
+    requires { delta ≤ 10000000000000 }
+    requires { bias ≤ 1000 }
+    ensures { result ≡ encode_varint_spec delta bias }
+{
+    let mut out: Vec<u8> = Vec::with_capacity(8);
+    let mut q = delta;
+    let mut k: u32 = 36;
+    let mut fuel: usize = 16;
+    while fuel > 0 {
+        let t = threshold(k, bias) as u64;
+        if q < t {
+            out.push(encode_digit(q as u32));
+            return out;
+        }
+        let span = 36 - t;
+        let digit = t + ((q - t) % span);
+        out.push(encode_digit(digit as u32));
+        q = (q - t) / span;
+        k = k + 36;
+        fuel = fuel - 1;
+    }
+    out.push(encode_digit((q % 36) as u32));
+    out
+}
+
+#[total]
+#[inline]
+fn all_valid_cp(cps: &[u32]) -> bool
+    ensures { result ≡ all_valid_cp_go cps.now 0 (length cps.now) }
+{
+    let n = cps.len();
+    let mut i: usize = 0;
+    while i < n {
+        if cps[i] > 0x10_FFFF {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+#[total]
+#[inline]
+fn filter_basic(cps: &[u32]) -> Vec<u8>
+    ensures { (result ≡ filter_basic_go cps.now 0 (length cps.now)) × (length result ≤ length cps.now) }
+{
+    let n = cps.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i: usize = 0;
+    while i < n {
+        let c = cps[i];
+        if c < 128 {
+            out.push(c as u8);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+#[total]
+#[inline]
+fn find_min_ge(cps: &[u32], n: u64) -> u64
+    requires { n ≤ 1114112 }
+    ensures { (result ≡ min_ge_go cps.now n 0 1114112 (length cps.now)) × (n ≤ result) × (result ≤ 1114112) }
+{
+    let len = cps.len();
+    let mut best: u64 = 1_114_112;
+    let mut i: usize = 0;
+    while i < len {
+        let c = cps[i] as u64;
+        if c >= n && c < best {
+            best = c;
+        }
+        i = i + 1;
+    }
+    best
+}
+
+#[total]
+#[inline]
+fn encode_pass(cps: &[u32], m: u64, h_in: usize, delta_in: u64, bias_in: u32, b: usize) -> (Vec<u8>, usize, u64, u32)
+    requires { length cps.now ≤ 1024 }
+    requires { h_in ≤ length cps.now }
+    requires { delta_in ≤ 5000000000000 }
+    requires { bias_in ≤ 1000 }
+    ensures {
+        let p = encode_pass_go cps.now m h_in delta_in bias_in b 0 (length cps.now) in
+        (result.0 ≡ p.0) × (result.1 ≡ p.1) × (result.2 ≡ p.2) × (result.3 ≡ p.3)
+        × (result.1 ≤ length cps.now) × (result.2 ≤ delta_in + length cps.now) × (result.3 ≤ 1000)
+    }
+{
+    let len = cps.len();
+    let mut out: Vec<u8> = Vec::new();
+    let mut h = h_in;
+    let mut delta = delta_in;
+    let mut bias = bias_in;
+    let mut i: usize = 0;
+    while i < len {
+        let c = cps[i] as u64;
+        if c < m {
+            delta = delta + 1;
+        } else if c == m {
+            let chunk = encode_varint(delta, bias);
+            let mut k: usize = 0;
+            while k < chunk.len() {
+                out.push(chunk[k]);
+                k = k + 1;
+            }
+            bias = adapt_bias(delta, (h + 1) as u64, h == b);
+            delta = 0;
+            if h < len {
+                h = h + 1;
+            }
+        }
+        i = i + 1;
+    }
+    (out, h, delta, bias)
+}
+
+/// RFC 3492 §6.3: encode a slice of Unicode codepoints (`len <= 1024`) into ASCII Punycode bytes.
+/// Returns `None` if any codepoint exceeds `0x10FFFF`.
+#[total]
+#[inline]
+pub fn encode(codepoints: &[u32]) -> Option<Vec<u8>>
+    requires { length codepoints.now ≤ 1024 }
+    ensures { result ≡ punycode_encode_spec codepoints.now }
+{
+    if !all_valid_cp(codepoints) {
+        return None;
+    }
+    let len = codepoints.len();
+    let basic = filter_basic(codepoints);
+    let b = basic.len();
+    let mut out: Vec<u8> = Vec::with_capacity(len + 16);
+    let mut k: usize = 0;
+    while k < b {
+        out.push(basic[k]);
+        k = k + 1;
+    }
+    if b > 0 {
+        out.push(b'-');
+    }
+    let mut n: u64 = 128;
+    let mut h: usize = b;
+    let mut delta: u64 = 0;
+    let mut bias: u32 = 72;
+    let mut fuel: usize = len - b;
+    while fuel > 0 {
+        if h >= len {
+            break;
+        }
+        let m = find_min_ge(codepoints, n);
+        let d1 = delta + (m - n) * ((h + 1) as u64);
+        let (chunk, nh, nd, nb) = encode_pass(codepoints, m, h, d1, bias, b);
+        let mut j: usize = 0;
+        while j < chunk.len() {
+            out.push(chunk[j]);
+            j = j + 1;
+        }
+        n = if m < 1_114_112 { m + 1 } else { 1_114_112 };
+        h = nh;
+        delta = nd + 1;
+        bias = nb;
+        fuel = fuel - 1;
+    }
+    Some(out)
+}
+
+#[total]
+#[inline]
+fn find_last_dash(bs: &[u8]) -> usize
+    ensures { (result ≡ find_last_dash_go bs.now 0 0 (length bs.now)) × (result ≤ length bs.now) }
+{
+    let n = bs.len();
+    let mut last: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if bs[i] == b'-' {
+            last = i + 1;
+        }
+        i = i + 1;
+    }
+    last
+}
+
+#[total]
+#[inline]
+fn check_all_basic(bs: &[u8], count: usize) -> bool
+    requires { count ≤ length bs.now }
+    ensures { result ≡ all_basic_go bs.now 0 count }
+{
+    let mut i: usize = 0;
+    while i < count {
+        if bs[i] >= 128 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+#[total]
+#[inline]
+fn decode_varint(bs: &[u8], pos_in: usize, i_in: u64, bias: u32) -> Option<(usize, u64)>
+    requires { i_in ≤ 1000000000 }
+    requires { bias ≤ 1000 }
+    ensures {
+        (result ≡ decode_varint_go bs.now pos_in i_in 1 36 bias 16)
+        × ((p : ℕ × ℕ) → result ≡ Some p → (i_in ≤ p.1) × (p.1 ≤ 1000000000) × (pos_in < p.0) × (p.0 ≤ length bs.now))
+    }
+{
+    let n = bs.len();
+    let mut pos = pos_in;
+    let mut i = i_in;
+    let mut w: u64 = 1;
+    let mut k: u32 = 36;
+    let mut fuel: usize = 16;
+    while fuel > 0 {
+        if pos >= n {
+            return None;
+        }
+        let digit = match decode_digit(bs[pos]) {
+            Some(v) => v as u64,
+            None => return None,
+        };
+        let ni = i + digit * w;
+        if ni > 1_000_000_000 {
+            return None;
+        }
+        let t = threshold(k, bias) as u64;
+        if digit < t {
+            return Some((pos + 1, ni));
+        }
+        let nw = w * (36 - t);
+        if nw > 1_000_000_000 {
+            return None;
+        }
+        pos = pos + 1;
+        i = ni;
+        w = nw;
+        k = k + 36;
+        fuel = fuel - 1;
+    }
+    None
+}
+
+#[total]
+#[inline]
+fn vec_insert_at(xs: &Vec<u32>, pos: usize, val: u32) -> Vec<u32>
+    requires { pos ≤ length xs.now }
+    ensures { (result ≡ insert_at xs.now pos val) × (length result ≡ length xs.now + 1) }
+{
+    let n = xs.len();
+    let mut out: Vec<u32> = Vec::with_capacity(n + 1);
+    let mut i: usize = 0;
+    while i < pos {
+        out.push(xs[i]);
+        i = i + 1;
+    }
+    out.push(val);
+    let mut j: usize = pos;
+    while j < n {
+        out.push(xs[j]);
+        j = j + 1;
+    }
+    out
+}
+
+/// RFC 3492 §6.2: decode ASCII Punycode bytes into Unicode codepoints (`len <= 1024`).
+/// Rejects non-ASCII basic prefixes, invalid digits, truncated deltas, and codepoints `> 0x10FFFF`.
+#[total]
+#[inline]
+pub fn decode(input: &[u8]) -> Option<Vec<u32>>
+    requires { length input.now ≤ 1024 }
+    ensures { result ≡ punycode_decode_spec input.now }
+{
+    let total = input.len();
+    let start = find_last_dash(input);
+    let basic_len = if start > 0 { start - 1 } else { 0 };
+    if !check_all_basic(input, basic_len) {
+        return None;
+    }
+    let mut out: Vec<u32> = Vec::with_capacity(total);
+    let mut k: usize = 0;
+    while k < basic_len {
+        out.push(input[k] as u32);
+        k = k + 1;
+    }
+    let mut pos = start;
+    let mut n: u64 = 128;
+    let mut i: u64 = 0;
+    let mut bias: u32 = 72;
+    let mut fuel: usize = total - start;
+    while fuel > 0 {
+        if pos >= total {
+            return Some(out);
+        }
+        let (npos, ni) = match decode_varint(input, pos, i, bias) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        let out_len = out.len() as u64;
+        bias = adapt_bias(ni - i, out_len + 1, i == 0);
+        let nn = n + ni / (out_len + 1);
+        let idx_ins = (ni % (out_len + 1)) as usize;
+        if nn > 0x10_FFFF {
+            return None;
+        }
+        out = vec_insert_at(&out, idx_ins, nn as u32);
+        pos = npos;
+        n = nn;
+        i = (idx_ins + 1) as u64;
+        fuel = fuel - 1;
+    }
+    if pos >= total {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[test]
+pub fn test_rfc3492_official_vectors() {
+    // (E) German "Bücher" -> "Bcher-kva"
+    let buecher: [u32; 6] = [0x42, 0xFC, 0x63, 0x68, 0x65, 0x72];
+    let enc_e = encode(&buecher).unwrap();
+    assert_eq!(enc_e.as_slice(), b"Bcher-kva");
+    assert_eq!(decode(b"Bcher-kva").unwrap().as_slice(), buecher.as_slice());
+
+    // (G) Japanese "3年B組金八先生" -> "3B-ww4c5e180e575a65lsy2b"
+    let jp: [u32; 8] = [0x33, 0x5E74, 0x42, 0x7D44, 0x91D1, 0x516B, 0x5148, 0x751F];
+    let enc_g = encode(&jp).unwrap();
+    assert_eq!(enc_g.as_slice(), b"3B-ww4c5e180e575a65lsy2b");
+    assert_eq!(decode(b"3B-ww4c5e180e575a65lsy2b").unwrap().as_slice(), jp.as_slice());
+
+    // (I) "☃-⌘" -> "--dqo34k"
+    let sym: [u32; 3] = [0x2603, 0x2D, 0x2318];
+    let enc_i = encode(&sym).unwrap();
+    assert_eq!(enc_i.as_slice(), b"--dqo34k");
+    assert_eq!(decode(b"--dqo34k").unwrap().as_slice(), sym.as_slice());
+
+    // (P) Pure ASCII "-> $1.00 <-" -> "-> $1.00 <--"
+    let ascii: [u32; 11] = [0x2D, 0x3E, 0x20, 0x24, 0x31, 0x2E, 0x30, 0x30, 0x20, 0x3C, 0x2D];
+    let enc_p = encode(&ascii).unwrap();
+    assert_eq!(enc_p.as_slice(), b"-> $1.00 <--");
+    assert_eq!(decode(b"-> $1.00 <--").unwrap().as_slice(), ascii.as_slice());
+
+    // Invalid codepoints & malformed inputs rejected
+    assert_eq!(encode(&[0x11_0000]), None);
+    assert_eq!(decode(b"Bcher-!!!"), None);
+}

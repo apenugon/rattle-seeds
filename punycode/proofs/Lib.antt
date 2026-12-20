@@ -1,0 +1,392 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.punycode.crate.needs use
+    encode_digit-returns-goal,
+    decode_digit-returns-goal,
+    adapt_bias-loop-fuel-preserved-goal,
+    adapt_bias-returns-goal,
+    encode_varint-returns-then-q-t-goal,
+    encode_varint-loop-fuel-preserved-goal,
+    encode_varint-returns-goal,
+    all_valid_cp-returns-then-cps-gt1114111-goal,
+    all_valid_cp-loop-i-preserved-goal,
+    all_valid_cp-returns-goal,
+    filter_basic-loop-i-preserved-goal,
+    filter_basic-returns-goal,
+    find_min_ge-loop-i-preserved-goal,
+    find_min_ge-returns-goal,
+    encode_pass-loop-k-init-goal,
+    encode_pass-loop-k-preserved-goal,
+    encode_pass-loop-i-preserved-goal,
+    encode_pass-returns-goal,
+    encode-loop-k-preserved-goal,
+    encode-loop-j-init-goal,
+    encode-loop-j-preserved-goal,
+    encode-loop-fuel-preserved-goal,
+    encode-returns-goal,
+    find_last_dash-loop-i-preserved-goal,
+    find_last_dash-returns-goal,
+    check_all_basic-returns-then-bs-ge128-goal,
+    check_all_basic-loop-i-preserved-goal,
+    check_all_basic-returns-goal,
+    decode_varint-returns-then-pos-n-goal,
+    decode_varint-returns-in-None-goal,
+    decode_varint-returns-then-ni-gt1000000000-goal,
+    decode_varint-returns-then-digit-t-goal,
+    decode_varint-returns-then-nw-gt1000000000-goal,
+    decode_varint-loop-fuel-preserved-goal,
+    decode_varint-returns-goal,
+    vec_insert_at-loop-i-preserved-goal,
+    vec_insert_at-loop-j-init-goal,
+    vec_insert_at-loop-j-preserved-goal,
+    vec_insert_at-returns-goal,
+    decode-loop-k-preserved-goal,
+    decode-returns-then-pos-total-goal,
+    decode-returns-in-None-goal,
+    decode-returns-then-nn-gt1114111-goal,
+    decode-loop-fuel-preserved-goal,
+    decode-returns-goal
+from Rattle.punycode.specs use
+    idx, encode_digit_spec, decode_digit_spec, threshold_spec,
+    adapt_loop_spec, encode_varint_go, encode_varint_spec,
+    all_valid_cp_go, filter_basic_go, min_ge_go,
+    encode_pass_go, encode_outer_go,
+    find_last_dash_go, all_basic_go, decode_varint_go,
+    insert_at, decode_outer_go, adapt_bias_spec
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+len_append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+len_append [] b = grind
+len_append (_ ∷ a) b = grind only (len_append a b)
+
+len_take : (xs : List ℕ) (n : ℕ) → n ≤ length xs → length (take n xs) ≡ n
+len_take _ zero _ = refl
+len_take [] (suc _) h = absurd (grind only h)
+len_take (_ ∷ xs) (suc n) h = grind only (len_take xs n (grind only h))
+
+len_drop : (xs : List ℕ) (n : ℕ) → n ≤ length xs → length (drop n xs) ≡ length xs - n
+len_drop xs zero _ = grind
+len_drop [] (suc _) h = absurd (grind only h)
+len_drop (_ ∷ xs) (suc n) h = grind only (len_drop xs n (grind only h))
+
+take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ t. x ∷ t) (take_all xs)
+
+get_elem_drop : (xs : List ℕ) (start i : ℕ) → get_elem? (drop start xs) i ≡ get_elem? xs (start + i)
+get_elem_drop xs zero i = grind
+get_elem_drop [] (suc _) _ = refl
+get_elem_drop (_ ∷ xs) (suc start) i = grind only (get_elem_drop xs start i)
+
+take_snoc_suc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (suc k) xs
+take_snoc_suc [] zero _ h = absurd (grind only h)
+take_snoc_suc [] (suc _) _ h = absurd (grind only h)
+take_snoc_suc (_ ∷ _) zero _ h = grind only h
+take_snoc_suc (x ∷ xs) (suc k) v h = ap (λ t. x ∷ t) (take_snoc_suc xs k v h)
+
+take_snoc : (xs : List ℕ) (k v : ℕ)
+  → get_elem? xs k ≡ some v
+  → take k xs ++ (v ∷ []) ≡ take (k + 1) xs
+take_snoc xs k v h = grind only (take_snoc_suc xs k v h)
+
+adapt_step : (d k fuel : ℕ) → 0 < fuel
+  → adapt_loop_spec d k fuel ≡ cond (ltb 455 d) (adapt_loop_spec (d / 35) (k + 36) (fuel - 1)) (k + (36 * d) / (d + 38))
+unfolding adapt_loop_spec
+adapt_step _ _ zero h = absurd (grind only h)
+adapt_step _ _ (suc _) _ = grind
+
+enc_varint_step : (q k bias fuel : ℕ) → 0 < fuel
+  → encode_varint_go q k bias fuel ≡
+      let t = threshold_spec k bias in
+      cond (ltb q t)
+        (encode_digit_spec q ∷ [])
+        (encode_digit_spec (t + (q - t) % (36 - t)) ∷ encode_varint_go ((q - t) / (36 - t)) (k + 36) bias (fuel - 1))
+unfolding encode_varint_go
+enc_varint_step _ _ _ zero h = absurd (grind only h)
+enc_varint_step _ _ _ (suc _) _ = grind
+
+all_valid_step : (cps : List ℕ) (i rem : ℕ) → 0 < rem
+  → all_valid_cp_go cps i rem ≡ (leb (idx cps i) 1114111 && all_valid_cp_go cps (i + 1) (rem - 1))
+unfolding all_valid_cp_go
+all_valid_step _ _ zero h = absurd (grind only h)
+all_valid_step _ _ (suc _) _ = grind
+
+filter_basic_step : (cps : List ℕ) (i rem : ℕ) → 0 < rem
+  → filter_basic_go cps i rem ≡
+      cond (ltb (idx cps i) 128)
+        (idx cps i ∷ filter_basic_go cps (i + 1) (rem - 1))
+        (filter_basic_go cps (i + 1) (rem - 1))
+unfolding filter_basic_go
+filter_basic_step _ _ zero h = absurd (grind only h)
+filter_basic_step _ _ (suc _) _ = grind
+
+min_ge_step : (cps : List ℕ) (n i best rem : ℕ) → 0 < rem
+  → min_ge_go cps n i best rem ≡
+      let c = idx cps i in
+      let nb = cond (leb n c && ltb c best) c best in
+      min_ge_go cps n (i + 1) nb (rem - 1)
+unfolding min_ge_go
+min_ge_step _ _ _ _ zero h = absurd (grind only h)
+min_ge_step _ _ _ _ (suc _) _ = grind
+
+enc_pass_step : (cps : List ℕ) (m h delta bias b i rem : ℕ) → 0 < rem
+  → encode_pass_go cps m h delta bias b i rem ≡
+      let c = idx cps i in
+      cond (ltb c m)
+        (encode_pass_go cps m h (delta + 1) bias b (i + 1) (rem - 1))
+        (cond (eqb c m)
+          (let chunk = encode_varint_spec delta bias in
+           let nb = adapt_bias_spec delta (h + 1) (eqb h b) in
+           let nh = cond (ltb h (length cps)) (h + 1) h in
+           let rest = encode_pass_go cps m nh 0 nb b (i + 1) (rem - 1) in
+           (chunk ++ rest.0, rest.1, rest.2, rest.3))
+          (encode_pass_go cps m h delta bias b (i + 1) (rem - 1)))
+unfolding encode_pass_go
+enc_pass_step _ _ _ _ _ _ _ zero h = absurd (grind only h)
+enc_pass_step _ _ _ _ _ _ _ (suc _) _ = grind
+
+enc_outer_step : (cps : List ℕ) (n h delta bias b fuel : ℕ) → 0 < fuel
+  → encode_outer_go cps n h delta bias b fuel ≡
+      cond (leb (length cps) h) []
+        (let m = min_ge_go cps n 0 1114112 (length cps) in
+         let d1 = delta + (m - n) * (h + 1) in
+         let pass = encode_pass_go cps m h d1 bias b 0 (length cps) in
+         let nm = cond (ltb m 1114112) (m + 1) 1114112 in
+         pass.0 ++ encode_outer_go cps nm pass.1 (pass.2 + 1) pass.3 b (fuel - 1))
+unfolding encode_outer_go
+enc_outer_step _ _ _ _ _ _ zero h = absurd (grind only h)
+enc_outer_step _ _ _ _ _ _ (suc _) _ = grind
+
+find_dash_step : (bs : List ℕ) (i last rem : ℕ) → 0 < rem
+  → find_last_dash_go bs i last rem ≡
+      let nl = cond (eqb (idx bs i) 45) (i + 1) last in
+      find_last_dash_go bs (i + 1) nl (rem - 1)
+unfolding find_last_dash_go
+find_dash_step _ _ _ zero h = absurd (grind only h)
+find_dash_step _ _ _ (suc _) _ = grind
+
+all_basic_step : (bs : List ℕ) (i rem : ℕ) → 0 < rem
+  → all_basic_go bs i rem ≡ (ltb (idx bs i) 128 && all_basic_go bs (i + 1) (rem - 1))
+unfolding all_basic_go
+all_basic_step _ _ zero h = absurd (grind only h)
+all_basic_step _ _ (suc _) _ = grind
+
+dec_varint_step : (bs : List ℕ) (pos i w k bias fuel : ℕ) → 0 < fuel
+  → decode_varint_go bs pos i w k bias fuel ≡
+      cond (leb (length bs) pos) none
+        (elim (decode_digit_spec (idx bs pos)) [
+          | none ↦ none
+          | some digit ↦
+              let ni = i + digit * w in
+              cond (ltb 1000000000 ni) none
+                (let t = threshold_spec k bias in
+                 cond (ltb digit t)
+                   (some (pos + 1, ni))
+                   (let nw = w * (36 - t) in
+                    cond (ltb 1000000000 nw) none
+                      (decode_varint_go bs (pos + 1) ni nw (k + 36) bias (fuel - 1))))
+        ])
+unfolding decode_varint_go
+dec_varint_step _ _ _ _ _ _ zero h = absurd (grind only h)
+dec_varint_step _ _ _ _ _ _ (suc _) _ = grind
+
+dec_outer_step : (bs : List ℕ) (pos n i bias : ℕ) (out : List ℕ) (fuel : ℕ) → 0 < fuel
+  → decode_outer_go bs pos n i bias out fuel ≡
+      cond (leb (length bs) pos) (some out)
+        (elim (decode_varint_go bs pos i 1 36 bias 16) [
+          | none ↦ none
+          | some res ↦
+              let npos = res.0 in
+              let ni = res.1 in
+              let out_len = length out in
+              let nb = adapt_bias_spec (ni - i) (out_len + 1) (eqb i 0) in
+              let nn = n + ni / (out_len + 1) in
+              let idx_ins = ni % (out_len + 1) in
+              cond (ltb 1114111 nn) none
+                (decode_outer_go bs npos nn (idx_ins + 1) nb (insert_at out idx_ins nn) (fuel - 1))
+        ])
+unfolding decode_outer_go
+dec_outer_step _ _ _ _ _ _ zero h = absurd (grind only h)
+dec_outer_step _ _ _ _ _ _ (suc _) _ = grind
+
+pub encode_digit-returns : encode_digit-returns-goal {𝓁}
+unfolding encode_digit_spec
+encode_digit-returns known = grind
+
+pub decode_digit-returns : decode_digit-returns-goal {𝓁}
+unfolding decode_digit_spec
+decode_digit-returns known = grind
+
+pub adapt_bias-loop-fuel-preserved : adapt_bias-loop-fuel-preserved-goal {𝓁}
+adapt_bias-loop-fuel-preserved known = grind (adapt_step)
+
+pub adapt_bias-returns : adapt_bias-returns-goal {𝓁}
+unfolding adapt_loop_spec
+adapt_bias-returns known = grind (adapt_step)
+
+pub encode_varint-returns-then-q-t : encode_varint-returns-then-q-t-goal {𝓁}
+encode_varint-returns-then-q-t known = grind (enc_varint_step, list_append_assoc)
+
+pub encode_varint-loop-fuel-preserved : encode_varint-loop-fuel-preserved-goal {𝓁}
+encode_varint-loop-fuel-preserved known = grind (enc_varint_step, list_append_assoc)
+
+pub encode_varint-returns : encode_varint-returns-goal {𝓁}
+unfolding encode_varint_go
+encode_varint-returns known = grind (list_append_assoc)
+
+pub all_valid_cp-returns-then-cps-gt1114111 : all_valid_cp-returns-then-cps-gt1114111-goal {𝓁}
+all_valid_cp-returns-then-cps-gt1114111 known = grind (all_valid_step)
+
+pub all_valid_cp-loop-i-preserved : all_valid_cp-loop-i-preserved-goal {𝓁}
+all_valid_cp-loop-i-preserved known = grind (all_valid_step)
+
+pub all_valid_cp-returns : all_valid_cp-returns-goal {𝓁}
+unfolding all_valid_cp_go
+all_valid_cp-returns known = grind
+
+pub filter_basic-loop-i-preserved : filter_basic-loop-i-preserved-goal {𝓁}
+filter_basic-loop-i-preserved known =
+  let hs = filter_basic_step known.args.cps.now known.loop-i.i (known.len-n.result - known.loop-i.i) (grind) in
+  let hl = len_append known.loop-i.out (known.element-cps.value ∷ []) in
+  grind (hs, hl, list_append_assoc)
+
+pub filter_basic-returns : filter_basic-returns-goal {𝓁}
+unfolding filter_basic_go
+filter_basic-returns known = grind (list_append_nil)
+
+pub find_min_ge-loop-i-preserved : find_min_ge-loop-i-preserved-goal {𝓁}
+find_min_ge-loop-i-preserved known = grind (min_ge_step)
+
+pub find_min_ge-returns : find_min_ge-returns-goal {𝓁}
+unfolding min_ge_go
+find_min_ge-returns known = grind
+
+pub encode_pass-loop-k-init : encode_pass-loop-k-init-goal {𝓁}
+encode_pass-loop-k-init known = grind (list_append_nil)
+
+pub encode_pass-loop-k-preserved : encode_pass-loop-k-preserved-goal {𝓁}
+encode_pass-loop-k-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode_pass-loop-i-preserved : encode_pass-loop-i-preserved-goal {𝓁}
+encode_pass-loop-i-preserved known =
+  let hs = enc_pass_step known.args.cps.now known.args.m known.loop-i.h known.loop-i.delta known.loop-i.bias known.args.b known.loop-i.i (known.len-len.result - known.loop-i.i) (grind) in
+  grind (hs, take_all, list_append_assoc)
+
+pub encode_pass-returns : encode_pass-returns-goal {𝓁}
+unfolding encode_pass_go
+encode_pass-returns known = grind (list_append_nil)
+
+pub encode-loop-k-preserved : encode-loop-k-preserved-goal {𝓁}
+encode-loop-k-preserved known = grind (take_snoc)
+
+pub encode-loop-j-init : encode-loop-j-init-goal {𝓁}
+encode-loop-j-init known = grind (list_append_nil)
+
+pub encode-loop-j-preserved : encode-loop-j-preserved-goal {𝓁}
+encode-loop-j-preserved known = grind (take_snoc, list_append_assoc)
+
+pub encode-loop-fuel-preserved : encode-loop-fuel-preserved-goal {𝓁}
+encode-loop-fuel-preserved known =
+  let hs = enc_outer_step known.args.codepoints.now known.loop-fuel.n known.loop-fuel.h known.loop-fuel.delta known.loop-fuel.bias known.len-b.result known.loop-fuel.fuel (grind) in
+  grind (hs, take_all, list_append_assoc)
+
+pub encode-returns : encode-returns-goal {𝓁}
+unfolding encode_outer_go
+encode-returns known =
+  let h0 = list_append_nil known.loop-fuel.out in
+  let h1 = take_all known.filter_basic-basic.result in
+  grind (enc_outer_step, h0, h1, list_append_assoc)
+
+pub find_last_dash-loop-i-preserved : find_last_dash-loop-i-preserved-goal {𝓁}
+find_last_dash-loop-i-preserved known = grind (find_dash_step)
+
+pub find_last_dash-returns : find_last_dash-returns-goal {𝓁}
+unfolding find_last_dash_go
+find_last_dash-returns known = grind
+
+pub check_all_basic-returns-then-bs-ge128 : check_all_basic-returns-then-bs-ge128-goal {𝓁}
+check_all_basic-returns-then-bs-ge128 known = grind (all_basic_step)
+
+pub check_all_basic-loop-i-preserved : check_all_basic-loop-i-preserved-goal {𝓁}
+check_all_basic-loop-i-preserved known = grind (all_basic_step)
+
+pub check_all_basic-returns : check_all_basic-returns-goal {𝓁}
+unfolding all_basic_go
+check_all_basic-returns known = grind
+
+pub decode_varint-returns-then-pos-n : decode_varint-returns-then-pos-n-goal {𝓁}
+decode_varint-returns-then-pos-n known = grind (dec_varint_step)
+
+pub decode_varint-returns-in-None : decode_varint-returns-in-None-goal {𝓁}
+decode_varint-returns-in-None known = grind (dec_varint_step)
+
+pub decode_varint-returns-then-ni-gt1000000000 : decode_varint-returns-then-ni-gt1000000000-goal {𝓁}
+decode_varint-returns-then-ni-gt1000000000 known = grind (dec_varint_step)
+
+pub decode_varint-returns-then-digit-t : decode_varint-returns-then-digit-t-goal {𝓁}
+decode_varint-returns-then-digit-t known = grind (dec_varint_step)
+
+pub decode_varint-returns-then-nw-gt1000000000 : decode_varint-returns-then-nw-gt1000000000-goal {𝓁}
+decode_varint-returns-then-nw-gt1000000000 known = grind (dec_varint_step)
+
+pub decode_varint-loop-fuel-preserved : decode_varint-loop-fuel-preserved-goal {𝓁}
+decode_varint-loop-fuel-preserved known = grind (dec_varint_step)
+
+pub decode_varint-returns : decode_varint-returns-goal {𝓁}
+unfolding decode_varint_go
+decode_varint-returns known = grind
+
+pub vec_insert_at-loop-i-preserved : vec_insert_at-loop-i-preserved-goal {𝓁}
+vec_insert_at-loop-i-preserved known = grind (take_snoc)
+
+pub vec_insert_at-loop-j-init : vec_insert_at-loop-j-init-goal {𝓁}
+vec_insert_at-loop-j-init known = grind (list_append_nil)
+
+pub vec_insert_at-loop-j-preserved : vec_insert_at-loop-j-preserved-goal {𝓁}
+vec_insert_at-loop-j-preserved known = grind (get_elem_drop, take_snoc, list_append_assoc)
+
+pub vec_insert_at-returns : vec_insert_at-returns-goal {𝓁}
+vec_insert_at-returns known =
+  let hd = len_drop known.args.xs.now known.args.pos (grind) in
+  let ht = len_take known.args.xs.now known.args.pos (grind) in
+  grind (take_all, len_append, hd, ht)
+
+pub decode-loop-k-preserved : decode-loop-k-preserved-goal {𝓁}
+decode-loop-k-preserved known = grind (take_snoc)
+
+pub decode-returns-then-pos-total : decode-returns-then-pos-total-goal {𝓁}
+decode-returns-then-pos-total known = grind (dec_outer_step)
+
+pub decode-returns-in-None : decode-returns-in-None-goal {𝓁}
+decode-returns-in-None known = grind (dec_outer_step)
+
+pub decode-returns-then-nn-gt1114111 : decode-returns-then-nn-gt1114111-goal {𝓁}
+decode-returns-then-nn-gt1114111 known = grind (dec_outer_step)
+
+pub decode-loop-fuel-preserved : decode-loop-fuel-preserved-goal {𝓁}
+decode-loop-fuel-preserved known = grind (dec_outer_step)
+
+pub decode-returns : decode-returns-goal {𝓁}
+unfolding decode_outer_go
+decode-returns known = grind

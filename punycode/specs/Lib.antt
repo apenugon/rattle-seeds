@@ -1,0 +1,211 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical RFC 3492 (Punycode / Bootstring) specification:
+--   - Exact RFC 3492 §5 base-36 digit bijection (`encode_digit_spec`, `decode_digit_spec`)
+--   - Exact RFC 3492 §6.1 threshold (`threshold_spec`) and bias adaptation (`adapt_bias_spec`)
+--   - Exact RFC 3492 §6.3 generalized variable-length integer encoding (`encode_varint_spec`)
+--   - Exact RFC 3492 §6.3 full Punycode encoder (`punycode_encode_spec`)
+--   - Exact RFC 3492 §6.2 full Punycode decoder (`punycode_decode_spec`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub BASE : ℕ
+BASE = 36
+
+abbrev pub TMIN : ℕ
+TMIN = 1
+
+abbrev pub TMAX : ℕ
+TMAX = 26
+
+abbrev pub SKEW : ℕ
+SKEW = 38
+
+abbrev pub DAMP : ℕ
+DAMP = 700
+
+abbrev pub INITIAL_BIAS : ℕ
+INITIAL_BIAS = 72
+
+abbrev pub INITIAL_N : ℕ
+INITIAL_N = 128
+
+abbrev pub MAX_CODEPOINT : ℕ
+MAX_CODEPOINT = 1114111
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+-- RFC 3492 §5: 0..25 -> 'a'..'z', 26..35 -> '0'..'9'
+unfoldable pub encode_digit_spec : ℕ → ℕ
+encode_digit_spec d = cond (ltb d 26) (97 + d) (48 + (d - 26))
+
+-- RFC 3492 §5: case-insensitive ASCII digit decode
+unfoldable pub decode_digit_spec : ℕ → Option ℕ
+decode_digit_spec b =
+  cond (leb 97 b && leb b 122) (some (b - 97))
+    (cond (leb 65 b && leb b 90) (some (b - 65))
+      (cond (leb 48 b && leb b 57) (some (26 + (b - 48)))
+        none))
+
+-- RFC 3492 §6.1 threshold clamp into [TMIN, TMAX]
+abbrev pub threshold_spec : ℕ → ℕ → ℕ
+threshold_spec k bias =
+  cond (leb k (bias + TMIN)) TMIN
+    (cond (leb (bias + TMAX) k) TMAX (k - bias))
+
+-- RFC 3492 §6.1 bias adaptation loop (fuel-bounded; 35^7 > 2^32, so 16 steps always suffices)
+unfoldable pub adapt_loop_spec : ℕ → ℕ → ℕ → ℕ
+adapt_loop_spec d k zero = k + (36 * d) / (d + 38)
+adapt_loop_spec d k (suc fuel) =
+  cond (ltb 455 d)
+    (adapt_loop_spec (d / 35) (k + 36) fuel)
+    (k + (36 * d) / (d + 38))
+
+abbrev pub adapt_bias_spec : ℕ → ℕ → Bool → ℕ
+adapt_bias_spec delta num_points first_time =
+  let d1 = cond first_time (delta / 700) (delta / 2) in
+  let d2 = d1 + d1 / num_points in
+  adapt_loop_spec d2 0 16
+
+-- RFC 3492 §6.3 generalized variable-length delta encoder (16-step structural fuel)
+unfoldable pub encode_varint_go : ℕ → ℕ → ℕ → ℕ → List ℕ
+encode_varint_go q _ _ zero = encode_digit_spec (q % 36) ∷ []
+encode_varint_go q k bias (suc fuel) =
+  let t = threshold_spec k bias in
+  cond (ltb q t)
+    (encode_digit_spec q ∷ [])
+    (let digit = t + (q - t) % (36 - t) in
+     let next_q = (q - t) / (36 - t) in
+     encode_digit_spec digit ∷ encode_varint_go next_q (k + 36) bias fuel)
+
+abbrev pub encode_varint_spec : ℕ → ℕ → List ℕ
+encode_varint_spec delta bias = encode_varint_go delta 36 bias 16
+
+-- Check all codepoints are valid Unicode scalar values (<= 0x10FFFF)
+unfoldable pub all_valid_cp_go : List ℕ → ℕ → ℕ → Bool
+all_valid_cp_go _ _ zero = true
+all_valid_cp_go cps i (suc rem) =
+  leb (idx cps i) MAX_CODEPOINT && all_valid_cp_go cps (i + 1) rem
+
+-- Copy basic (< 128) codepoints in order
+unfoldable pub filter_basic_go : List ℕ → ℕ → ℕ → List ℕ
+filter_basic_go _ _ zero = []
+filter_basic_go cps i (suc rem) =
+  let c = idx cps i in
+  cond (ltb c 128)
+    (c ∷ filter_basic_go cps (i + 1) rem)
+    (filter_basic_go cps (i + 1) rem)
+
+-- Find smallest codepoint >= n in `cps` (returns MAX_CODEPOINT + 1 if none)
+unfoldable pub min_ge_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+min_ge_go _ _ _ best zero = best
+min_ge_go cps n i best (suc rem) =
+  let c = idx cps i in
+  let nb = cond (leb n c && ltb c best) c best in
+  min_ge_go cps n (i + 1) nb rem
+
+-- Single pass over `cps` encoding all occurrences of target codepoint `m`
+unfoldable pub encode_pass_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ × ℕ
+encode_pass_go _ _ h delta bias _ _ zero = ([], h, delta, bias)
+encode_pass_go cps m h delta bias b i (suc rem) =
+  let c = idx cps i in
+  cond (ltb c m)
+    (encode_pass_go cps m h (delta + 1) bias b (i + 1) rem)
+    (cond (eqb c m)
+      (let chunk = encode_varint_spec delta bias in
+       let nb = adapt_bias_spec delta (h + 1) (eqb h b) in
+       let nh = cond (ltb h (length cps)) (h + 1) h in
+       let rest = encode_pass_go cps m nh 0 nb b (i + 1) rem in
+       (chunk ++ rest.0, rest.1, rest.2, rest.3))
+      (encode_pass_go cps m h delta bias b (i + 1) rem))
+
+-- Outer encoder loop (fuel = total_len - h)
+unfoldable pub encode_outer_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+encode_outer_go _ _ _ _ _ _ zero = []
+encode_outer_go cps n h delta bias b (suc fuel) =
+  cond (leb (length cps) h) []
+    (let m = min_ge_go cps n 0 (MAX_CODEPOINT + 1) (length cps) in
+     let d1 = delta + (m - n) * (h + 1) in
+     let pass = encode_pass_go cps m h d1 bias b 0 (length cps) in
+     let nm = cond (ltb m (MAX_CODEPOINT + 1)) (m + 1) (MAX_CODEPOINT + 1) in
+     pass.0 ++ encode_outer_go cps nm pass.1 (pass.2 + 1) pass.3 b fuel)
+
+abbrev pub punycode_encode_spec : List ℕ → Option (List ℕ)
+punycode_encode_spec cps =
+  let len = length cps in
+  cond (all_valid_cp_go cps 0 len)
+    (let basic = filter_basic_go cps 0 len in
+     let b = length basic in
+     let prefix = cond (ltb 0 b) (basic ++ (45 ∷ [])) [] in
+     let body = encode_outer_go cps INITIAL_N b 0 INITIAL_BIAS b (len - b) in
+     some (prefix ++ body))
+    none
+
+-- Find index after last '-' delimiter (0 if no '-')
+unfoldable pub find_last_dash_go : List ℕ → ℕ → ℕ → ℕ → ℕ
+find_last_dash_go _ _ last zero = last
+find_last_dash_go bs i last (suc rem) =
+  let nl = cond (eqb (idx bs i) 45) (i + 1) last in
+  find_last_dash_go bs (i + 1) nl rem
+
+-- Check all bytes in `bs[0..count]` are basic ASCII (< 128)
+unfoldable pub all_basic_go : List ℕ → ℕ → ℕ → Bool
+all_basic_go _ _ zero = true
+all_basic_go bs i (suc rem) = ltb (idx bs i) 128 && all_basic_go bs (i + 1) rem
+
+-- Decode one generalized variable-length delta starting at `pos`
+-- Returns `some (new_pos, new_i)` or `none` on invalid digit / truncation / overflow
+unfoldable pub decode_varint_go : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+decode_varint_go _ _ _ _ _ _ zero = none
+decode_varint_go bs pos i w k bias (suc fuel) =
+  cond (leb (length bs) pos) none
+    (elim (decode_digit_spec (idx bs pos)) [
+      | none ↦ none
+      | some digit ↦
+          let ni = i + digit * w in
+          cond (ltb 1000000000 ni) none
+            (let t = threshold_spec k bias in
+             cond (ltb digit t)
+               (some (pos + 1, ni))
+               (let nw = w * (36 - t) in
+                cond (ltb 1000000000 nw) none
+                  (decode_varint_go bs (pos + 1) ni nw (k + 36) bias fuel)))
+    ])
+
+abbrev pub insert_at : List ℕ → ℕ → ℕ → List ℕ
+insert_at xs pos val = take pos xs ++ (val ∷ []) ++ drop pos xs
+
+-- Outer RFC 3492 §6.2 decoder loop (fuel = length bs - pos)
+unfoldable pub decode_outer_go : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → Option (List ℕ)
+decode_outer_go bs pos _ _ _ out zero =
+  cond (leb (length bs) pos) (some out) none
+decode_outer_go bs pos n i bias out (suc fuel) =
+  cond (leb (length bs) pos) (some out)
+    (elim (decode_varint_go bs pos i 1 36 bias 16) [
+      | none ↦ none
+      | some res ↦
+          let npos = res.0 in
+          let ni = res.1 in
+          let out_len = length out in
+          let nb = adapt_bias_spec (ni - i) (out_len + 1) (eqb i 0) in
+          let nn = n + ni / (out_len + 1) in
+          let idx_ins = ni % (out_len + 1) in
+          cond (ltb MAX_CODEPOINT nn) none
+            (decode_outer_go bs npos nn (idx_ins + 1) nb (insert_at out idx_ins nn) fuel)
+    ])
+
+abbrev pub punycode_decode_spec : List ℕ → Option (List ℕ)
+punycode_decode_spec bs =
+  let n = length bs in
+  let start = find_last_dash_go bs 0 0 n in
+  let basic_len = cond (ltb 0 start) (start - 1) 0 in
+  cond (all_basic_go bs 0 basic_len)
+    (decode_outer_go bs start INITIAL_N 0 INITIAL_BIAS (take basic_len bs) (n - start))
+    none

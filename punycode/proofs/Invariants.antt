@@ -1,0 +1,182 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.punycode.crate.given use
+    adapt_bias-given,
+    encode_varint-given,
+    all_valid_cp-given,
+    filter_basic-given,
+    find_min_ge-given,
+    encode_pass-given,
+    encode-given,
+    find_last_dash-given,
+    check_all_basic-given,
+    decode_varint-given,
+    vec_insert_at-given,
+    decode-given
+from Rattle.punycode.specs use
+    adapt_loop_spec, encode_varint_go, all_valid_cp_go, filter_basic_go,
+    min_ge_go, encode_pass_go, encode_outer_go, find_last_dash_go,
+    all_basic_go, decode_varint_go, insert_at, decode_outer_go
+from native.List use drop, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub adapt_bias : adapt_bias-given {𝓁, _}
+adapt_bias = record {
+  loop-fuel = λ now.
+    (now.fuel ≤ 16)
+    × (now.k ≡ (16 - now.fuel) * 36)
+    × (now.d ≤ 10000000000000)
+    × (adapt_loop_spec now.d now.k now.fuel ≡ adapt_loop_spec (now.d1 + now.d1 / now.args.num_points) 0 16);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub encode_varint : encode_varint-given {𝓁, _}
+encode_varint = record {
+  loop-fuel = λ now.
+    (now.fuel ≤ 16)
+    × (now.k ≡ 36 + (16 - now.fuel) * 36)
+    × (now.q ≤ 10000000000000)
+    × (now.out ++ encode_varint_go now.q now.k now.args.bias now.fuel
+        ≡ encode_varint_go now.args.delta 36 now.args.bias 16);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub all_valid_cp : all_valid_cp-given {𝓁, _}
+all_valid_cp = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (all_valid_cp_go now.args.cps.now now.i (now.n - now.i)
+        ≡ all_valid_cp_go now.args.cps.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub filter_basic : filter_basic-given {𝓁, _}
+filter_basic = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.out ≤ now.i)
+    × (now.out ++ filter_basic_go now.args.cps.now now.i (now.n - now.i)
+        ≡ filter_basic_go now.args.cps.now 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub find_min_ge : find_min_ge-given {𝓁, _}
+find_min_ge = record {
+  loop-i = λ now.
+    (now.i ≤ now.len)
+    × (now.args.n ≤ now.best)
+    × (now.best ≤ 1114112)
+    × (min_ge_go now.args.cps.now now.args.n now.i now.best (now.len - now.i)
+        ≡ min_ge_go now.args.cps.now now.args.n 0 1114112 now.len);
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub encode_pass : encode_pass-given {𝓁, _}
+encode_pass = record {
+  loop-i = λ now.
+    let p_cur = encode_pass_go now.args.cps.now now.args.m now.h now.delta now.bias now.args.b now.i (now.len - now.i) in
+    let p_all = encode_pass_go now.args.cps.now now.args.m now.args.h_in now.args.delta_in now.args.bias_in now.args.b 0 now.len in
+    (now.i ≤ now.len)
+    × (now.h ≤ now.len)
+    × (now.delta ≤ now.args.delta_in + now.i)
+    × (now.bias ≤ 1000)
+    × (now.out ++ p_cur.0 ≡ p_all.0)
+    × (p_cur.1 ≡ p_all.1)
+    × (p_cur.2 ≡ p_all.2)
+    × (p_cur.3 ≡ p_all.3);
+  loop-i-measure = λ now. now.len - now.i;
+  loop-k = λ now.
+    (now.k ≤ length now.chunk)
+    × (now.out ≡ now.out-initial ++ take now.k now.chunk);
+  loop-k-measure = λ now. length now.chunk - now.k;
+}
+
+abbrev pub encode : encode-given {𝓁, _}
+encode = record {
+  loop-k = λ now.
+    (now.k ≤ now.b)
+    × (now.out ≡ take now.k now.basic);
+  loop-k-measure = λ now. now.b - now.k;
+  loop-fuel = λ now.
+    (now.h ≤ now.len)
+    × (now.fuel ≤ now.len)
+    × (now.n ≤ 1114112)
+    × (now.delta ≤ (now.len - now.fuel) * 1200000000)
+    × (now.bias ≤ 1000)
+    × (now.out ++ encode_outer_go now.args.codepoints.now now.n now.h now.delta now.bias now.b now.fuel
+        ≡ now.out-initial ++ encode_outer_go now.args.codepoints.now 128 now.b 0 72 now.b (now.len - now.b));
+  loop-fuel-measure = λ now. now.fuel;
+  loop-j = λ now.
+    (now.j ≤ length now.chunk)
+    × (now.out ≡ now.out-initial ++ take now.j now.chunk);
+  loop-j-measure = λ now. length now.chunk - now.j;
+}
+
+abbrev pub find_last_dash : find_last_dash-given {𝓁, _}
+find_last_dash = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.last ≤ now.i)
+    × (find_last_dash_go now.args.bs.now now.i now.last (now.n - now.i)
+        ≡ find_last_dash_go now.args.bs.now 0 0 now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub check_all_basic : check_all_basic-given {𝓁, _}
+check_all_basic = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.count)
+    × (all_basic_go now.args.bs.now now.i (now.args.count - now.i)
+        ≡ all_basic_go now.args.bs.now 0 now.args.count);
+  loop-i-measure = λ now. now.args.count - now.i;
+}
+
+abbrev pub decode_varint : decode_varint-given {𝓁, _}
+decode_varint = record {
+  loop-fuel = λ now.
+    (now.fuel ≤ 16)
+    × (now.args.pos_in ≤ now.pos)
+    × (now.args.i_in ≤ now.i)
+    × (now.i ≤ 1000000000)
+    × (now.w ≤ 1000000000)
+    × (now.k ≡ 36 + (16 - now.fuel) * 36)
+    × (decode_varint_go now.args.bs.now now.pos now.i now.w now.k now.args.bias now.fuel
+        ≡ decode_varint_go now.args.bs.now now.args.pos_in now.args.i_in 1 36 now.args.bias 16);
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub vec_insert_at : vec_insert_at-given {𝓁, _}
+vec_insert_at = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.pos)
+    × (now.out ≡ take now.i now.args.xs.now);
+  loop-i-measure = λ now. now.args.pos - now.i;
+  loop-j = λ now.
+    (now.args.pos ≤ now.j)
+    × (now.j ≤ now.n)
+    × (now.out ≡ take now.args.pos now.args.xs.now ++ (now.args.val ∷ []) ++ take (now.j - now.args.pos) (drop now.args.pos now.args.xs.now));
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub decode : decode-given {𝓁, _}
+decode = record {
+  loop-k = λ now.
+    (now.k ≤ now.basic_len)
+    × (now.out ≡ take now.k now.args.input.now);
+  loop-k-measure = λ now. now.basic_len - now.k;
+  loop-fuel = λ now.
+    (now.pos ≤ now.total)
+    × (length now.out + now.fuel ≤ now.total)
+    × (now.n ≤ 1114111)
+    × (now.i ≤ 1000000000)
+    × (now.bias ≤ 1000)
+    × (decode_outer_go now.args.input.now now.pos now.n now.i now.bias now.out now.fuel
+        ≡ decode_outer_go now.args.input.now now.start 128 0 72 (take now.basic_len now.args.input.now) (now.total - now.start));
+  loop-fuel-measure = λ now. now.fuel;
+}
