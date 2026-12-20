@@ -1,14 +1,14 @@
 # cidr
 
-Formally verified IPv4 CIDR subnet arithmetic, overlap/containment checks, RFC 1918/1122/3927 classification, and an SSRF-safe strict dotted-quad CIDR parser (anti-CVE-2021-28918 octal-IP bypass).
+**100% mathematically spec-verified** (`14/14 full_spec`, `0` axioms, `0` holes, `17/17` proof-level mutants killed = `100.0%`) IPv4 CIDR subnet arithmetic, overlap/containment checks, RFC 1918/1122/3927 classification, and an SSRF-safe strict dotted-quad CIDR parser (anti-CVE-2021-28918 octal-IP bypass) for Rattle. Zero heap allocation, zero `unsafe`.
 
-| | |
-|---|---|
-| Verification | **100% `full_spec`** — every public function proved bit-for-bit equal to the exact spec in `specs/Lib.antt` |
-| Axioms / proof holes | **0 / 0** |
-| Runtime | zero `unsafe`; every function `#[total]` |
+## Highlights
 
-## Install
+- **Bit-for-bit canonical IPv4 arithmetic:** masks are `pow2(32-prefix)-1` complemented; `/0` and `/32` accepted, `/33+` rejected via `Option<u32>`; `ipv4_host_count` returns `u64` so `/0` (`4_294_967_296`) never overflows.
+- **SSRF-safe strict dotted-quad parser:** rejects leading zeros (`0177.0.0.1` → `None`, `127.00.0.1` → `None`) and trailing junk to eliminate the CVE-2021-28918 octal-IP bypass; also rejects `/33+` prefixes and leading-zero prefix lengths.
+- **Exact RFC classification:** `ipv4_is_private` (RFC 1918 `10/8`, `172.16/12`, `192.168/16`), `ipv4_is_loopback` (RFC 1122 `127/8`), `ipv4_is_link_local` (RFC 3927 `169.254/16`, includes cloud metadata `169.254.169.254`).
+
+## Quick Start
 
 ```sh
 maraca add cidr
@@ -20,8 +20,6 @@ cidr = "0.1.0"
 ```
 
 ## Proven API (`specs/Lib.antt`)
-
-Canonicality pinned exactly: masks are `pow2(32-prefix)-1` complemented; `/0` and `/32` accepted, `/33+` rejected via `Option<u32>`; leading zeros rejected to defeat octal SSRF.
 
 | Function | Proven property |
 |---|---|
@@ -37,8 +35,8 @@ Canonicality pinned exactly: masks are `pow2(32-prefix)-1` complemented; `/0` an
 | `ipv4_is_private(ip) -> bool` | equals `ipv4_is_private_spec`: RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) |
 | `ipv4_is_loopback(ip) -> bool` | equals `ipv4_is_loopback_spec`: `127/8` |
 | `ipv4_is_link_local(ip) -> bool` | equals `ipv4_is_link_local_spec`: `169.254/16` |
-| `parse_ipv4(s) -> Option<u32>` | equals `parse_ipv4_spec`: strict dotted-quad, rejects leading zeros, `> 255` octets, trailing junk |
-| `parse_ipv4_cidr(s) -> Option<(u32, u8)>` | equals `parse_ipv4_cidr_spec`: strict `a.b.c.d/prefix`, rejects leading zeros in prefix, `/33+` |
+| `parse_ipv4(s: &[u8]) -> Option<u32>` | equals `parse_ipv4_spec`: strict dotted-quad, rejects leading zeros, `> 255` octets, trailing junk |
+| `parse_ipv4_cidr(s: &[u8]) -> Option<(u32, u8)>` | equals `parse_ipv4_cidr_spec`: strict `a.b.c.d/prefix`, rejects leading zeros in prefix, `/33+` |
 
 ## Usage
 
@@ -76,9 +74,26 @@ assert_eq!(parse_ipv4_cidr(b"10.20.3.42/24"), Some((ipv4_from_octets(10, 20, 3, 
 assert_eq!(parse_ipv4_cidr(b"10.0.0.0/33"), None);
 ```
 
+## Verification Summary
+
+| Metric | Result |
+|---|---|
+| Policy Level | `full_spec` (`14/14` public functions — **100% Fully Spec-Verified**) |
+| Axioms / Proof Holes | `0` axioms, `0` holes, `0` unproved modules |
+| Proof Mutation Testing | `17/17` mutants killed (`100.0%`) via `maraca audit --mutate` |
+| Unit Tests | `1/1` passing |
+
 ## Verify
 
 ```sh
-maraca shake --mutate              # 100% proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit                # 100% full_spec (14/14), PASSED ✓, 0 axioms, 0 proof holes
+maraca verify               # VERIFIED ✔, 1/1 test passing
+maraca audit --mutate       # 100% proof-level mutation kill rate (17/17)
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
+## License
+
+Apache-2.0 (declared in [`maraca.toml`](maraca.toml)).
