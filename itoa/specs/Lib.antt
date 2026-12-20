@@ -1,7 +1,17 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+-- Complete mathematical base-10 decimal formatting specification for `itoa` v0.2.0:
+--   `dec_digits_u n` = exact canonical ASCII decimal byte sequence of natural `n`
+--   `dec_digits_i z` = exact canonical ASCII signed decimal byte sequence of integer `z`
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use ltb_ℤ, magnitude, pos, ℤ
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+mod specs where
 
 -- Decimal digit length bounds for fixed-width integers.
 abbrev pub U32DecLen : ℕ → Type 0
@@ -21,3 +31,29 @@ U128DecLen n = (1 ≤ n) × (n ≤ 39)
 
 abbrev pub I128DecLen : ℕ → Type 0
 I128DecLen n = (1 ≤ n) × (n ≤ 40)
+
+-- Textbook base-10 digit emission for positive naturals (40 digits covers all u128 < 10^39).
+unfoldable pub dec_digits_pos : ℕ → ℕ → List ℕ → List ℕ
+dec_digits_pos zero _ acc = acc
+dec_digits_pos (suc fuel) n acc =
+  cond (eqb n 0) acc (dec_digits_pos fuel (n / 10) ((48 + n % 10) ∷ acc))
+
+-- Exact canonical ASCII decimal bytes of `n : ℕ` (no leading zeros, `"0"` for `0`).
+abbrev pub dec_digits_u : ℕ → List ℕ
+dec_digits_u n = cond (eqb n 0) (48 ∷ []) (dec_digits_pos 40 n [])
+
+-- Exact canonical ASCII decimal bytes of signed integer `z : ℤ`.
+abbrev pub dec_digits_i : ℤ → List ℕ
+dec_digits_i z =
+  cond (ltb_ℤ z (pos 0))
+    (45 ∷ dec_digits_u (magnitude z))
+    (dec_digits_u (magnitude z))
+
+-- 4-digit zero-padded ASCII decimal block for `0 ≤ r < 10000`.
+abbrev pub dec_block4 : ℕ → List ℕ
+dec_block4 r =
+  (48 + (r / 1000) % 10) ∷ (48 + (r / 100) % 10) ∷ (48 + (r / 10) % 10) ∷ (48 + r % 10) ∷ []
+
+-- 2-digit zero-padded ASCII decimal block for `0 ≤ r < 100`.
+abbrev pub dec_block2 : ℕ → List ℕ
+dec_block2 r = (48 + (r / 10) % 10) ∷ (48 + r % 10) ∷ []

@@ -1,4 +1,634 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.itoa.crate.needs use
+    write_2digits-returns-clause-unnamed-2-goal,
+    write_4digits-returns-clause-unnamed-2-goal,
+    write_tail_u10000-overflow_sub-curr-goal,
+    write_tail_u10000-write_2digits-requires-goal,
+    write_tail_u10000-overflow_sub-curr-then-n2-lt10-goal,
+    write_tail_u10000-in_bounds-buf-goal,
+    write_tail_u10000-overflow_sub-curr-else-n2-lt10-goal,
+    write_tail_u10000-write_2digits-else-n2-lt10-requires-goal,
+    write_tail_u10000-returns-goal,
+    write_tail_u10000-returns-clause-unnamed-2-goal,
+    write_tail_u10000-returns-clause-unnamed-4-goal,
+    format_u64_buf-write_tail_u10000-requires-goal,
+    format_u64_buf-returns-clause-unnamed-3-goal,
+    format_u64_buf-returns-clause-unnamed-4-goal,
+    write_u64-returns-clause-unnamed-2-goal,
+    write_i64-overflow_sub-s-goal,
+    write_i64-returns-clause-unnamed-2-goal,
+    write_u32-write_tail_u10000-start-requires-goal,
+    write_u32-returns-then-len-len-clause-unnamed-2-goal,
+    write_u32-returns-clause-unnamed-2-goal,
+    write_i32-returns-in-None-clause-unnamed-2-goal,
+    write_i32-returns-clause-unnamed-2-goal,
+    write_u128-loop-step-init-goal,
+    write_u128-loop-step-preserved-goal,
+    write_u128-write_tail_u10000-start-requires-goal,
+    write_u128-returns-clause-unnamed-2-goal,
+    write_i128-returns-in-None-clause-unnamed-2-goal,
+    write_i128-returns-clause-unnamed-2-goal,
+    format_i64-overflow_sub-s-goal,
+    format_i64-returns-clause-unnamed-2-goal
+from Rattle.itoa.specs use dec_block2, dec_block4, dec_digits_i, dec_digits_pos, dec_digits_u
+from native.Bool use ltb
+from native.List use drop, length, length-replicate, replicate, set, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- ── Control-flow & arithmetic helpers ───────────────────────────────────────
+
+split_lt_go : {P : Type 0} → (a b : ℕ) → (c : Bool) → (ltb a b ≡ c) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt_go a b true hc f g = f (grind_qf)
+split_lt_go a b false hc f g = g (grind_qf)
+
+split_lt : {P : Type 0} → (a b : ℕ) → ((a < b) → P) → ((b ≤ a) → P) → P
+split_lt {P} a b f g = split_lt_go {P = P} a b (ltb a b) refl f g
+
+pow_suc : (b e : ℕ) → b ^ (e + 1) ≡ (b ^ e) * b
+pow_suc b zero = grind_qf
+pow_suc b (suc e) =
+  let ih = pow_suc b e in
+  grind_qf
+
+mul_le_compat : (a c k : ℕ) → (a ≤ c) → a * k ≤ c * k
+mul_le_compat a c zero h = grind_qf
+mul_le_compat a c (suc k) h =
+  let ih = mul_le_compat a c k h in
+  grind_qf
+
+mul_pow_step : (n b e : ℕ) → (n / b) * (b ^ (e + 1)) ≤ n * (b ^ e)
+mul_pow_step n b e =
+  let hp = pow_suc b e in
+  let h1 : (n / b) * b ≤ n = grind_qf in
+  let h2 = mul_le_compat ((n / b) * b) n (b ^ e) h1 in
+  grind_qf
+
+pow10_mono : (k fuel : ℕ) → 10 ^ fuel ≤ 10 ^ (k + fuel)
+pow10_mono zero fuel = grind_qf
+pow10_mono (suc k) fuel =
+  let ih = pow10_mono k fuel in
+  grind_qf
+
+-- ── List / slice algebra helpers ────────────────────────────────────────────
+
+append_nil : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+append_nil [] = refl
+append_nil (x ∷ xs) =
+  let ih = append_nil xs in
+  grind_qf
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] ys zs = refl
+append_assoc (x ∷ xs) ys zs =
+  let ih = append_assoc xs ys zs in
+  grind_qf
+
+len_append : {A : Type 0} → (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+len_append [] ys = grind_qf
+len_append (x ∷ xs) ys =
+  let ih = len_append xs ys in
+  grind_qf
+
+drop_nil_ge : {A : Type 0} → (n : ℕ) → (xs : List A) → (length xs ≤ n) → drop n xs ≡ []
+drop_nil_ge zero [] h = refl
+drop_nil_ge zero (x ∷ xs) h = grind_qf
+drop_nil_ge (suc n) [] h = refl
+drop_nil_ge (suc n) (x ∷ xs) h = drop_nil_ge n xs (grind_qf)
+
+drop_set_at : {A : Type 0} → (xs : List A) → (p : ℕ) → (v : A) → (p < length xs)
+  → drop p (set xs p v) ≡ v ∷ drop (p + 1) xs
+drop_set_at [] p v hp = grind_qf
+drop_set_at (x ∷ xs) zero v hp = grind_qf
+drop_set_at (x ∷ xs) (suc p) v hp =
+  let ih = drop_set_at xs p v (grind_qf) in
+  grind_qf
+
+drop_set_above : {A : Type 0} → (xs : List A) → (p q : ℕ) → (v : A) → (p ≤ q)
+  → drop p (set xs q v) ≡ set (drop p xs) (q - p) v
+drop_set_above [] zero q v h = grind_qf
+drop_set_above [] (suc p) q v h = grind_qf
+drop_set_above (x ∷ xs) zero zero v h = grind_qf
+drop_set_above (x ∷ xs) zero (suc q) v h = grind_qf
+drop_set_above (x ∷ xs) (suc p) zero v h = grind_qf
+drop_set_above (x ∷ xs) (suc p) (suc q) v h =
+  let ih = drop_set_above xs p q v (grind_qf) in
+  grind_qf
+
+drop_drop : {A : Type 0} → (m n : ℕ) → (xs : List A) → drop m (drop n xs) ≡ drop (n + m) xs
+drop_drop m zero xs = grind_qf
+drop_drop m (suc n) [] = grind_qf
+drop_drop m (suc n) (x ∷ xs) =
+  let ih = drop_drop m n xs in
+  grind_qf
+
+drop_set2 : {A : Type 0} → (xs : List A) → (p : ℕ) → (a b : A) → (p + 2 ≤ length xs)
+  → drop p (set (set xs p a) (p + 1) b) ≡ a ∷ b ∷ drop (p + 2) xs
+drop_set2 {A = A} xs p a b h =
+  let h1 = drop_set_above (set xs p a) p (p + 1) b (grind_qf) in
+  let h2 = drop_set_at xs p a (grind_qf) in
+  let h3 = drop_set_at xs (p + 1) b (grind_qf) in
+  let h4 = drop_set_above xs (p + 1) (p + 1) b (grind_qf) in
+  grind_qf
+
+len_drop : {A : Type 0} → (n : ℕ) → (xs : List A) → length (drop n xs) ≡ length xs - n
+len_drop zero xs = grind_qf
+len_drop (suc n) [] = grind_qf
+len_drop (suc n) (x ∷ xs) =
+  let ih = len_drop n xs in
+  grind_qf
+
+drop_set4 : {A : Type 0} → (xs : List A) → (p : ℕ) → (a b c d : A) → (p + 4 ≤ length xs)
+  → drop p (set (set (set (set xs p a) (p + 1) b) (p + 2) c) (p + 3) d)
+      ≡ a ∷ b ∷ c ∷ d ∷ drop (p + 4) xs
+drop_set4 {A = A} xs p a b c d h =
+  let s1 = set xs p a in
+  let s2 = set s1 (p + 1) b in
+  let s3 = set s2 (p + 2) c in
+  let h2a = drop_set2 xs p a b (grind_qf) in
+  let h3 = drop_set_above s2 p (p + 2) c (grind_qf) in
+  let h4 = drop_set_above s3 p (p + 3) d (grind_qf) in
+  let hl = len_drop (p + 2) xs in
+  let h2b = drop_set2 (drop (p + 2) xs) 0 c d (grind_qf) in
+  let hd = drop_drop 2 (p + 2) xs in
+  grind_qf
+
+len_set : {A : Type 0} → (xs : List A) → (p : ℕ) → (v : A) → length (set xs p v) ≡ length xs
+len_set [] p v = grind_qf
+len_set (x ∷ xs) zero v = grind_qf
+len_set (x ∷ xs) (suc p) v =
+  let ih = len_set xs p v in
+  grind_qf
+
+take_append_exact : {A : Type 0} → (xs ys : List A) → (k : ℕ) → (length xs ≡ k)
+  → take k (xs ++ ys) ≡ xs
+take_append_exact [] ys zero h = refl
+take_append_exact [] ys (suc k) h = grind_qf
+take_append_exact (x ∷ xs) ys zero h = grind_qf
+take_append_exact (x ∷ xs) ys (suc k) h =
+  let ih = take_append_exact xs ys k (grind_qf) in
+  grind_qf
+
+take1_set0 : {A : Type 0} → (xs : List A) → (v : A) → (0 < length xs) → take 1 (set xs 0 v) ≡ v ∷ []
+take1_set0 [] v h = grind_qf
+take1_set0 (x ∷ xs) v h = grind_qf
+
+len_take : {A : Type 0} → (n : ℕ) → (xs : List A) → (n ≤ length xs) → length (take n xs) ≡ n
+len_take zero xs h = grind_qf
+len_take (suc n) [] h = grind_qf
+len_take (suc n) (x ∷ xs) h =
+  let ih = len_take n xs (grind_qf) in
+  grind_qf
+
+-- ── Base-10 canonical decimal digit lemmas ──────────────────────────────────
+
+dec_pos_acc : (fuel n : ℕ) → (acc : List ℕ)
+  → dec_digits_pos fuel n acc ≡ dec_digits_pos fuel n [] ++ acc
+unfolding dec_digits_pos
+dec_pos_acc zero n acc = refl
+dec_pos_acc (suc f) n acc =
+  let ih1 = dec_pos_acc f (n / 10) ((48 + n % 10) ∷ acc) in
+  let ih2 = dec_pos_acc f (n / 10) ((48 + n % 10) ∷ []) in
+  let ha = append_assoc (dec_digits_pos f (n / 10) []) ((48 + n % 10) ∷ []) acc in
+  grind_qf
+
+dec_pos_extra : (fuel n : ℕ) → (acc : List ℕ) → (n < 10 ^ fuel)
+  → dec_digits_pos (suc fuel) n acc ≡ dec_digits_pos fuel n acc
+unfolding dec_digits_pos
+dec_pos_extra zero n acc hn = grind_qf
+dec_pos_extra (suc f) n acc hn =
+  let ih = dec_pos_extra f (n / 10) ((48 + n % 10) ∷ acc) (grind_qf) in
+  grind_qf
+
+dec_pos_extra_k : (k fuel n : ℕ) → (acc : List ℕ) → (n < 10 ^ fuel)
+  → dec_digits_pos (k + fuel) n acc ≡ dec_digits_pos fuel n acc
+dec_pos_extra_k zero fuel n acc hn = grind_qf
+dec_pos_extra_k (suc k) fuel n acc hn =
+  let hm = pow10_mono k fuel in
+  let h1 = dec_pos_extra (k + fuel) n acc (grind_qf) in
+  let ih = dec_pos_extra_k k fuel n acc hn in
+  grind_qf
+
+len_dec_pos_le : (fuel n : ℕ) → (acc : List ℕ) → (n < 10 ^ fuel)
+  → length (dec_digits_pos fuel n acc) ≤ fuel + length acc
+unfolding dec_digits_pos
+len_dec_pos_le zero n acc hn = grind_qf
+len_dec_pos_le (suc f) n acc hn =
+  let ih = len_dec_pos_le f (n / 10) ((48 + n % 10) ∷ acc) (grind_qf) in
+  grind_qf
+
+dec_len_le : (k n : ℕ) → (0 < k) → (k ≤ 40) → (n < 10 ^ k)
+  → length (dec_digits_u n) ≤ k
+dec_len_le k n hk hk40 hn =
+  let hex = dec_pos_extra_k (40 - k) k n [] hn in
+  let hle = len_dec_pos_le k n [] hn in
+  grind_qf
+
+dec_digits_1 : (n : ℕ) → (n < 10) → dec_digits_u n ≡ (48 + n) ∷ []
+unfolding dec_digits_pos
+dec_digits_1 n hn =
+  let hex = dec_pos_extra_k 39 1 n [] (grind_qf) in
+  grind_qf
+
+dec_digits_2 : (n : ℕ) → (10 ≤ n) → (n < 100) → dec_digits_u n ≡ dec_block2 n
+unfolding dec_digits_pos
+dec_digits_2 n h1 h2 =
+  let hex = dec_pos_extra_k 38 2 n [] (grind_qf) in
+  grind_qf
+
+dec_digits_div10 : (n : ℕ) → (10 ≤ n) → (n < 10 ^ 40)
+  → dec_digits_u n ≡ dec_digits_u (n / 10) ++ ((48 + n % 10) ∷ [])
+unfolding dec_digits_pos
+dec_digits_div10 n h10 hlt =
+  let hacc = dec_pos_acc 39 (n / 10) ((48 + n % 10) ∷ []) in
+  let hex = dec_pos_extra 39 (n / 10) [] (grind_qf) in
+  grind_qf
+
+dec_digits_div100 : (n : ℕ) → (100 ≤ n) → (n < 10 ^ 40)
+  → dec_digits_u n ≡ dec_digits_u (n / 100) ++ dec_block2 (n % 100)
+dec_digits_div100 n h100 hlt =
+  let d1 = dec_digits_div10 n (grind_qf) hlt in
+  let d2 = dec_digits_div10 (n / 10) (grind_qf) (grind_qf) in
+  let ha = append_assoc (dec_digits_u (n / 100)) ((48 + (n / 10) % 10) ∷ []) ((48 + n % 10) ∷ []) in
+  grind_qf
+
+dec_digits_div10000 : (n : ℕ) → (10000 ≤ n) → (n < 10 ^ 40)
+  → dec_digits_u n ≡ dec_digits_u (n / 10000) ++ dec_block4 (n % 10000)
+dec_digits_div10000 n h10000 hlt =
+  let d1 = dec_digits_div100 n (grind_qf) hlt in
+  let d2 = dec_digits_div100 (n / 100) (grind_qf) (grind_qf) in
+  let ha = append_assoc (dec_digits_u (n / 10000)) (dec_block2 ((n / 100) % 100)) (dec_block2 (n % 100)) in
+  grind_qf
+
+dec_digits_div1e8 : (n : ℕ) → (100000000 ≤ n) → (n < 10 ^ 40)
+  → dec_digits_u n ≡ dec_digits_u (n / 100000000) ++ (dec_block4 ((n % 100000000) / 10000) ++ dec_block4 (n % 10000))
+dec_digits_div1e8 n h1e8 hlt =
+  let d1 = dec_digits_div10000 n (grind_qf) hlt in
+  let d2 = dec_digits_div10000 (n / 10000) (grind_qf) (grind_qf) in
+  let ha = append_assoc (dec_digits_u (n / 100000000)) (dec_block4 ((n % 100000000) / 10000)) (dec_block4 (n % 10000)) in
+  grind_qf
+
+dec_len_lt10000 : (n : ℕ) → (n < 10000)
+  → ((n < 10 → length (dec_digits_u n) ≡ 1)
+     × (10 ≤ n → n < 100 → length (dec_digits_u n) ≡ 2)
+     × (100 ≤ n → n < 1000 → length (dec_digits_u n) ≡ 3)
+     × (1000 ≤ n → length (dec_digits_u n) ≡ 4))
+dec_len_lt10000 n hn =
+  ( (λ h1. let e = dec_digits_1 n h1 in grind_qf)
+  , (λ h1 h2. let e = dec_digits_2 n h1 h2 in grind_qf)
+  , (λ h1 h2.
+      let d = dec_digits_div100 n h1 (grind_qf) in
+      let e = dec_digits_1 (n / 100) (grind_qf) in
+      let hl = len_append (dec_digits_u (n / 100)) (dec_block2 (n % 100)) in
+      grind_qf)
+  , (λ h1.
+      let d = dec_digits_div100 n (grind_qf) (grind_qf) in
+      let e = dec_digits_2 (n / 100) (grind_qf) (grind_qf) in
+      let hl = len_append (dec_digits_u (n / 100)) (dec_block2 (n % 100)) in
+      grind_qf)
+  )
+
+dec_len_ge3 : (n : ℕ) → (100 ≤ n) → (n < 10000) → 3 ≤ length (dec_digits_u n)
+dec_len_ge3 n h1 h2 =
+  let hl = dec_len_lt10000 n h2 in
+  split_lt n 1000
+    (λ hlt. let e = hl.2 h1 hlt in grind_qf)
+    (λ hge. let e = hl.3 hge in grind_qf)
+
+-- ── Function proofs ──────────────────────────────────────────────────────────
+
+pub write_2digits-returns-clause-unnamed-2 : write_2digits-returns-clause-unnamed-2-goal {𝓁}
+write_2digits-returns-clause-unnamed-2 known =
+  let h = drop_set2 known.args.buf.old known.args.pos known.lut_hi-buf.result known.lut_lo-buf.result (grind_qf) in
+  grind_qf
+
+pub write_4digits-returns-clause-unnamed-2 : write_4digits-returns-clause-unnamed-2-goal {𝓁}
+write_4digits-returns-clause-unnamed-2 known =
+  let h = drop_set4 known.args.buf.old known.args.pos known.lut_hi-buf.result known.lut_lo-buf.result known.lut_hi-buf-2.result known.lut_lo-buf-2.result (grind_qf) in
+  grind_qf
+
+pub write_tail_u10000-overflow_sub-curr : write_tail_u10000-overflow_sub-curr-goal {𝓁}
+write_tail_u10000-overflow_sub-curr known =
+  let h3 = dec_len_ge3 known.args.n2 (grind_qf) (grind_qf) in
+  grind_qf
+
+pub write_tail_u10000-write_2digits-requires : write_tail_u10000-write_2digits-requires-goal {𝓁}
+write_tail_u10000-write_2digits-requires known =
+  let h3 = dec_len_ge3 known.args.n2 (grind_qf) (grind_qf) in
+  grind_qf
+
+pub write_tail_u10000-overflow_sub-curr-then-n2-lt10 : write_tail_u10000-overflow_sub-curr-then-n2-lt10-goal {𝓁}
+write_tail_u10000-overflow_sub-curr-then-n2-lt10 known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w ↦ let e = hl.2 (grind_qf) (grind_qf) in grind_qf
+    | inr w ↦ let e = hl.0 (grind_qf) in grind_qf
+  ]
+
+pub write_tail_u10000-in_bounds-buf : write_tail_u10000-in_bounds-buf-goal {𝓁}
+write_tail_u10000-in_bounds-buf known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w ↦ let e = hl.2 (grind_qf) (grind_qf) in grind_qf
+    | inr w ↦ let e = hl.0 (grind_qf) in grind_qf
+  ]
+
+pub write_tail_u10000-overflow_sub-curr-else-n2-lt10 : write_tail_u10000-overflow_sub-curr-else-n2-lt10-goal {𝓁}
+write_tail_u10000-overflow_sub-curr-else-n2-lt10 known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w ↦ let e = hl.3 (grind_qf) in grind_qf
+    | inr w ↦ let e = hl.1 (grind_qf) (grind_qf) in grind_qf
+  ]
+
+pub write_tail_u10000-write_2digits-else-n2-lt10-requires : write_tail_u10000-write_2digits-else-n2-lt10-requires-goal {𝓁}
+write_tail_u10000-write_2digits-else-n2-lt10-requires known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w ↦ let e = hl.3 (grind_qf) in grind_qf
+    | inr w ↦ let e = hl.1 (grind_qf) (grind_qf) in grind_qf
+  ]
+
+pub write_tail_u10000-returns : write_tail_u10000-returns-goal {𝓁}
+write_tail_u10000-returns known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w1 ↦ elim known.if-n2-lt10.branch [
+        | inl w2 ↦ let e = hl.2 (grind_qf) (grind_qf) in grind_qf
+        | inr w2 ↦ let e = hl.3 (grind_qf) in grind_qf
+      ]
+    | inr w1 ↦ elim known.if-n2-lt10.branch [
+        | inl w2 ↦ let e = hl.0 (grind_qf) in grind_qf
+        | inr w2 ↦ let e = hl.1 (grind_qf) (grind_qf) in grind_qf
+      ]
+  ]
+
+pub write_tail_u10000-returns-clause-unnamed-2 : write_tail_u10000-returns-clause-unnamed-2-goal {𝓁}
+write_tail_u10000-returns-clause-unnamed-2 known =
+  let hl = dec_len_lt10000 known.args.n2 (grind_qf) in
+  elim known.if-n2-ge100.branch [
+    | inl w1 ↦
+        elim known.if-n2-lt10.branch [
+          | inl w2 ↦ let e = hl.2 (grind_qf) (grind_qf) in grind_qf
+          | inr w2 ↦ let e = hl.3 (grind_qf) in grind_qf
+        ]
+    | inr w1 ↦
+        elim known.if-n2-lt10.branch [
+          | inl w2 ↦ let e = hl.0 (grind_qf) in grind_qf
+          | inr w2 ↦ let e = hl.1 (grind_qf) (grind_qf) in grind_qf
+        ]
+  ]
+
+pub write_tail_u10000-returns-clause-unnamed-4 : write_tail_u10000-returns-clause-unnamed-4-goal {𝓁}
+write_tail_u10000-returns-clause-unnamed-4 known =
+  elim known.if-n2-ge100.branch [
+    | inl w1 ↦
+        let hd = dec_digits_div100 known.args.n2 (grind_qf) (grind_qf) in
+        elim known.if-n2-lt10.branch [
+          | inl w2 ↦
+              let e1 = dec_digits_1 (known.args.n2 / 100) (grind_qf) in
+              let hs = drop_set_at known.if-n2-ge100.buf w2.curr.result (48 + known.if-n2-ge100.n2) (grind_qf) in
+              let ha = append_assoc (dec_digits_u (known.args.n2 / 100)) (dec_block2 (known.args.n2 % 100)) (drop known.args.curr known.args.buf.old) in
+              grind_qf
+          | inr w2 ↦
+              let e2 = dec_digits_2 (known.args.n2 / 100) (grind_qf) (grind_qf) in
+              let ha = append_assoc (dec_digits_u (known.args.n2 / 100)) (dec_block2 (known.args.n2 % 100)) (drop known.args.curr known.args.buf.old) in
+              grind_qf
+        ]
+    | inr w1 ↦
+        elim known.if-n2-lt10.branch [
+          | inl w2 ↦
+              let e1 = dec_digits_1 known.args.n2 (grind_qf) in
+              let hs = drop_set_at known.if-n2-ge100.buf w2.curr.result (48 + known.if-n2-ge100.n2) (grind_qf) in
+              grind_qf
+          | inr w2 ↦
+              let e2 = dec_digits_2 known.args.n2 (grind_qf) (grind_qf) in
+              grind_qf
+        ]
+  ]
+
+pub format_u64_buf-write_tail_u10000-requires : format_u64_buf-write_tail_u10000-requires-goal {𝓁}
+format_u64_buf-write_tail_u10000-requires known =
+  let h = dec_len_le 4 known.if-n32-ge10000.n32 (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub format_u64_buf-returns-clause-unnamed-4 : format_u64_buf-returns-clause-unnamed-4-goal {𝓁}
+format_u64_buf-returns-clause-unnamed-4 known =
+  let hdnil = drop_nil_ge 20 known.args.buf.old (grind_qf) in
+  elim known.if-n-ge100000000.branch [
+    | inl w8 ↦
+        let d8 = dec_digits_div1e8 known.args.n (grind_qf) (grind_qf) in
+        elim w8.if-n-ge100000000-then-n-ge100000000.branch [
+          | inl w16 ↦
+              let d16 = dec_digits_div1e8 (known.args.n / 100000000) (grind_qf) (grind_qf) in
+              let a1 = append_assoc (dec_digits_u (known.args.n / 100000000 / 100000000)) (dec_block4 ((known.args.n / 100000000 % 100000000) / 10000) ++ dec_block4 (known.args.n / 100000000 % 10000)) (dec_block4 ((known.args.n % 100000000) / 10000) ++ dec_block4 (known.args.n % 10000)) in
+              let a2 = append_assoc (dec_block4 ((known.args.n / 100000000 % 100000000) / 10000)) (dec_block4 (known.args.n / 100000000 % 10000)) (dec_block4 ((known.args.n % 100000000) / 10000) ++ dec_block4 (known.args.n % 10000)) in
+              let an = append_nil (dec_block4 (known.args.n % 10000)) in
+              grind_qf
+          | inr w8only ↦
+              elim known.if-n32-ge10000.branch [
+                | inl w4 ↦
+                    let d4 = dec_digits_div10000 (known.args.n / 100000000) (grind_qf) (grind_qf) in
+                    let a1 = append_assoc (dec_digits_u (known.args.n / 100000000 / 10000)) (dec_block4 (known.args.n / 100000000 % 10000)) (dec_block4 ((known.args.n % 100000000) / 10000) ++ dec_block4 (known.args.n % 10000)) in
+                    let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                    grind_qf
+                | inr w0 ↦
+                    let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                    grind_qf
+              ]
+        ]
+    | inr wno8 ↦
+        elim known.if-n32-ge10000.branch [
+          | inl w4 ↦
+              let d4 = dec_digits_div10000 known.args.n (grind_qf) (grind_qf) in
+              let an = append_nil (dec_block4 (known.args.n % 10000)) in
+              grind_qf
+          | inr w0 ↦
+              let an = append_nil (dec_digits_u known.args.n) in
+              grind_qf
+        ]
+  ]
+
+pub format_u64_buf-returns-clause-unnamed-3 : format_u64_buf-returns-clause-unnamed-3-goal {𝓁}
+format_u64_buf-returns-clause-unnamed-3 known =
+  let hlen = len_drop known.write_tail_u10000.result known.args.buf.new in
+  let h4 = format_u64_buf-returns-clause-unnamed-4 known in
+  grind_qf
+
+pub write_u64-returns-clause-unnamed-2 : write_u64-returns-clause-unnamed-2-goal {𝓁}
+write_u64-returns-clause-unnamed-2 known =
+  let h = take_append_exact (drop known.format_u64_buf-start.result known.borrow-format_u64_buf.new) (drop known.len.result known.args.dst.old) known.len.result (grind_qf) in
+  grind_qf
+
+pub write_i64-overflow_sub-s : write_i64-overflow_sub-s-goal {𝓁}
+write_i64-overflow_sub-s known =
+  let hle = dec_len_le 19 known.unsigned_abs-mag.result (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub write_i64-returns-clause-unnamed-2 : write_i64-returns-clause-unnamed-2-goal {𝓁}
+write_i64-returns-clause-unnamed-2 known =
+  elim known.if-n-lt0.branch [
+    | inl wneg ↦
+        let hle = dec_len_le 19 known.unsigned_abs-mag.result (grind_qf) (grind_qf) (grind_qf) in
+        let hd = drop_set_at known.borrow-format_u64_buf.new wneg.s.result 45 (grind_qf) in
+        let h = take_append_exact (drop wneg.s.result (set known.borrow-format_u64_buf.new wneg.s.result 45)) (drop wneg.len.result known.args.dst.old) wneg.len.result (grind_qf) in
+        grind_qf
+    | inr wpos ↦
+        let h = take_append_exact (drop known.format_u64_buf-start.result known.borrow-format_u64_buf.new) (drop wpos.len.result known.args.dst.old) wpos.len.result (grind_qf) in
+        grind_qf
+  ]
+
+pub write_u32-write_tail_u10000-start-requires : write_u32-write_tail_u10000-start-requires-goal {𝓁}
+write_u32-write_tail_u10000-start-requires known =
+  let hr = length-replicate {A = ℕ} 10 0 in
+  elim known.if-v-ge10000.branch [
+    | inl w1 ↦
+        elim known.if-v-ge10000-2.branch [
+          | inl w2 ↦ let h = dec_len_le 2 known.if-v-ge10000-2.v (grind_qf) (grind_qf) (grind_qf) in grind_qf
+          | inr w2 ↦ let h = dec_len_le 4 known.if-v-ge10000-2.v (grind_qf) (grind_qf) (grind_qf) in grind_qf
+        ]
+    | inr w1 ↦
+        let h = dec_len_le 4 known.if-v-ge10000-2.v (grind_qf) (grind_qf) (grind_qf) in
+        grind_qf
+  ]
+
+pub write_u32-returns-then-len-len-clause-unnamed-2 : write_u32-returns-then-len-len-clause-unnamed-2-goal {𝓁}
+write_u32-returns-then-len-len-clause-unnamed-2 known =
+  let hdnil = drop_nil_ge 10 known.as_mut_slice-slice.result.old (grind_qf) in
+  let hdrop : drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new ≡ dec_digits_u known.args.n =
+    elim known.if-v-ge10000.branch [
+      | inl w1 ↦
+          let d1 = dec_digits_div10000 known.args.n (grind_qf) (grind_qf) in
+          elim known.if-v-ge10000-2.branch [
+            | inl w2 ↦
+                let d2 = dec_digits_div10000 (known.args.n / 10000) (grind_qf) (grind_qf) in
+                let a1 = append_assoc (dec_digits_u (known.args.n / 10000 / 10000)) (dec_block4 (known.args.n / 10000 % 10000)) (dec_block4 (known.args.n % 10000)) in
+                let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                grind_qf
+            | inr w2 ↦
+                let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                grind_qf
+          ]
+      | inr w1 ↦
+          let an = append_nil (dec_digits_u known.args.n) in
+          grind_qf
+    ]
+  in
+  let hl = len_drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new in
+  grind_qf
+
+pub write_u32-returns-clause-unnamed-2 : write_u32-returns-clause-unnamed-2-goal {𝓁}
+write_u32-returns-clause-unnamed-2 known =
+  let hdnil = drop_nil_ge 10 known.as_mut_slice-slice.result.old (grind_qf) in
+  let hdrop : drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new ≡ dec_digits_u known.args.n =
+    elim known.if-v-ge10000.branch [
+      | inl w1 ↦
+          let d1 = dec_digits_div10000 known.args.n (grind_qf) (grind_qf) in
+          elim known.if-v-ge10000-2.branch [
+            | inl w2 ↦
+                let d2 = dec_digits_div10000 (known.args.n / 10000) (grind_qf) (grind_qf) in
+                let a1 = append_assoc (dec_digits_u (known.args.n / 10000 / 10000)) (dec_block4 (known.args.n / 10000 % 10000)) (dec_block4 (known.args.n % 10000)) in
+                let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                grind_qf
+            | inr w2 ↦
+                let an = append_nil (dec_block4 (known.args.n % 10000)) in
+                grind_qf
+          ]
+      | inr w1 ↦
+          let an = append_nil (dec_digits_u known.args.n) in
+          grind_qf
+    ]
+  in
+  let hl = len_drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new in
+  let h = take_append_exact (drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new) (drop known.len.result known.args.dst.old) known.len.result (grind_qf) in
+  grind_qf
+
+pub write_i32-returns-in-None-clause-unnamed-2 : write_i32-returns-in-None-clause-unnamed-2-goal {𝓁}
+write_i32-returns-in-None-clause-unnamed-2 known =
+  let hr = length-replicate {A = ℕ} 11 0 in
+  let ls = len_set (replicate {A = ℕ} 11 0) 0 45 in
+  let hle = dec_len_le 10 known.unsigned_abs.result (grind_qf) (grind_qf) (grind_qf) in
+  let hd = len_drop 1 (set (replicate {A = ℕ} 11 0) 0 45) in
+  grind_qf
+
+pub write_i32-returns-clause-unnamed-2 : write_i32-returns-clause-unnamed-2-goal {𝓁}
+write_i32-returns-clause-unnamed-2 known =
+  elim known.if-n-lt0.branch [
+    | inl wneg ↦
+        let hr = length-replicate {A = ℕ} 11 0 in
+        let h0 = take1_set0 (replicate {A = ℕ} 11 0) 45 (grind_qf) in
+        let h1 = take_append_exact (take wneg.len.result wneg.borrow-as_mut_slice.new) (drop wneg.len.result known.args.dst.old) wneg.len.result (grind_qf) in
+        let ht = len_take wneg.len.result wneg.borrow-as_mut_slice.new (grind_qf) in
+        grind_qf
+    | inr wpos ↦ grind_qf
+  ]
+
+pub write_u128-loop-step-init : write_u128-loop-step-init-goal {𝓁}
+write_u128-loop-step-init known =
+  let hr = length-replicate {A = ℕ} 39 0 in
+  let hdnil = drop_nil_ge 39 known.as_mut_slice-slice.result.old (grind_qf) in
+  let han = append_nil (dec_digits_u known.args.n) in
+  grind_qf
+
+pub write_u128-loop-step-preserved : write_u128-loop-step-preserved-goal {𝓁}
+write_u128-loop-step-preserved known =
+  let d4 = dec_digits_div10000 known.loop-step.n (grind_qf) (grind_qf) in
+  let ha = append_assoc (dec_digits_u (known.loop-step.n / 10000)) (dec_block4 (known.loop-step.n % 10000)) (drop known.loop-step.curr known.loop-step.slice) in
+  let hp = mul_pow_step known.loop-step.n 10000 known.loop-step.step in
+  grind_qf
+
+pub write_u128-write_tail_u10000-start-requires : write_u128-write_tail_u10000-start-requires-goal {𝓁}
+write_u128-write_tail_u10000-start-requires known =
+  split_lt known.loop-step.step 9
+    (λ hlt. let h4 = dec_len_le 4 known.loop-step.n (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+    (λ hge. let h3 = dec_len_le 3 known.loop-step.n (grind_qf) (grind_qf) (grind_qf) in grind_qf)
+
+pub write_u128-returns-clause-unnamed-2 : write_u128-returns-clause-unnamed-2-goal {𝓁}
+write_u128-returns-clause-unnamed-2 known =
+  let hl = len_drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new in
+  let h = take_append_exact (drop known.write_tail_u10000-start.result known.borrow-as_mut_slice.new) (drop known.len.result known.args.dst.old) known.len.result (grind_qf) in
+  grind_qf
+
+pub write_i128-returns-in-None-clause-unnamed-2 : write_i128-returns-in-None-clause-unnamed-2-goal {𝓁}
+write_i128-returns-in-None-clause-unnamed-2 known =
+  let hr = length-replicate {A = ℕ} 40 0 in
+  let ls = len_set (replicate {A = ℕ} 40 0) 0 45 in
+  let hle = dec_len_le 39 known.unsigned_abs.result (grind_qf) (grind_qf) (grind_qf) in
+  let hd = len_drop 1 (set (replicate {A = ℕ} 40 0) 0 45) in
+  grind_qf
+
+pub write_i128-returns-clause-unnamed-2 : write_i128-returns-clause-unnamed-2-goal {𝓁}
+write_i128-returns-clause-unnamed-2 known =
+  elim known.if-n-lt0.branch [
+    | inl wneg ↦
+        let hr = length-replicate {A = ℕ} 40 0 in
+        let h0 = take1_set0 (replicate {A = ℕ} 40 0) 45 (grind_qf) in
+        let h1 = take_append_exact (take wneg.len.result wneg.borrow-as_mut_slice.new) (drop wneg.len.result known.args.dst.old) wneg.len.result (grind_qf) in
+        let ht = len_take wneg.len.result wneg.borrow-as_mut_slice.new (grind_qf) in
+        grind_qf
+    | inr wpos ↦ grind_qf
+  ]
+
+pub format_i64-overflow_sub-s : format_i64-overflow_sub-s-goal {𝓁}
+format_i64-overflow_sub-s known =
+  let hle = dec_len_le 19 known.unsigned_abs-mag.result (grind_qf) (grind_qf) (grind_qf) in
+  grind_qf
+
+pub format_i64-returns-clause-unnamed-2 : format_i64-returns-clause-unnamed-2-goal {𝓁}
+format_i64-returns-clause-unnamed-2 known =
+  elim known.if-n-lt0.branch [
+    | inl wneg ↦
+        let hle = dec_len_le 19 known.unsigned_abs-mag.result (grind_qf) (grind_qf) (grind_qf) in
+        let hd = drop_set_at known.borrow-format_u64_buf.new wneg.s.result 45 (grind_qf) in
+        grind (default_tactic)
+    | inr wpos ↦ grind (default_tactic)
+  ]

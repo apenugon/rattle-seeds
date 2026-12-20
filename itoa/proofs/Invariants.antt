@@ -1,0 +1,23 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.itoa.crate.given use write_u128-given
+from Rattle.itoa.specs use dec_digits_u
+from native.List use drop, length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub write_u128 : write_u128-given {𝓁, _}
+write_u128 = record {
+  loop-step = λ now.
+    (now.step ≤ 9)
+    × (now.curr + now.step * 4 ≡ 39)
+    × (length now.slice.old ≡ 39)
+    × (now.n * (10000 ^ now.step) ≤ now.args.n)
+    × (dec_digits_u now.args.n ≡ dec_digits_u now.n ++ drop now.curr now.slice.old);
+  loop-step-measure = λ now. 9 - now.step;
+}
