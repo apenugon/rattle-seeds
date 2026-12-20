@@ -1,0 +1,84 @@
+#![targets("x86_64-linux")]
+
+use keccak256::{keccak256, keccak_f1600};
+use std::time::Instant;
+
+const ITERS_32B: u64 = 200000;
+const ITERS_1KB: u64 = 20000;
+const ITERS_PERM: u64 = 200000;
+
+#[unconfined]
+fn build_input(len: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(((i * 31 + 7) % 251) as u8);
+        i = i + 1;
+    }
+    v
+}
+
+#[unconfined]
+fn bench_keccak256_32b() {
+    let input = build_input(32);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_32B {
+        let d = keccak256(slice);
+        acc = acc.wrapping_add(d[0] as u64).wrapping_add(d[31] as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS_32B;
+    println!("BENCH keccak256_32b {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_keccak256_1kb() {
+    let input = build_input(1024);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        let d = keccak256(slice);
+        acc = acc.wrapping_add(d[0] as u64).wrapping_add(d[31] as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS_1KB;
+    println!("BENCH keccak256_1kb {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_keccak_f1600() {
+    let mut state: [u64; 25] = [0u64; 25];
+    let mut i: u64 = 0;
+    while i < 25 {
+        state[i as usize] = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        i = i + 1;
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for j in 0..ITERS_PERM {
+        keccak_f1600(&mut state);
+        acc = acc.wrapping_add(state[0]).wrapping_add(j);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS_PERM;
+    println!("BENCH keccak_f1600 {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_keccak256_32b();
+    bench_keccak256_1kb();
+    bench_keccak_f1600();
+}

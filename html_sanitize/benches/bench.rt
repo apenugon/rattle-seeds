@@ -1,0 +1,94 @@
+#![targets("x86_64-linux")]
+
+use html_sanitize::{escape_html_text, sanitize_html, strip_all_tags};
+use std::time::Instant;
+
+const ITERS: u64 = 20000;
+
+#[unconfined]
+fn build_text(len: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(b'a' + ((i % 26) as u8));
+        i = i + 1;
+    }
+    v
+}
+
+#[unconfined]
+fn build_html(len: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let tag: [u8; 15] = [
+        b'<', b'b', b'u', b't', b't', b'o', b'n', b'>', b'h', b'e', b'l', b'l', b'o', b'<', b'/',
+    ];
+    let mut i: u64 = 0;
+    while i < len {
+        let k = i % 15;
+        v.push(tag[k as usize]);
+        i = i + 1;
+    }
+    v.push(b'>');
+    v
+}
+
+#[unconfined]
+fn bench_escape_html() {
+    let input = build_text(256);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let out = escape_html_text(slice);
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH escape_html {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_sanitize_html() {
+    let input = build_html(256);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let out = sanitize_html(slice);
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH sanitize_html {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_strip_tags() {
+    let input = build_html(256);
+    let slice = input.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let out = strip_all_tags(slice);
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH strip_tags {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_escape_html();
+    bench_sanitize_html();
+    bench_strip_tags();
+}

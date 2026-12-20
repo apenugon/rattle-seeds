@@ -1,0 +1,70 @@
+#![targets("x86_64-linux")]
+
+use rate_limit::{FixedWindow, GcraLimiter, TokenBucket};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn bench_token_bucket_acquire() {
+    let mut bucket = TokenBucket::new(100, 10, 0);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if bucket.try_acquire(1, i) {
+            acc = acc.wrapping_add(1);
+        }
+        if i % 10 == 0 {
+            bucket.refill(i + 1000);
+        }
+    }
+    let ns = start.elapsed().as_nanos();
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns as u64 * 100) / ITERS;
+    println!("BENCH token_bucket_acquire {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_fixed_window_allow() {
+    let mut window = FixedWindow::new(1000, 500, 0);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if window.allow(i % 2000) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos();
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns as u64 * 100) / ITERS;
+    println!("BENCH fixed_window_allow {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_gcra_check() {
+    let mut limiter = GcraLimiter::new(100, 4);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        if limiter.check(i).is_ok() {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos();
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns as u64 * 100) / ITERS;
+    println!("BENCH gcra_check {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_token_bucket_acquire();
+    bench_fixed_window_allow();
+    bench_gcra_check();
+}

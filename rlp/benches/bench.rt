@@ -1,0 +1,100 @@
+#![targets("x86_64-linux")]
+
+use rlp::{decode_bytes, decode_u64, encode_bytes, encode_u64};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn build_payload(len: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut i: u64 = 0;
+    while i < len {
+        v.push(((i * 37 + 11) % 256) as u8);
+        i = i + 1;
+    }
+    v
+}
+
+#[unconfined]
+fn bench_encode_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let out = encode_u64(i.wrapping_mul(2654435761));
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(out[0] as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH encode_u64 {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_decode_u64() {
+    let encoded = encode_u64(0x0123_4567_89ab_cdef);
+    let slice = encoded.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match decode_u64(slice) {
+            Ok(v) => acc = acc.wrapping_add(v).wrapping_add(i),
+            Err(_) => acc = acc.wrapping_add(1).wrapping_add(i),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH decode_u64 {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_encode_bytes() {
+    let payload = build_payload(64);
+    let slice = payload.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let out = encode_bytes(slice);
+        acc = acc.wrapping_add(out.len() as u64).wrapping_add(out[0] as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH encode_bytes {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_decode_bytes() {
+    let payload = build_payload(64);
+    let encoded = encode_bytes(payload.as_slice());
+    let slice = encoded.as_slice();
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        match decode_bytes(slice) {
+            Ok(out) => acc = acc.wrapping_add(out.len() as u64).wrapping_add(i),
+            Err(_) => acc = acc.wrapping_add(1).wrapping_add(i),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH decode_bytes {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_u64();
+    bench_decode_u64();
+    bench_encode_bytes();
+    bench_decode_bytes();
+}

@@ -1,0 +1,97 @@
+#![targets("x86_64-linux")]
+
+use bigint::U256;
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn bench_overflowing_add() {
+    let a = U256::from_u64(0xdead_beef_cafe_f00d);
+    let b = U256::from_u64(0x0000_0001_0000_0000);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let (sum, overflowed) = a.overflowing_add(&b);
+        if overflowed {
+            acc = acc.wrapping_add(1);
+        }
+        acc = acc.wrapping_add(sum.limbs[0]).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH overflowing_add {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_widening_mul_u64() {
+    let a = U256::from_u64(0x0123_4567_89ab_cdef);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let (lo, hi) = a.widening_mul_u64(i.wrapping_mul(3) + 7);
+        acc = acc.wrapping_add(lo.limbs[0]).wrapping_add(hi).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH widening_mul_u64 {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_to_be_bytes() {
+    let v = U256 {
+        limbs: [
+            0xf0f0_f0f0_f0f0_f0f0,
+            0x0f0f_0f0f_0f0f_0f0f,
+            0xdead_beef_cafe_babe,
+            0x0011_2233_4455_6677,
+        ],
+    };
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let b = v.to_be_bytes();
+        acc = acc.wrapping_add(b[0] as u64).wrapping_add(b[31] as u64).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH to_be_bytes {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+fn bench_from_be_bytes() {
+    let bytes: [u8; 32] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba,
+        0xbe, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0,
+        0xf0, 0xf0,
+    ];
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let v = U256::from_be_bytes(&bytes);
+        acc = acc.wrapping_add(v.limbs[0]).wrapping_add(v.limbs[3]).wrapping_add(i);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffff_ffff {
+        println!("never {}", acc);
+    }
+    let ns100 = (ns * 100) / ITERS;
+    println!("BENCH from_be_bytes {}.{}", ns100 / 100, ns100 % 100);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_overflowing_add();
+    bench_widening_mul_u64();
+    bench_to_be_bytes();
+    bench_from_be_bytes();
+}
