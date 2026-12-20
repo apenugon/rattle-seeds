@@ -1,0 +1,124 @@
+#![targets("x86_64-linux")]
+
+use base58::{encode, decode, encode_u64, decode_u64};
+use std::time::Instant;
+
+const ITERS_ENCODE: u64 = 20000;
+const ITERS_DECODE: u64 = 20000;
+const ITERS_ENCODE_U64: u64 = 100000;
+const ITERS_DECODE_U64: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode() {
+    // 32B Solana pubkey (deterministic)
+    let mut pubkey = [0u8; 32];
+    for i in 0..32 {
+        pubkey[i] = (i as u8).wrapping_mul(17);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE {
+        pubkey[0] = (i & 0xff) as u8;
+        let result = encode(&pubkey);
+        acc = acc.wrapping_add(result[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode", ns, ITERS_ENCODE);
+}
+
+#[unconfined]
+fn bench_decode() {
+    // 44-char Base58-encoded Solana pubkey
+    let pubkey_b58 = b"G3xKLfMnCUqwKfMjVpCQKzXb6jJQjKzXb6jJQjKzXb6j";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _i in 0..ITERS_DECODE {
+        if let Some(bytes) = decode(pubkey_b58) {
+            acc = acc.wrapping_add(bytes[0] as u64);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode", ns, ITERS_DECODE);
+}
+
+#[unconfined]
+fn bench_encode_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCODE_U64 {
+        let v = match i % 4 {
+            0 => 0u64,
+            1 => 57u64,
+            2 => 58u64,
+            _ => u64::MAX,
+        };
+        let result = encode_u64(v);
+        acc = acc.wrapping_add(result[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("encode_u64", ns, ITERS_ENCODE_U64);
+}
+
+#[unconfined]
+fn bench_decode_u64() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECODE_U64 {
+        match i % 4 {
+            0 => {
+                if let Some(v) = decode_u64(b"1") {
+                    acc = acc.wrapping_add(v);
+                }
+            }
+            1 => {
+                if let Some(v) = decode_u64(b"z") {
+                    acc = acc.wrapping_add(v);
+                }
+            }
+            2 => {
+                if let Some(v) = decode_u64(b"21") {
+                    acc = acc.wrapping_add(v);
+                }
+            }
+            _ => {
+                if let Some(v) = decode_u64(b"jpXCZedGfVQ") {
+                    acc = acc.wrapping_add(v);
+                }
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("decode_u64", ns, ITERS_DECODE_U64);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode();
+    bench_decode();
+    bench_encode_u64();
+    bench_decode_u64();
+}

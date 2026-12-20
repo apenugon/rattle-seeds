@@ -1,0 +1,121 @@
+#![targets("x86_64-linux")]
+
+use glob_match::{match_glob, escape_glob};
+use std::time::Instant;
+
+const ITERS_MATCH: u64 = 50000;
+const ITERS_REDOS: u64 = 1000;
+const ITERS_ESCAPE: u64 = 50000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_match() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_MATCH {
+        match i % 5 {
+            0 => {
+                if match_glob(b"*.txt", b"readme.txt") {
+                    acc = acc.wrapping_add(1);
+                }
+            }
+            1 => {
+                if match_glob(b"hello*", b"hello") {
+                    acc = acc.wrapping_add(1);
+                }
+            }
+            2 => {
+                if match_glob(b"src/*.c", b"src/main.c") {
+                    acc = acc.wrapping_add(1);
+                }
+            }
+            3 => {
+                if match_glob(b"a?c", b"abc") {
+                    acc = acc.wrapping_add(1);
+                }
+            }
+            _ => {
+                if match_glob(b"*.*", b"file.txt") {
+                    acc = acc.wrapping_add(1);
+                }
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("match_glob", ns, ITERS_MATCH);
+}
+
+#[unconfined]
+fn bench_redos() {
+    // Adversarial ReDoS pattern: 100 'a's against complex pattern
+    let text100 = [b'a'; 100];
+    let pattern = b"*a*a*a*a*a*a*a*a*b";
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _i in 0..ITERS_REDOS {
+        if match_glob(pattern, &text100) {
+            acc = acc.wrapping_add(1);
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("match_glob_redos", ns, ITERS_REDOS);
+}
+
+#[unconfined]
+fn bench_escape() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ESCAPE {
+        match i % 5 {
+            0 => {
+                let result = escape_glob(b"hello");
+                acc = acc.wrapping_add(result[0] as u64);
+            }
+            1 => {
+                let result = escape_glob(b"a*b");
+                acc = acc.wrapping_add(result[0] as u64);
+            }
+            2 => {
+                let result = escape_glob(b"path/*.c");
+                acc = acc.wrapping_add(result[0] as u64);
+            }
+            3 => {
+                let result = escape_glob(b"file?.txt");
+                acc = acc.wrapping_add(result[0] as u64);
+            }
+            _ => {
+                let result = escape_glob(b"\\backslash");
+                acc = acc.wrapping_add(result[0] as u64);
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("escape_glob", ns, ITERS_ESCAPE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_match();
+    bench_redos();
+    bench_escape();
+}
