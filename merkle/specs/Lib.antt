@@ -9,6 +9,7 @@
 --   * `keccak256_spec`   from `Rattle.keccak256.specs`
 
 from Prim.Native.Nat use ℕ
+from Rattle.sha256.specs use sha256_spec
 from Rattle.blake3.specs use blake3_hash_spec
 from Rattle.keccak256.specs use keccak256_spec
 from native.Bool use eqb, ltb
@@ -30,7 +31,17 @@ bytes_lt_spec (_ ∷ _) [] = false
 bytes_lt_spec (a ∷ as') (b ∷ bs) = cond (eqb a b) (bytes_lt_spec as' bs) (ltb a b)
 
 -- ---------------------------------------------------------------------------
--- 1. Domain-separated BLAKE3 leaf & node hashing (RFC 6962 style)
+-- 1. RFC 6962 Certificate Transparency SHA-256 leaf & node hashing
+-- ---------------------------------------------------------------------------
+
+abbrev pub hash_leaf_sha256_spec : List ℕ → List ℕ
+hash_leaf_sha256_spec bs = sha256_spec (0 ∷ bs)
+
+abbrev pub hash_node_sha256_spec : List ℕ → List ℕ → List ℕ
+hash_node_sha256_spec left right = sha256_spec (1 ∷ (left ++ right))
+
+-- ---------------------------------------------------------------------------
+-- 2. Domain-separated BLAKE3 leaf & node hashing (RFC 6962 style)
 -- ---------------------------------------------------------------------------
 
 abbrev pub hash_leaf_blake3_spec : List ℕ → List ℕ
@@ -56,8 +67,22 @@ hash_pair_sorted_keccak256_spec a b =
     (keccak256_spec (b ++ a))
 
 -- ---------------------------------------------------------------------------
--- 3. Inclusion-proof folding & verification
+-- 4. Inclusion-proof folding & verification
 -- ---------------------------------------------------------------------------
+
+unfoldable pub fold_proof_sha256 : List ℕ → List (List ℕ) → List Bool → List ℕ
+fold_proof_sha256 cur [] [] = cur
+fold_proof_sha256 cur (sib ∷ srest) (r ∷ rrest) =
+  fold_proof_sha256
+    (cond r (hash_node_sha256_spec sib cur) (hash_node_sha256_spec cur sib))
+    srest rrest
+fold_proof_sha256 cur _ _ = cur
+
+abbrev pub verify_proof_sha256_spec : List ℕ → List (List ℕ) → List Bool → List ℕ → Bool
+verify_proof_sha256_spec leaf siblings is_right expected_root =
+  cond (eqb (length siblings) (length is_right))
+    (list_eqb (fold_proof_sha256 leaf siblings is_right) expected_root)
+    false
 
 unfoldable pub fold_proof_blake3 : List ℕ → List (List ℕ) → List Bool → List ℕ
 fold_proof_blake3 cur [] [] = cur

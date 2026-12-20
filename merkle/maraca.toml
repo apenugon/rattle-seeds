@@ -1,17 +1,18 @@
 [package]
 name = "merkle"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
-description = "Formally verified BLAKE3 (RFC 6962 domain-separated) and Ethereum/OpenZeppelin Keccak-256 Merkle tree leaf/node hashing and inclusion-proof verification, composed end-to-end on verified blake3 and keccak256."
+description = "Formally verified RFC 6962 Certificate Transparency (SHA-256), BLAKE3, and Ethereum/OpenZeppelin Keccak-256 Merkle tree hashing and inclusion-proof verification, composed end-to-end on verified sha256, blake3, and keccak256."
 license = "Apache-2.0"
 repository = "https://github.com/apenugon/rattle-seeds"
-keywords = ["merkle", "crypto", "ethereum", "blake3", "verified"]
+keywords = ["merkle", "crypto", "ethereum", "sha256", "blake3", "verified"]
 
 [toolchain]
 rattle = "0.1.0"
 require_proved = true
 
 [dependencies]
+sha256 = "^0.4.0"
 blake3 = "^0.2.1"
 keccak256 = "^0.1.0"

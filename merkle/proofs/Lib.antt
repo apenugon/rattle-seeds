@@ -13,6 +13,8 @@ from Rattle.merkle.crate.needs {𝓁} use
   bytes_lt_32-returns-goal,
   push_slice-loop-i-preserved-goal,
   push_slice-returns-goal,
+  verify_proof_sha256-loop-i-preserved-goal,
+  verify_proof_sha256-returns-goal,
   verify_proof_blake3-loop-i-preserved-goal,
   verify_proof_blake3-returns-goal,
   verify_proof_keccak256-loop-i-preserved-goal,
@@ -21,7 +23,7 @@ from Rattle.merkle.crate.needs {𝓁} use
   verify_sorted_proof_keccak256-returns-goal
 from Rattle.merkle.specs use
   list_eqb, bytes_lt_spec,
-  fold_proof_blake3, fold_proof_keccak256, fold_sorted_keccak256
+  fold_proof_sha256, fold_proof_blake3, fold_proof_keccak256, fold_sorted_keccak256
 from native.List use drop, get_elem?, length
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use some
@@ -114,6 +116,24 @@ push_slice-returns known =
   let hd = drop_all_nil known.args.src.now known.loop-i.i (omega) in
   let hn = list_append_nil known.loop-i.dst in
   grind (default_tactic, hd, hn)
+
+-- ---------------------------------------------------------------------------
+-- verify_proof_sha256
+-- ---------------------------------------------------------------------------
+
+pub verify_proof_sha256-loop-i-preserved : verify_proof_sha256-loop-i-preserved-goal
+unfolding fold_proof_sha256
+verify_proof_sha256-loop-i-preserved known =
+  let hds = drop_cons known.args.siblings.now known.loop-i.i known.element-siblings.value known.element-siblings.is in
+  let hdr = drop_cons known.args.is_right.now known.loop-i.i known.element-is_right.value known.element-is_right.is in
+  grind (default_tactic, hds, hdr)
+
+pub verify_proof_sha256-returns : verify_proof_sha256-returns-goal
+unfolding fold_proof_sha256
+verify_proof_sha256-returns known =
+  let hds = drop_all_nil known.args.siblings.now known.loop-i.i (omega) in
+  let hdr = drop_all_nil known.args.is_right.now known.loop-i.i (omega) in
+  grind (default_tactic, hds, hdr)
 
 -- ---------------------------------------------------------------------------
 -- verify_proof_blake3

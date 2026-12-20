@@ -15,14 +15,17 @@
 
 use blake3::hash as blake3_hash;
 use keccak256::{keccak256, keccak256_two};
+use sha256::digest as sha256_digest;
 use std::vec::Vec;
 
 ghost {
     from Rattle.merkle.specs use
         list_eqb, bytes_lt_spec,
+        hash_leaf_sha256_spec, hash_node_sha256_spec,
         hash_leaf_blake3_spec, hash_node_blake3_spec,
         hash_leaf_keccak256_spec, hash_node_keccak256_spec,
         hash_pair_sorted_keccak256_spec,
+        fold_proof_sha256, verify_proof_sha256_spec,
         fold_proof_blake3, verify_proof_blake3_spec,
         fold_proof_keccak256, verify_proof_keccak256_spec,
         fold_sorted_keccak256, verify_sorted_proof_keccak256_spec
@@ -73,7 +76,38 @@ fn push_slice(dst: &mut Vec<u8>, src: &[u8])
 }
 
 // ---------------------------------------------------------------------------
-// 1. Domain-separated BLAKE3 Merkle hashing (RFC 6962 style)
+// 1. RFC 6962 Certificate Transparency SHA-256 Merkle hashing
+// ---------------------------------------------------------------------------
+
+/// RFC 6962 §2.1 domain-separated leaf hash: `SHA-256(0x00 || data)`.
+///
+/// Proved bit-for-bit identical to `hash_leaf_sha256_spec data.now`.
+#[total]
+pub fn hash_leaf_sha256(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ hash_leaf_sha256_spec data.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(data.len().saturating_add(1));
+    buf.push(0x00);
+    push_slice(&mut buf, data);
+    sha256_digest(buf.as_slice())
+}
+
+/// RFC 6962 §2.1 domain-separated internal node hash: `SHA-256(0x01 || left || right)`.
+///
+/// Proved bit-for-bit identical to `hash_node_sha256_spec left.now right.now`.
+#[total]
+pub fn hash_node_sha256(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ hash_node_sha256_spec left.now right.now }
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(65);
+    buf.push(0x01);
+    push_slice(&mut buf, left.as_slice());
+    push_slice(&mut buf, right.as_slice());
+    sha256_digest(buf.as_slice())
+}
+
+// ---------------------------------------------------------------------------
+// 2. Domain-separated BLAKE3 Merkle hashing (RFC 6962 style)
 // ---------------------------------------------------------------------------
 
 /// Domain-separated leaf hash: `BLAKE3(0x00 || data)`.
@@ -143,8 +177,39 @@ pub fn hash_pair_sorted_keccak256(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32]
 }
 
 // ---------------------------------------------------------------------------
-// 3. Inclusion-proof verification
+// 4. Inclusion-proof verification
 // ---------------------------------------------------------------------------
+
+/// RFC 6962 §2.1 Certificate Transparency SHA-256 inclusion-proof verifier.
+///
+/// `is_right[i] == true` means the running hash is the right child
+/// (`hash_node_sha256(&siblings[i], &cur)`). Returns `false` if
+/// `siblings.len() != is_right.len()`.
+#[total]
+pub fn verify_proof_sha256(
+    leaf: &[u8; 32],
+    siblings: &[[u8; 32]],
+    is_right: &[bool],
+    expected_root: &[u8; 32],
+) -> bool
+    ensures { result ≡ verify_proof_sha256_spec leaf.now siblings.now is_right.now expected_root.now }
+{
+    if siblings.len() != is_right.len() {
+        return false;
+    }
+    let mut cur: [u8; 32] = *leaf;
+    let mut i: usize = 0;
+    while i < siblings.len() {
+        let sib = &siblings[i];
+        cur = if is_right[i] {
+            hash_node_sha256(sib, &cur)
+        } else {
+            hash_node_sha256(&cur, sib)
+        };
+        i += 1;
+    }
+    ct_eq_32(&cur, expected_root)
+}
 
 /// Domain-separated BLAKE3 Merkle inclusion-proof verifier (ordered pairs).
 ///
@@ -231,6 +296,22 @@ pub fn verify_sorted_proof_keccak256(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[test]
+fn test_rfc6962_sha256_domain_separation_and_proof() {
+    let l0 = hash_leaf_sha256(b"cert0");
+    let l1 = hash_leaf_sha256(b"cert1");
+    let l2 = hash_leaf_sha256(b"cert2");
+    let l3 = hash_leaf_sha256(b"cert3");
+    assert_ne!(l0, sha256_digest(b"cert0"));
+    let n01 = hash_node_sha256(&l0, &l1);
+    let n23 = hash_node_sha256(&l2, &l3);
+    let root = hash_node_sha256(&n01, &n23);
+    assert!(verify_proof_sha256(&l0, &[l1, n23], &[false, false], &root));
+    assert!(verify_proof_sha256(&l3, &[l2, n01], &[true, true], &root));
+    assert!(!verify_proof_sha256(&l0, &[l1, n23], &[true, false], &root));
+    assert!(!verify_proof_sha256(&l0, &[l1], &[false, false], &root));
+}
 
 #[test]
 fn test_blake3_domain_separation_and_proof() {
