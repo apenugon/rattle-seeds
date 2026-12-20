@@ -4,8 +4,10 @@ Formally verified arena-backed byte-prefix Trie with exact insert / get / contai
 
 | | |
 |---|---|
-| Verification | **100% `full_spec`** — every public function proved equal to the exact arena-trie semantics in `specs/Lib.antt` |
+| Verification | **100% `full_spec` (12/12)** — every public function proved equal to the exact arena-trie semantics in `specs/Lib.antt` |
 | Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **100%** (13/13, `maraca audit --mutate`) |
+| Tests passed | **1** (`maraca verify`) |
 | Runtime | zero `unsafe`, zero recursion, zero panics (`#[total]`) |
 
 ## Install
@@ -25,15 +27,18 @@ Nodes and byte edges live in contiguous SoA vectors; every function is proved ag
 
 | Function | Proven property |
 |---|---|
-| `new()` | empty trie with root node 0 only: `node_count ≡ 1`, `edge_count ≡ 0`, `len ≡ 0` |
-| `len` / `is_empty` / `node_count` / `edge_count` | exact reads of arena counters |
-| `find_edge(node, byte)` | equals `find_edge_spec`: exact linear edge-table scan result |
-| `walk(key)` | equals `walk_spec`: `Some(node)` iff every key byte has an edge from the current node |
-| `get(key)` | equals `get_spec`: `Some(v)` iff walk reaches a value-bearing node |
-| `contains(key)` | equals `contains_spec`: `true` iff `get` is `Some` |
-| `longest_prefix_match(key)` | equals `lpm_spec`: exact longest-key-prefix `(matched_len, value)` or `None` |
-| `insert(key, val)` | equals the `insert_walk_go` relation: full new-arena state pinned; returns old value on overwrite, `None` on insert |
-| `remove(key)` | equals `get_spec` result; `None` ⇒ state unchanged; arena invariants preserved |
+| `Trie::new() -> Trie` | empty trie with root node 0 only: `node_count ≡ 1`, `edge_count ≡ 0`, `len ≡ 0` |
+| `len(&self) -> usize` | exact arena counter of stored key-value pairs |
+| `is_empty(&self) -> bool` | equals `len == 0` |
+| `node_count(&self) -> usize` | exact arena node counter |
+| `edge_count(&self) -> usize` | exact arena edge counter |
+| `find_edge(&self, node: usize, b: u8) -> Option<usize>` | equals `find_edge_spec`: exact linear edge-table scan result |
+| `walk(&self, key: &[u8]) -> Option<usize>` | equals `walk_spec`: `Some(node)` iff every key byte has an edge from the current node |
+| `get(&self, key: &[u8]) -> Option<u64>` | equals `get_spec`: `Some(v)` iff walk reaches a value-bearing node |
+| `contains(&self, key: &[u8]) -> bool` | equals `contains_spec`: `true` iff `get` is `Some` |
+| `longest_prefix_match(&self, key: &[u8]) -> Option<(usize, u64)>` | equals `lpm_spec`: exact longest-key-prefix `(matched_len, value)` or `None` |
+| `insert(&mut self, key: &[u8], val: u64) -> Option<u64>` | equals the `insert_walk_go` relation: full new-arena state pinned; returns old value on overwrite, `None` on insert |
+| `remove(&mut self, key: &[u8]) -> Option<u64>` | equals `get_spec` result; `None` ⇒ state unchanged; arena invariants preserved |
 
 ## Usage
 
@@ -58,6 +63,6 @@ assert!(!t.contains(b"/api/v1"));
 ## Verify
 
 ```sh
-maraca shake --mutate              # proof-level mutation kill rate
-maraca audit --level full_spec     # 100% full_spec, 0 axioms, 0 proof holes
+maraca audit --mutate              # 100% proof-level mutation kill rate (13/13)
+maraca audit                       # 100% full_spec (12/12), 0 axioms, 0 proof holes
 ```

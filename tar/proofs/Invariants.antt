@@ -3,12 +3,102 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌, ◌≤◌
-from Rattle.tar.crate.given {𝓁} use decode-given
-from native.List use length
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.tar.crate.given {𝓁} use
+    cstr_prefix_len-given,
+    decode-given,
+    encode-given,
+    is_safe_rel_path-given,
+    is_zero_block-given,
+    make_octal_vec-given,
+    parse_octal-given,
+    sum_range-given
+from Rattle.tar.specs use
+    DecodeLoopSpec,
+    TarDecodeOutcome,
+    all_zeros_spec,
+    cstr_len_go,
+    encode_entries_go,
+    encode_spec,
+    is_safe_rel_path_spec,
+    parse_octal_go,
+    parse_octal_spec,
+    safe_rel_scan,
+    sum_range_spec,
+    write_octal_spec,
+    write_octal_steps
+from native.List use length, take
+from std.List use [], map
+from std.Path use ◌≡◌
+
+abbrev pub make_octal_vec : make_octal_vec-given
+make_octal_vec = record {
+  loop-rem = λ now.
+    (write_octal_steps now.rem now.idx now.val now.dst ≡ write_octal_spec now.args.width now.args.val)
+    × (length now.dst ≡ now.args.width)
+    × (now.idx < now.args.width)
+    × ((0 < now.rem) → (now.idx + 1 ≡ now.rem));
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub cstr_prefix_len : cstr_prefix_len-given
+cstr_prefix_len = record {
+  loop-rest = λ now.
+    (now.cur + length now.rest.now ≡ length now.args.bs.now)
+    × (cstr_len_go now.rest.now now.cur ≡ cstr_len_go now.args.bs.now 0);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub encode : encode-given
+encode = record {
+  loop-rest = λ now.
+    (encode_entries_go (map (λ e. (e.path, e.mode, e.data)) now.rest.now) now.out
+     ≡ encode_spec (map (λ e. (e.path, e.mode, e.data)) now.args.entries.now))
+    × (length now.out % 512 ≡ 0);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub is_zero_block : is_zero_block-given
+is_zero_block = record {
+  loop-k = λ now.
+    (now.k ≤ 16)
+    × (length now.acc ≡ 32)
+    × (all_zeros_spec now.acc ≡ all_zeros_spec (take (now.k * 32) now.args.block.now));
+  loop-k-measure = λ now. 16 - now.k;
+}
+
+abbrev pub sum_range : sum_range-given
+sum_range = record {
+  loop-rem = λ now.
+    (now.i + now.rem ≡ now.args.start + now.args.count)
+    × (sum_range_spec now.args.hdr.now now.i now.rem now.acc
+       ≡ sum_range_spec now.args.hdr.now now.args.start now.args.count now.args.init)
+    × (now.acc + now.rem * 255 ≤ now.args.init + now.args.count * 255);
+  loop-rem-measure = λ now. now.rem;
+}
 
 abbrev pub decode : decode-given
 decode = record {
-  loop-blk = λ now. (now.blk ≤ now.max_blocks) × (length now.entries ≤ now.blk);
-  loop-blk-measure = λ now. now.max_blocks - now.blk;
+  loop-rem_blks = λ now.
+    (out : TarDecodeOutcome) →
+    DecodeLoopSpec now.rem_blks now.off now.args.archive.now (map (λ e. (e.path, e.mode, e.data)) now.entries) out →
+    DecodeLoopSpec (length now.args.archive.now / 512) 0 now.args.archive.now [] out;
+  loop-rem_blks-measure = λ now. now.rem_blks;
+}
+
+abbrev pub parse_octal : parse_octal-given
+parse_octal = record {
+  loop-rest = λ now.
+    parse_octal_go now.rest.now now.acc now.saw_digit ≡ parse_octal_spec now.args.field.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub is_safe_rel_path : is_safe_rel_path-given
+is_safe_rel_path = record {
+  loop-rem = λ now.
+    (now.i + now.rem ≡ now.n + 1)
+    × (now.seg_start ≤ now.i)
+    × (safe_rel_scan now.rem now.bs.now now.i now.seg_start ≡ is_safe_rel_path_spec now.args.path.now);
+  loop-rem-measure = λ now. now.rem;
 }

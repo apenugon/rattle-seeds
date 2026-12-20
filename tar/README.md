@@ -1,13 +1,14 @@
 # tar
 
-POSIX USTAR `.tar` archive builder and path-traversal-safe decoder in Rattle. Every public function is `#[total]` — guaranteed to terminate and never panic. `maraca audit` passes at the `used_functional` policy with **0/4 `full_spec`**: all four public functions carry honest bounds/shape contracts (block alignment, path-length bounds); functional round-trip correctness is covered by test vectors rather than spec equivalence.
+Formally verified POSIX USTAR `.tar` archive builder and path-traversal-safe decoder in Rattle. Every public function is `#[total]` — guaranteed to terminate and never panic — and proved mathematically equivalent to the POSIX USTAR framing, octal, checksum, UTF-8 path, and traversal-safety specification in `specs/Lib.antt` with `0` axioms and `0` proof holes. Includes an AVX2 `u8x32` SIMD zero-block scanner proved equivalent to scalar byte-by-byte zero checking.
 
 | | |
 |---|---|
-| Policy | `used_functional` (`maraca audit`: **PASSED ✓**) |
-| Spec compliance | **0/4 `full_spec`** — Partial (Bounds & Shape Contracts); 4 `bounds_only`, 0 vacuous, 0 unannotated |
+| Policy | `full_spec` (`maraca shake`: **VERIFIED ✔**) |
+| Spec compliance | **4/4 `full_spec ★`** — Fully Spec-Verified (`0` axioms, `0` holes, `3` tests passed) |
+| Proof mutation | **4/4 mutants killed (100.0% ✔)** via `maraca shake --mutate` |
 | Dependencies | none |
-| Runtime | zero `unsafe`; every function `#[total]`; SIMD `u8x32` zero-block detector for the EOF sentinel |
+| Runtime | zero `unsafe`; every function `#[total]`; verified AVX2 `u8x32` zero-block EOF detector |
 
 ## Install
 
@@ -17,19 +18,17 @@ maraca add tar
 
 ```toml
 [dependencies]
-tar = "0.2.1"
+tar = "0.3.0"
 ```
 
-## API (`specs/Lib.antt` contracts)
+## Verified API (`specs/Lib.antt`)
 
-The spec pins two invariants exactly: `ValidPathLen len = 0 < len <= 100` and `BlockAligned n = n % 512 == 0`. Contract strength is what `maraca audit` observes per function:
-
-| Function | Contract (observed strength) |
+| Function | Exact Mathematical Specification (`full_spec ★`) |
 |---|---|
-| `is_safe_rel_path(path) -> bool` | `bounds_only`: `true → ValidPathLen (length path)`. Implementation also rejects leading/trailing `/`, `//`, `\`, NUL, and `.`/`..` segments |
-| `pad_to_block(len) -> usize` | `bounds_only`: `requires len < 2^60`; `ensures BlockAligned result` |
-| `encode(entries) -> Result<Vec<u8>, Error>` | `bounds_only` (conditional): `Ok(out) → BlockAligned (length out) ∧ 1024 <= length out` (two EOF zero-blocks). Rejects `PathTooLong` / `UnsafePath` |
-| `decode(archive) -> Result<Vec<TarEntry>, Error>` | `bounds_only` (conditional): `Ok(entries) → BlockAligned (length archive) ∧ length entries <= length archive / 512` — hostile input cannot inflate output. Verifies USTAR checksum, rejects symlinks/hardlinks/devices |
+| `is_safe_rel_path(path) -> bool` | `result ≡ is_safe_rel_path_spec path` — exact byte-level rejection of empty paths, `>100` bytes, leading/trailing `/`, `//`, `\`, NUL, and `.` / `..` components |
+| `pad_to_block(len) -> usize` | `result ≡ pad_to_block_spec len` — exact 512-byte ceiling alignment (`len + ((512 - len % 512) % 512)`) |
+| `encode(entries) -> Result<Vec<u8>, Error>` | Exact equivalence to `encode_spec`: validates path length & traversal safety, emits exact 512-byte USTAR headers (`name`, `mode`, `size`, `ustar\0` + `00`, unsigned byte checksum), padded payloads, and 1024-byte zero EOF trailer |
+| `decode(archive) -> Result<Vec<TarEntry>, Error>` | Exact equivalence to `DecodeSpec`: enforces 512-byte block alignment, AVX2 zero-block EOF termination, octal checksum & field parsing, RFC 3629 UTF-8 path validation (`IsUtf8`), USTAR `prefix`/`name` joining, directory safety checks, symlink/hardlink/device rejection, and payload slicing |
 
 ## Error taxonomy
 
@@ -46,7 +45,7 @@ assert!(!is_safe_rel_path("../etc/passwd")); // traversal
 assert_eq!(pad_to_block(513), 1024);
 
 let entries = vec![
-    TarEntry { path: "Seed.toml".to_string(), mode: 0o644, data: b"[seed]\n".to_vec() },
+    TarEntry { path: "maraca.toml".to_string(), mode: 0o644, data: b"[seed]\n".to_vec() },
 ];
 let archive = encode(&entries).unwrap();
 assert_eq!(archive.len() % 512, 0);
@@ -60,7 +59,8 @@ assert_eq!(decode(&bad), Err(Error::BadChecksum));
 ## Verify
 
 ```sh
-maraca audit    # PASSED, used_functional policy; 0/4 full_spec (4 bounds_only)
+maraca shake --brief    # 4/4 full_spec ★, 0 axioms, 0 holes, 3 tests passed
+maraca shake --mutate   # 4/4 mutants killed (100.0% ✔)
 ```
 
 ## License

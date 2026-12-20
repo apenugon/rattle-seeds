@@ -1,8 +1,19 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal specifications for POSIX USTAR tar archives.
-from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌≤◌
+-- Complete mathematical specification for POSIX USTAR `.tar` archives:
+-- block alignment, path-traversal safety, octal encoding/decoding, USTAR header
+-- checksum & layout, zero-block detection, deterministic encoding, and strict
+-- path-traversal-safe decoding.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- Every USTAR archive length is an exact multiple of 512 bytes.
@@ -12,3 +23,233 @@ BlockAligned n = n % 512 ≡ 0
 -- Valid USTAR entry path length: 1..=100 bytes.
 abbrev pub ValidPathLen : ℕ → Type 0
 ValidPathLen len = (0 < len) × (len ≤ 100)
+
+-- Exact 512-byte block alignment rounding.
+abbrev pub pad_to_block_spec : ℕ → ℕ
+pad_to_block_spec len =
+  cond (eqb (len % 512) 0) len (len + (512 - len % 512))
+
+-- ===========================================================================
+-- Safe relative POSIX path specification
+-- ===========================================================================
+
+unfoldable pub safe_rel_scan : ℕ → List ℕ → ℕ → ℕ → Bool
+safe_rel_scan zero _ _ _ = true
+safe_rel_scan (suc rem) bs i seg_start =
+  let is_end = eqb i (length bs) in
+  let b = cond is_end 47 (get_or bs i 0) in
+  cond (cond is_end false (eqb b 0 || eqb b 92)) false
+    (cond (eqb b 47)
+      (let seg_len = i - seg_start in
+       cond (eqb seg_len 0) false
+         (cond (eqb seg_len 1 && eqb (get_or bs seg_start 0) 46) false
+           (cond (eqb seg_len 2 && eqb (get_or bs seg_start 0) 46 && eqb (get_or bs (seg_start + 1) 0) 46) false
+             (safe_rel_scan rem bs (i + 1) (i + 1)))))
+      (safe_rel_scan rem bs (i + 1) seg_start))
+
+abbrev pub is_safe_rel_path_spec : List ℕ → Bool
+is_safe_rel_path_spec bs =
+  cond (eqb (length bs) 0 || ltb 100 (length bs)) false
+    (cond (eqb (get_or bs 0 0) 47) false
+      (cond (eqb (get_or bs (length bs - 1) 0) 47) false
+        (safe_rel_scan (length bs + 1) bs 0 0)))
+
+-- ===========================================================================
+-- Octal formatting & parsing, zero-block detection, and USTAR checksum
+-- ===========================================================================
+
+unfoldable pub write_octal_steps : ℕ → ℕ → ℕ → List ℕ → List ℕ
+write_octal_steps zero _ _ dst = dst
+write_octal_steps (suc k) idx val dst =
+  let dst1 = set dst idx (48 + val % 8) in
+  write_octal_steps k (idx - 1) (val / 8) dst1
+
+abbrev pub write_octal_spec : ℕ → ℕ → List ℕ
+write_octal_spec width val =
+  cond (eqb width 0) []
+    (let init = replicate width 0 in
+     write_octal_steps (width - 1) (width - 2) val init)
+
+unfoldable pub parse_octal_go : List ℕ → ℕ → Bool → Option ℕ
+parse_octal_go [] acc _ = some acc
+parse_octal_go (b ∷ rest) acc saw =
+  cond (eqb b 0 || eqb b 32)
+    (cond saw (some acc) (parse_octal_go rest acc saw))
+    (cond (ltb b 48 || ltb 55 b) none
+      (let next = acc * 8 + (b - 48) in
+       cond (ltb next (2 ^ 64))
+         (parse_octal_go rest next true)
+         none))
+
+abbrev pub parse_octal_spec : List ℕ → Option ℕ
+parse_octal_spec field = parse_octal_go field 0 false
+
+unfoldable pub all_zeros_spec : List ℕ → Bool
+all_zeros_spec [] = true
+all_zeros_spec (b ∷ rest) = cond (eqb b 0) (all_zeros_spec rest) false
+
+unfoldable pub sum_range_spec : List ℕ → ℕ → ℕ → ℕ → ℕ
+sum_range_spec _ _ zero acc = acc
+sum_range_spec bs i (suc rem) acc =
+  sum_range_spec bs (i + 1) rem (acc + get_or bs i 0)
+
+abbrev pub header_checksum_spec : List ℕ → ℕ
+header_checksum_spec hdr =
+  sum_range_spec hdr 156 356 (sum_range_spec hdr 0 148 256)
+
+unfoldable pub cstr_len_go : List ℕ → ℕ → ℕ
+cstr_len_go [] cur = cur
+cstr_len_go (b ∷ rest) cur = cond (eqb b 0) cur (cstr_len_go rest (cur + 1))
+
+abbrev pub cstr_prefix_spec : List ℕ → List ℕ
+cstr_prefix_spec bs = take (cstr_len_go bs 0) bs
+
+-- ===========================================================================
+-- Deterministic POSIX USTAR header & archive encoder specification
+-- ===========================================================================
+
+abbrev pub ustar_magic_bytes : List ℕ
+ustar_magic_bytes = 117 ∷ 115 ∷ 116 ∷ 97 ∷ 114 ∷ 0 ∷ 48 ∷ 48 ∷ []
+
+abbrev pub build_header_raw : List ℕ → ℕ → ℕ → List ℕ
+build_header_raw path_bytes mode size =
+  path_bytes
+  ++ replicate (100 - length path_bytes) 0
+  ++ write_octal_spec 8 (mode % 4096)
+  ++ write_octal_spec 8 0
+  ++ write_octal_spec 8 0
+  ++ write_octal_spec 12 size
+  ++ write_octal_spec 12 0
+  ++ replicate 8 32
+  ++ (48 ∷ [])
+  ++ replicate 100 0
+  ++ ustar_magic_bytes
+  ++ replicate 247 0
+
+abbrev pub build_header_spec : List ℕ → ℕ → ℕ → List ℕ
+build_header_spec path_bytes mode size =
+  let pre = build_header_raw path_bytes mode size in
+  let csum = header_checksum_spec pre in
+  path_bytes
+  ++ replicate (100 - length path_bytes) 0
+  ++ write_octal_spec 8 (mode % 4096)
+  ++ write_octal_spec 8 0
+  ++ write_octal_spec 8 0
+  ++ write_octal_spec 12 size
+  ++ write_octal_spec 12 0
+  ++ write_octal_spec 7 csum
+  ++ (32 ∷ [])
+  ++ (48 ∷ [])
+  ++ replicate 100 0
+  ++ ustar_magic_bytes
+  ++ replicate 247 0
+
+abbrev pub encode_entry_bytes : List ℕ → ℕ → List ℕ → List ℕ
+encode_entry_bytes path_bytes mode payload =
+  let hdr = build_header_spec path_bytes mode (length payload) in
+  let rem = length payload % 512 in
+  let pad = cond (eqb rem 0) 0 (512 - rem) in
+  hdr ++ payload ++ replicate pad 0
+
+pub data TarEncodeOutcome : Type 0 where
+  EncOk : List ℕ → TarEncodeOutcome
+  EncPathTooLong : TarEncodeOutcome
+  EncUnsafePath : TarEncodeOutcome
+
+unfoldable pub encode_entries_go : List (List ℕ × ℕ × List ℕ) → List ℕ → TarEncodeOutcome
+encode_entries_go [] acc = TarEncodeOutcome.EncOk (acc ++ replicate 1024 0)
+encode_entries_go (e ∷ rest) acc =
+  let p = e.0 in
+  let m = e.1 in
+  let body = e.2 in
+  cond (ltb 100 (length p)) TarEncodeOutcome.EncPathTooLong
+    (cond (is_safe_rel_path_spec p)
+      (encode_entries_go rest (acc ++ encode_entry_bytes p m body))
+      TarEncodeOutcome.EncUnsafePath)
+
+abbrev pub encode_spec : List (List ℕ × ℕ × List ℕ) → TarEncodeOutcome
+encode_spec es = encode_entries_go es []
+
+-- ===========================================================================
+-- Strict path-traversal-safe POSIX USTAR decoder specification
+-- ===========================================================================
+
+abbrev pub combine_ustar_path : List ℕ → List ℕ → List ℕ
+combine_ustar_path name_bs prefix_bs =
+  let combined = cond (eqb (length prefix_bs) 0) name_bs (prefix_bs ++ (47 ∷ name_bs)) in
+  cond (ltb 1 (length combined) && eqb (get_or combined 0 0) 46 && eqb (get_or combined 1 0) 47)
+    (drop 2 combined)
+    combined
+
+abbrev pub strip_trailing_slash : List ℕ → List ℕ
+strip_trailing_slash bs =
+  cond (ltb 0 (length bs) && eqb (get_or bs (length bs - 1) 0) 47)
+    (take (length bs - 1) bs)
+    bs
+
+pub data TarDecodeOutcome : Type 0 where
+  DecOk : List (List ℕ × ℕ × List ℕ) → TarDecodeOutcome
+  DecInvalidPath : TarDecodeOutcome
+  DecTruncatedArchive : TarDecodeOutcome
+  DecBadChecksum : TarDecodeOutcome
+  DecInvalidOctal : TarDecodeOutcome
+  DecUnsupportedEntryType : TarDecodeOutcome
+  DecUnsafePath : TarDecodeOutcome
+
+-- Complete deterministic relational specification for `decode` (using `IsUtf8`
+-- directly for exact RFC 3629 UTF-8 path validation).
+unfoldable pub DecodeLoopSpec :
+  ℕ → ℕ → List ℕ → List (List ℕ × ℕ × List ℕ) → TarDecodeOutcome → Type 0
+DecodeLoopSpec zero _ _ acc out = out ≡ TarDecodeOutcome.DecOk acc
+DecodeLoopSpec (suc rem) off archive acc out =
+  cond (ltb off (length archive))
+    (cond (ltb (length archive) (off + 512))
+      (out ≡ TarDecodeOutcome.DecTruncatedArchive)
+      (let hdr = take 512 (drop off archive) in
+       cond (all_zeros_spec hdr)
+         (out ≡ TarDecodeOutcome.DecOk acc)
+         (elim (parse_octal_spec (take 8 (drop 148 hdr))) [
+           | none ↦ out ≡ TarDecodeOutcome.DecInvalidOctal
+           | some expected_csum ↦
+             cond (eqb expected_csum (header_checksum_spec hdr))
+               (let tf = get_or hdr 156 0 in
+                cond (eqb tf 48 || eqb tf 0 || eqb tf 53)
+                  (let raw_name = cstr_prefix_spec (take 100 hdr) in
+                   let raw_prefix = cstr_prefix_spec (take 155 (drop 345 hdr)) in
+                   let full_path = combine_ustar_path raw_name raw_prefix in
+                   (¬ (IsUtf8 raw_name) × (out ≡ TarDecodeOutcome.DecInvalidPath))
+                   ⊎ (IsUtf8 raw_name × ¬ (IsUtf8 raw_prefix) × (out ≡ TarDecodeOutcome.DecInvalidPath))
+                   ⊎ (IsUtf8 raw_name × IsUtf8 raw_prefix × IsUtf8 full_path ×
+                      elim (parse_octal_spec (take 8 (drop 100 hdr))) [
+                        | none ↦ out ≡ TarDecodeOutcome.DecInvalidOctal
+                        | some raw_mode ↦
+                          elim (parse_octal_spec (take 12 (drop 124 hdr))) [
+                            | none ↦ out ≡ TarDecodeOutcome.DecInvalidOctal
+                            | some sz ↦
+                              let hdr_end = off + 512 in
+                              let data_end = hdr_end + sz in
+                              let padded = pad_to_block_spec sz in
+                              let next_off = hdr_end + padded in
+                              cond (ltb (length archive) next_off)
+                                (out ≡ TarDecodeOutcome.DecTruncatedArchive)
+                                (cond (eqb tf 53)
+                                  (let dir_p = strip_trailing_slash full_path in
+                                   cond (eqb (length dir_p) 0 || (eqb (length dir_p) 1 && eqb (get_or dir_p 0 0) 46) || is_safe_rel_path_spec dir_p)
+                                     (DecodeLoopSpec rem next_off archive acc out)
+                                     (out ≡ TarDecodeOutcome.DecUnsafePath))
+                                  (cond (is_safe_rel_path_spec full_path)
+                                    (let payload = take sz (drop hdr_end archive) in
+                                     DecodeLoopSpec rem next_off archive (acc ++ ((full_path, raw_mode % 4096, payload) ∷ [])) out)
+                                    (out ≡ TarDecodeOutcome.DecUnsafePath)))
+                          ]
+                      ]))
+                  (out ≡ TarDecodeOutcome.DecUnsupportedEntryType))
+               (out ≡ TarDecodeOutcome.DecBadChecksum)
+         ])))
+    (out ≡ TarDecodeOutcome.DecOk acc)
+
+abbrev pub DecodeSpec : List ℕ → TarDecodeOutcome → Type 0
+DecodeSpec archive out =
+  cond (eqb (length archive % 512) 0)
+    (DecodeLoopSpec (length archive / 512) 0 archive [] out)
+    (out ≡ TarDecodeOutcome.DecTruncatedArchive)

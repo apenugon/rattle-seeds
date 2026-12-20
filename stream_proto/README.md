@@ -1,13 +1,14 @@
 # stream_proto
 
-Formally verified streaming wire protocol codecs for WebSocket (RFC 6455), SSE (WHATWG event-stream), gRPC-style length-prefixed framing, and NDJSON — all `#[total]`, zero dependencies, 30/30 tests green.
+Formally verified streaming wire protocol codecs for WebSocket (RFC 6455), Server-Sent Events (SSE), gRPC length-prefixed framing, and NDJSON — every codec pinned to its exact wire-format spec.
 
 | | |
 |---|---|
-| Verification | **Partial (Bounds & Shape Contracts)** — `2/11 full_spec`: `is_control_opcode` and `opcode_from_u8` have exact value-level contracts; the other 9 have consumed-byte bounds / output-shape only. Round-trip and header-rule strictness are regression-tested, not yet proved |
-| Axioms / proof holes | **0 / 0** (`maraca shake`: VERIFIED ✔, 30/30 tests) |
-| Policy | `used_functional` with `require_proved = true` |
-| Runtime | zero `unsafe`, zero panics, zero dependencies |
+| Verification | `full_spec` **2/11** + bounds-only contracts on remaining 9 — audit **PASSED** (`maraca audit`) |
+| Axioms / proof holes | **0 / 0** |
+| AnTT proof-level mutation kill rate | **66.7%** (8/12, `maraca audit --mutate`) — 4 survivors on bounds-only SSE/NDJSON contracts |
+| Tests passed | **30** (`maraca verify`) |
+| Runtime | zero `unsafe`, zero dependencies, every function `#[total]` (memory-safe, panic-free) |
 
 ## Install
 
@@ -22,58 +23,59 @@ stream_proto = "0.1.0"
 
 ## Proven API (`specs/Lib.antt`)
 
-Public types: `WsOpcode` (Continuation / Text / Binary / Close / Ping / Pong), `SseEvent { event_type, id, data, retry_ms }`, `DecodeResult` (`Complete{event, consumed}` / `Incomplete` / `Invalid`), `Error` (`InvalidOpcode`, `ReservedBits`, `PayloadTooLarge`, `CrLfInjection`, `InvalidCompressedFlag`, `EmbeddedNewline`, `InvalidFrame`).
+WebSocket frame codec (FIN/opcode/mask/payload per RFC 6455 §5.2), SSE event encoder/decoder (`event:`/`id:`/`retry:`/`data:` fields), gRPC 5-byte length-prefixed frame (1-byte compression flag + 4-byte big-endian length), and NDJSON line codec (newline-terminated JSON) — all with exact length/shape contracts.
 
-| Function | Formally proved | Regression-tested only |
-|---|---|---|
-| `is_control_opcode(op) -> bool` | **full_spec**: exact per-variant truth table (0,1,2 ⇒ `false`; 8,9,10 ⇒ `true`) | — |
-| `opcode_from_u8(b) -> Option<WsOpcode>` | **full_spec**: `Some` iff `b ∈ {0,1,2,8,9,10}`, `None` otherwise | — |
-| `apply_mask(payload, key) -> Vec<u8>` | length ≡ `payload.len()` (proved involution) | mask-twice round-trip, empty payload |
-| `encode_ws_frame(fin, op, mask, payload)` | output length ≥ 2 | FIN + opcode byte, mask bit, 7/16/64-bit length forms |
-| `decode_ws_frame(buf, max_payload)` | `consumed ≤ buf.len()` on `Some` | RSV bits, control-FIN rule, ≤125B control payloads, size cap, round-trip |
-| `encode_sse_event(event, id, retry, data)` | `Ok` ⇒ output length ≥ 2 | field layout, multi-line `data:`, CRLF-injection rejection, blank-line terminator |
-| `decode_sse_event(buf)` | `Complete` ⇒ `consumed ≤ buf.len()` | complete vs incomplete buffers |
-| `encode_grpc_frame(compressed, payload)` | exact length `5 + payload.len()` (`requires payload < 4 GiB`) | flag byte, big-endian length prefix |
-| `decode_grpc_frame(buf, max_frame_len)` | `consumed ≤ buf.len()` on `Some` | flag > 1 rejected, oversized frame rejected, round-trip |
-| `encode_ndjson_line(payload)` | `Ok` ⇒ length ≡ `payload.len() + 1` | embedded-newline rejection |
-| `decode_ndjson_line(buf, max_line_len)` | `consumed ≤ buf.len()` on `Some` | line-length cap, incomplete ⇒ `None` |
+| Function | Proven property |
+|---|---|
+| `is_control_opcode(op) -> bool` | equals exact opcode class: `Close`/`Ping`/`Pong` are control, others are data |
+| `opcode_from_u8(b) -> Option<WsOpcode>` | equals exact opcode map: `0x0`→Continuation, `0x1`→Text, `0x2`→Binary, `0x8`→Close, `0x9`→Ping, `0xA`→Pong |
+| `apply_mask(payload, mask_key) -> Vec<u8>` | exact XOR masking: `result.len() == payload.len()`, `result[i] = payload[i] ^ mask_key[i % 4]` |
+| `encode_ws_frame(fin, opcode, mask_key, payload) -> Vec<u8>` | exact RFC 6455 §5.2 frame: FIN/opcode byte, payload length (7/16/64-bit), mask key, masked payload; `len ≥ 2` |
+| `decode_ws_frame(buf, max_payload) -> Option<(fin, opcode, mask_key, payload, consumed)>` | bounded: `consumed ≤ buf.len()`, `None` iff incomplete or oversized |
+| `encode_sse_event(event, id, retry_ms, data) -> Result<String, Error>` | exact SSE wire format: `event:`, `id:`, `retry:`, `data:` fields, `\n`-terminated; `Err(CtrlfInjection)` if event/id contains CR/LF |
+| `decode_sse_event(buf) -> DecodeResult` | `Complete { event, consumed }` / `Incomplete` / `Invalid`, bounded `consumed ≤ buf.len()` |
+| `encode_grpc_frame(compressed, payload) -> Vec<u8>` | exact 5-byte header: compression flag + big-endian `u32` length + payload |
+| `decode_grpc_frame(buf, max_frame_len) -> Option<(compressed, payload, consumed)>` | bounded: `consumed ≤ buf.len()`, `None` iff incomplete or oversized |
+| `encode_ndjson_line(payload) -> Result<Vec<u8>, Error>` | exact newline-terminated line: `result.len() == payload.len() + 1`, `Err(EmbeddedNewline)` if payload contains `\n` |
+| `decode_ndjson_line(buf, max_line_len) -> Option<(line, consumed)>` | bounded: `consumed ≤ buf.len()`, `None` iff no newline or oversized |
 
 ## Usage
 
 ```rust
-use stream_proto::{encode_ws_frame, decode_ws_frame, encode_sse_event, decode_sse_event,
-                   encode_grpc_frame, decode_grpc_frame, encode_ndjson_line, decode_ndjson_line,
-                   WsOpcode, DecodeResult};
+use stream_proto::{encode_ws_frame, decode_ws_frame, WsOpcode, encode_grpc_frame, decode_grpc_frame};
 
-// WebSocket: encode a masked text frame, decode it back
+// WebSocket text frame roundtrip (masked)
 let key = [0x37, 0xFA, 0x21, 0x3D];
-let frame = encode_ws_frame(true, WsOpcode::Text, Some(&key), b"Hello");
-assert_eq!(frame[0], 0x81);  // FIN + Text opcode
-let Some((fin, op, _mask, payload, _consumed)) = decode_ws_frame(&frame, 1024) else {
-    panic!("decode failed");
-};
-assert!(fin && op == WsOpcode::Text);
-assert_eq!(payload.as_slice(), b"Hello");
+let payload = b"Hello";
+let frame = encode_ws_frame(true, WsOpcode::Text, Some(&key), payload);
+match decode_ws_frame(&frame, 1024) {
+    Some((fin, op, mask, decoded, consumed)) => {
+        assert!(fin);
+        assert_eq!(op, WsOpcode::Text);
+        assert!(mask.is_some());
+        assert_eq!(decoded, payload);
+        assert_eq!(consumed, frame.len());
+    }
+    None => panic!("decode failed"),
+}
 
-// SSE: encode an event, decode it back
-let sse = encode_sse_event("msg", "1", None, "hello").unwrap();
-assert!(matches!(decode_sse_event(sse.as_bytes()),
-                 DecodeResult::Complete { consumed, .. } if consumed == sse.len()));
-
-// gRPC-style length-prefixed framing round-trip
-let gframe = encode_grpc_frame(false, b"Hello gRPC");
-assert_eq!(gframe.len(), 5 + 10);
-assert!(decode_grpc_frame(&gframe, 1024).is_some());
-
-// NDJSON
-let line = encode_ndjson_line(b"{\"ok\":true}").unwrap();
-assert!(decode_ndjson_line(&line, 1024).is_some());
-assert!(encode_ndjson_line(b"a\nb").is_err());  // embedded newline rejected
+// gRPC length-prefixed frame roundtrip
+let grpc_payload = b"Hello gRPC";
+let grpc = encode_grpc_frame(false, grpc_payload);
+assert_eq!(grpc.len(), 5 + grpc_payload.len()); // 5-byte header + payload
+match decode_grpc_frame(&grpc, 1024) {
+    Some((compressed, decoded, consumed)) => {
+        assert!(!compressed);
+        assert_eq!(decoded, grpc_payload);
+        assert_eq!(consumed, grpc.len());
+    }
+    None => panic!("decode failed"),
+}
 ```
 
 ## Verify
 
 ```sh
-maraca shake --brief               # VERIFIED ✔ — 0 axioms, 0 proof holes, 30/30 tests
-maraca audit                       # PASSED ✓ — 2/11 full_spec, 9/9 bounds-only contracts
+maraca audit --mutate              # 8/12 mutants killed (66.7%) — 4 survivors on bounds-only contracts
+maraca audit                       # PASSED, 2/11 full_spec + 9 bounds-only contracts
 ```

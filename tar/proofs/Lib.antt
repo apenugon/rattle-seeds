@@ -1,4 +1,1311 @@
 -- Copyright 2026 maraca contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget, inl, inr
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.cmp use list_eq
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsUtf8, encode as utf8_encode, encode_all
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from Rattle.tar.crate.needs {𝓁} use
+    build_header-returns-goal,
+    check_dir_path-returns-goal,
+    combine_path-index-requires-goal,
+    combine_path-returns-clause-unnamed-2-goal,
+    combine_path-returns-goal,
+    cstr_prefix_len-loop-rest-preserved-goal,
+    cstr_prefix_len-returns-goal,
+    cstr_prefix_len-returns-then-b-eq0-goal,
+    decode-loop-rem_blks-preserved-goal,
+    decode-returns-goal,
+    decode-returns-in_err-expected_csum-goal,
+    decode-returns-in_err-name-goal,
+    decode-returns-in_err-prefix-goal,
+    decode-returns-in_err-raw_mode-goal,
+    decode-returns-in_err-size_u64-goal,
+    decode-returns-then-expected_csum-actual_csum-goal,
+    decode-returns-then-is_zero_block-goal,
+    decode-returns-then-n-lt512-goal,
+    decode-returns-then-n-padded-goal,
+    decode-returns-then-not-check_dir_path-goal,
+    decode-returns-then-not-is_safe_rel_path-goal,
+    decode-returns-then-off-n-goal,
+    decode-returns-then-size_u64-n-goal,
+    decode-returns-then-typeflag-ne53-goal,
+    encode-loop-rest-preserved-goal,
+    encode-returns-goal,
+    encode-returns-then-len-gt100-goal,
+    encode-returns-then-not-is_safe_rel_path-goal,
+    is_safe_rel_path-loop-rem-init-goal,
+    is_safe_rel_path-loop-rem-preserved-goal,
+    is_safe_rel_path-returns-goal,
+    is_safe_rel_path-returns-then-b-eq92-goal,
+    is_safe_rel_path-returns-then-bs-eq46-2-goal,
+    is_safe_rel_path-returns-then-bs-eq46-goal,
+    is_safe_rel_path-returns-then-bs-eq47-2-goal,
+    is_safe_rel_path-returns-then-seg_len-eq0-goal,
+    is_zero_block-loop-k-init-goal,
+    is_zero_block-loop-k-preserved-goal,
+    is_zero_block-returns-goal,
+    make_octal_vec-loop-rem-preserved-goal,
+    make_octal_vec-returns-goal,
+    parse_octal-loop-rest-preserved-2-goal,
+    parse_octal-loop-rest-preserved-goal,
+    parse_octal-returns-goal,
+    parse_octal-returns-in-None-2-goal,
+    parse_octal-returns-then-b-gt55-goal,
+    parse_octal-returns-then-saw_digit-goal,
+    sum_range-loop-rem-preserved-goal,
+    sum_range-returns-goal
+from Rattle.tar.specs use
+    DecodeLoopSpec, DecodeSpec, TarDecodeOutcome, TarEncodeOutcome,
+    all_zeros_spec, build_header_raw, build_header_spec, combine_ustar_path,
+    cstr_len_go, cstr_prefix_spec, encode_entries_go, encode_entry_bytes, encode_spec,
+    header_checksum_spec, is_safe_rel_path_spec, pad_to_block_spec,
+    parse_octal_go, parse_octal_spec, safe_rel_scan, strip_trailing_slash,
+    sum_range_spec, ustar_magic_bytes, write_octal_spec, write_octal_steps
+from Rattle.tar.types use Error
+from native.Bits use bit_and-two-pow-sub-one, bit_or-eq-zero_iff
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl as linl, inr as linr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- ===========================================================================
+-- General list, bit, SIMD zero-block, UTF-8, and conditional helpers
+-- ===========================================================================
+
+nat_eq_suc : (r : ℕ) → 0 < r → r ≡ suc (r - 1)
+nat_eq_suc zero h = grind_qf
+nat_eq_suc (suc k) _ = grind_qf
+
+abbrev check_dir_path_spec : List ℕ → Bool
+check_dir_path_spec fp =
+  let dir_p = strip_trailing_slash fp in
+  eqb (length dir_p) 0 || (eqb (length dir_p) 1 && eqb (get_or dir_p 0 0) 46) || is_safe_rel_path_spec dir_p
+
+cond_true : {T F : Type 0} → (b : Bool) → b ≡ true → T → cond b T F
+cond_true true _ t = t
+cond_true false h _ = grind_qf
+
+cond_false : {T F : Type 0} → (b : Bool) → b ≡ false → F → cond b T F
+cond_false false _ f = f
+cond_false true h _ = grind_qf
+
+opt_none : {A : Type 0} {N : Type 0} {S : A → Type 0} →
+  (o : Option A) → o ≡ none → N → elim o [ | none ↦ N | some a ↦ S a ]
+opt_none none _ n = n
+opt_none (some _) h _ = grind_qf
+
+opt_some : {A : Type 0} {N : Type 0} {S : A → Type 0} →
+  (o : Option A) → (a : A) → o ≡ some a → S a → elim o [ | none ↦ N | some x ↦ S x ]
+opt_some {S = S} (some x) a h s =
+  let hax : a ≡ x = grind_qf in
+  subst S hax s
+opt_some none _ h _ = grind_qf
+
+get_or_of_get_elem : {A : Type 0} → (xs : List A) → (i : ℕ) → (v d : A) →
+  get_elem? xs i ≡ some v → get_or xs i d ≡ v
+get_or_of_get_elem [] _ _ _ h = grind_qf
+get_or_of_get_elem (_ ∷ _) zero _ _ h = grind_qf
+get_or_of_get_elem (_ ∷ ys) (suc k) v d h = get_or_of_get_elem ys k v d h
+
+nil_of_length_lt_1 : {A : Type 0} → (xs : List A) → length xs < 1 → xs ≡ []
+nil_of_length_lt_1 [] _ = refl
+nil_of_length_lt_1 (_ ∷ _) h = grind_qf
+
+eq_singleton_iff : (xs : List ℕ) → (v : ℕ) →
+  (xs ≡ v ∷ [] → (length xs ≡ 1) × (get_or xs 0 0 ≡ v))
+  × ((length xs ≡ 1) → (get_or xs 0 0 ≡ v) → xs ≡ v ∷ [])
+eq_singleton_iff [] v = (λ h. grind_qf, λ h _. grind_qf)
+eq_singleton_iff (x ∷ []) v = (λ h. grind_qf, λ _ h2. grind_qf)
+eq_singleton_iff (x ∷ y ∷ ys) v = (λ h. grind_qf, λ h _. grind_qf)
+
+append_assoc : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] _ _ = refl
+append_assoc (_ ∷ xs) ys zs =
+  let ih = append_assoc xs ys zs in
+  grind_qf
+
+length_append : {A : Type 0} → (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length_append [] ys = grind_qf
+length_append (_ ∷ xs) ys =
+  let ih = length_append xs ys in
+  grind_qf
+
+length_replicate : {A : Type 0} → (n : ℕ) → (x : A) → length (replicate n x) ≡ n
+unfolding replicate
+length_replicate zero _ = refl
+length_replicate (suc k) x =
+  let ih = length_replicate k x in
+  grind_qf
+
+take_all_of_le : {A : Type 0} → (n : ℕ) → (xs : List A) → length xs ≤ n → take n xs ≡ xs
+take_all_of_le _ [] _ = grind_qf
+take_all_of_le zero (_ ∷ _) h = grind_qf
+take_all_of_le (suc k) (_ ∷ xs) h =
+  let ih = take_all_of_le k xs (omega h) in
+  grind_qf
+
+take_add_split : {A : Type 0} → (a b : ℕ) → (xs : List A) →
+  take (a + b) xs ≡ take a xs ++ take b (drop a xs)
+take_add_split zero b xs = grind_qf
+take_add_split (suc k) b [] = grind_qf
+take_add_split (suc k) b (_ ∷ xs) =
+  let ih = take_add_split k b xs in
+  grind_qf
+
+drop_take_swap : {A : Type 0} → (a b : ℕ) → (xs : List A) →
+  drop a (take (a + b) xs) ≡ take b (drop a xs)
+drop_take_swap zero b xs = grind_qf
+drop_take_swap (suc k) b [] = grind_qf
+drop_take_swap (suc k) b (_ ∷ xs) =
+  let ih = drop_take_swap k b xs in
+  grind_qf
+
+take_take_same : {A : Type 0} → (n : ℕ) → (xs : List A) → take n (take n xs) ≡ take n xs
+take_take_same zero _ = refl
+take_take_same (suc _) [] = refl
+take_take_same (suc k) (_ ∷ xs) =
+  let ih = take_take_same k xs in
+  grind_qf
+
+list_eq_zeros : (n : ℕ) → (xs : List ℕ) → length xs ≡ n →
+  list_eq eqb xs (replicate n 0) ≡ all_zeros_spec xs
+unfolding list_eq replicate all_zeros_spec
+list_eq_zeros zero [] _ = refl
+list_eq_zeros zero (_ ∷ _) h = grind_qf
+list_eq_zeros (suc _) [] h = grind_qf
+list_eq_zeros (suc k) (x ∷ xs) h =
+  let ih = list_eq_zeros k xs (omega h) in
+  grind_qf
+
+map_append : {A B : Type 0} → (f : A → B) → (xs ys : List A) →
+  map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_append _ [] _ = refl
+map_append f (x ∷ xs) ys =
+  let ih = map_append f xs ys in
+  grind_qf
+
+all_zeros_replicate : (n : ℕ) → all_zeros_spec (replicate n 0) ≡ true
+unfolding all_zeros_spec replicate
+all_zeros_replicate zero = refl
+all_zeros_replicate (suc k) = all_zeros_replicate k
+
+all_zeros_append : (xs ys : List ℕ) →
+  all_zeros_spec (xs ++ ys) ≡ (all_zeros_spec xs && all_zeros_spec ys)
+unfolding all_zeros_spec
+all_zeros_append [] ys = grind_qf
+all_zeros_append (x ∷ xs) ys =
+  let ih = all_zeros_append xs ys in
+  grind_qf
+
+all_zeros_eq_replicate : (xs : List ℕ) → all_zeros_spec xs ≡ true → xs ≡ replicate (length xs) 0
+unfolding all_zeros_spec replicate
+all_zeros_eq_replicate [] _ = refl
+all_zeros_eq_replicate (x ∷ xs) h =
+  let ih = all_zeros_eq_replicate xs grind_qf in
+  grind_qf
+
+all_zeros_zip_or : (xs ys : List ℕ) → length xs ≡ length ys →
+  all_zeros_spec (zip_with bit_or xs ys) ≡ (all_zeros_spec xs && all_zeros_spec ys)
+unfolding all_zeros_spec zip_with
+all_zeros_zip_or [] [] _ = refl
+all_zeros_zip_or [] (_ ∷ _) h = grind_qf
+all_zeros_zip_or (_ ∷ _) [] h = grind_qf
+all_zeros_zip_or (x ∷ xs) (y ∷ ys) h =
+  let h0 = bit_or-eq-zero_iff x y in
+  let ih = all_zeros_zip_or xs ys (omega h) in
+  grind_qf
+
+length_zip_with : {A B C : Type 0} → (f : A → B → C) → (xs : List A) → (ys : List B) →
+  length xs ≡ length ys → length (zip_with f xs ys) ≡ length xs
+unfolding zip_with
+length_zip_with _ [] [] _ = refl
+length_zip_with _ [] (_ ∷ _) h = grind_qf
+length_zip_with _ (_ ∷ _) [] h = grind_qf
+length_zip_with f (_ ∷ xs) (_ ∷ ys) h =
+  let ih = length_zip_with f xs ys (omega h) in
+  grind_qf
+
+eq_false_of_ne_rep : (acc : List ℕ) → (b : Bool) →
+  all_zeros_spec acc ≡ b →
+  length acc ≡ 32 →
+  ¬ (acc ≡ replicate 32 0) →
+  false ≡ b
+eq_false_of_ne_rep acc true hb hlen hne =
+  let hrep = all_zeros_eq_replicate acc hb in
+  grind_qf
+eq_false_of_ne_rep _ false _ _ _ = refl
+
+eq_replicate_iff_all_zeros : (acc : List ℕ) → (eq_res : Bool) →
+  length acc ≡ 32 →
+  (eq_res ≡ true → acc ≡ replicate 32 0) →
+  (eq_res ≡ false → ¬ (acc ≡ replicate 32 0)) →
+  eq_res ≡ all_zeros_spec acc
+eq_replicate_iff_all_zeros acc true hlen ht _ =
+  let hz = all_zeros_replicate 32 in
+  let heq = ht refl in
+  grind_qf
+eq_replicate_iff_all_zeros acc false hlen _ hf =
+  eq_false_of_ne_rep acc (all_zeros_spec acc) refl hlen (hf refl)
+
+-- UTF-8 boundary after an ASCII byte (0..127)
+utf8_first_non_cont : (cs : List ℕ) → AreScalars cs → (x : ℕ) →
+  get_elem? (encode_all cs) 0 ≡ some x → ¬ (x / 64 ≡ 2)
+utf8_first_non_cont [] _ _ hx = grind_qf
+utf8_first_non_cont (c ∷ cs) (hc, _) x hx = grind_qf
+
+utf8_after_ascii : (b : ℕ) → b < 128 → (rest : List ℕ) → IsUtf8 (b ∷ rest) →
+  IsUtf8 rest × ((x : ℕ) → get_elem? rest 0 ≡ some x → ¬ (x / 64 ≡ 2))
+utf8_after_ascii b hlt rest ([], _, heq) = grind_qf
+utf8_after_ascii b hlt rest (c ∷ cs, (hc, hcs), heq) =
+  let hc_lt : c < 128 = grind_qf in
+  let hrest : rest ≡ encode_all cs = grind_qf in
+  let hutf : IsUtf8 rest = (cs, hcs, hrest) in
+  (hutf, λ x hx. utf8_first_non_cont cs hcs x (subst (λ l. get_elem? l 0 ≡ some x) hrest hx))
+
+drop_cons_of_get : {A : Type 0} → (xs : List A) → (off : ℕ) → (x : A) →
+  get_elem? xs off ≡ some x → drop off xs ≡ x ∷ drop (off + 1) xs
+drop_cons_of_get [] _ _ h = grind_qf
+drop_cons_of_get (_ ∷ _) zero _ h = grind_qf
+drop_cons_of_get (_ ∷ ys) (suc k) x h =
+  let ih = drop_cons_of_get ys k x h in
+  grind_qf
+
+decode_spec_intro : (archive : List ℕ) → (out : TarDecodeOutcome) →
+  length archive % 512 ≡ 0 →
+  DecodeLoopSpec (length archive / 512) 0 archive [] out →
+  DecodeSpec archive out
+decode_spec_intro archive out hmod hloop =
+  cond_true (eqb (length archive % 512) 0) grind_qf hloop
+
+-- ===========================================================================
+-- is_safe_rel_path
+-- ===========================================================================
+
+pub is_safe_rel_path-returns-then-bs-eq47-2 : is_safe_rel_path-returns-then-bs-eq47-2-goal
+is_safe_rel_path-returns-then-bs-eq47-2 known =
+  let h0 = get_or_of_get_elem known.as_bytes-bs.result.now 0 known.element-bs.value 0 known.element-bs.is in
+  let h1 = get_or_of_get_elem known.as_bytes-bs.result.now (known.len-n.result - 1) known.element-bs-2.value 0 known.element-bs-2.is in
+  grind_qf
+
+pub is_safe_rel_path-loop-rem-init : is_safe_rel_path-loop-rem-init-goal
+is_safe_rel_path-loop-rem-init known =
+  let h0 = get_or_of_get_elem known.as_bytes-bs.result.now 0 known.element-bs.value 0 known.element-bs.is in
+  let h1 = get_or_of_get_elem known.as_bytes-bs.result.now (known.len-n.result - 1) known.element-bs-2.value 0 known.element-bs-2.is in
+  grind_qf
+
+pub is_safe_rel_path-returns-then-b-eq92 : is_safe_rel_path-returns-then-b-eq92-goal
+unfolding safe_rel_scan
+is_safe_rel_path-returns-then-b-eq92 known =
+  elim (known.if-is_end.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.i w.element-bs-3.value 0 w.element-bs-3.is in
+      elim (known.after-if-b-eq0.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦ grind_qf
+      ]
+  ]
+
+pub is_safe_rel_path-returns-then-seg_len-eq0 : is_safe_rel_path-returns-then-seg_len-eq0-goal
+unfolding safe_rel_scan
+is_safe_rel_path-returns-then-seg_len-eq0 known =
+  elim (known.if-is_end.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.i w.element-bs-3.value 0 w.element-bs-3.is in
+      grind_qf
+  ]
+
+pub is_safe_rel_path-returns-then-bs-eq46 : is_safe_rel_path-returns-then-bs-eq46-goal
+unfolding safe_rel_scan
+is_safe_rel_path-returns-then-bs-eq46 known =
+  let hs = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start known.element-bs-3.value 0 known.element-bs-3.is in
+  elim (known.if-is_end.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.i w.element-bs-3.value 0 w.element-bs-3.is in
+      grind_qf
+  ]
+
+pub is_safe_rel_path-returns-then-bs-eq46-2 : is_safe_rel_path-returns-then-bs-eq46-2-goal
+unfolding safe_rel_scan
+is_safe_rel_path-returns-then-bs-eq46-2 known =
+  let hs0 = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start known.element-bs-3.value 0 known.element-bs-3.is in
+  let hs1 = get_or_of_get_elem known.as_bytes-bs.result.now (known.loop-rem.seg_start + 1) known.element-bs-4.value 0 known.element-bs-4.is in
+  elim (known.if-is_end.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦
+      let hg = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.i w.element-bs-3.value 0 w.element-bs-3.is in
+      grind_qf
+  ]
+
+pub is_safe_rel_path-loop-rem-preserved : is_safe_rel_path-loop-rem-preserved-goal
+unfolding safe_rel_scan
+is_safe_rel_path-loop-rem-preserved known =
+  elim (known.if-is_end.branch) [
+    | inl w ↦
+      elim (known.if-b-eq47.branch) [
+        | inl wb ↦
+          elim (wb.not-then-seg_len-eq1.branch) [
+            | inl w1 ↦
+              elim (wb.not-then-seg_len-eq2.branch) [
+                | inl w2 ↦ grind_qf
+                | inr w2 ↦
+                  elim w2 [
+                    | inl w2a ↦
+                      let hs0 = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w2a.element-bs-3.value 0 w2a.element-bs-3.is in
+                      grind_qf
+                    | inr w2b ↦
+                      let hs0 = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w2b.element-bs-3.value 0 w2b.element-bs-3.is in
+                      let hs1 = get_or_of_get_elem known.as_bytes-bs.result.now (known.loop-rem.seg_start + 1) w2b.element-bs-4.value 0 w2b.element-bs-4.is in
+                      grind_qf
+                  ]
+              ]
+            | inr w1 ↦
+              let hs = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w1.element-bs-3.value 0 w1.element-bs-3.is in
+              grind_qf
+          ]
+        | inr wb ↦ grind_qf
+      ]
+    | inr w ↦
+      let hg = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.i w.element-bs-3.value 0 w.element-bs-3.is in
+      elim (known.if-b-eq47.branch) [
+        | inl wb ↦
+          elim (wb.not-then-seg_len-eq1.branch) [
+            | inl w1 ↦
+              elim (wb.not-then-seg_len-eq2.branch) [
+                | inl w2 ↦ grind_qf
+                | inr w2 ↦
+                  elim w2 [
+                    | inl w2a ↦
+                      let hs0 = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w2a.element-bs-3.value 0 w2a.element-bs-3.is in
+                      grind_qf
+                    | inr w2b ↦
+                      let hs0 = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w2b.element-bs-3.value 0 w2b.element-bs-3.is in
+                      let hs1 = get_or_of_get_elem known.as_bytes-bs.result.now (known.loop-rem.seg_start + 1) w2b.element-bs-4.value 0 w2b.element-bs-4.is in
+                      grind_qf
+                  ]
+              ]
+            | inr w1 ↦
+              let hs = get_or_of_get_elem known.as_bytes-bs.result.now known.loop-rem.seg_start w1.element-bs-3.value 0 w1.element-bs-3.is in
+              grind_qf
+          ]
+        | inr wb ↦ grind_qf
+      ]
+  ]
+
+pub is_safe_rel_path-returns : is_safe_rel_path-returns-goal
+unfolding safe_rel_scan
+is_safe_rel_path-returns known = grind_qf
+
+-- ===========================================================================
+-- make_octal_vec
+-- ===========================================================================
+
+pub make_octal_vec-loop-rem-preserved : make_octal_vec-loop-rem-preserved-goal
+unfolding write_octal_steps
+make_octal_vec-loop-rem-preserved known =
+  let hmask = bit_and-two-pow-sub-one 3 known.loop-rem.val in
+  elim (known.if-idx-gt0.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub make_octal_vec-returns : make_octal_vec-returns-goal
+unfolding write_octal_steps
+make_octal_vec-returns known = grind_qf
+
+-- ===========================================================================
+-- parse_octal
+-- ===========================================================================
+
+pub parse_octal-returns-then-saw_digit : parse_octal-returns-then-saw_digit-goal
+unfolding parse_octal_go
+parse_octal-returns-then-saw_digit known =
+  elim (known.after-if-b-eq0-then-len-ge1.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub parse_octal-loop-rest-preserved : parse_octal-loop-rest-preserved-goal
+unfolding parse_octal_go
+parse_octal-loop-rest-preserved known =
+  elim (known.after-if-b-eq0-then-len-ge1.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub parse_octal-returns-then-b-gt55 : parse_octal-returns-then-b-gt55-goal
+unfolding parse_octal_go
+parse_octal-returns-then-b-gt55 known =
+  elim (known.after-if-b-lt48-then-len-ge1.branch) [
+    | inl w ↦ grind_qf
+    | inr w ↦ grind_qf
+  ]
+
+pub parse_octal-returns-in-None-2 : parse_octal-returns-in-None-2-goal
+unfolding parse_octal_go
+parse_octal-returns-in-None-2 known = grind_qf
+
+pub parse_octal-loop-rest-preserved-2 : parse_octal-loop-rest-preserved-2-goal
+unfolding parse_octal_go
+parse_octal-loop-rest-preserved-2 known = grind_qf
+
+pub parse_octal-returns : parse_octal-returns-goal
+unfolding parse_octal_go
+parse_octal-returns known =
+  let hnil = nil_of_length_lt_1 known.loop-rest.rest.now known.if-len-ge1.is in
+  grind_qf
+
+-- ===========================================================================
+-- is_zero_block (AVX2 u8x32 equivalence to all_zeros_spec)
+-- ===========================================================================
+
+pub is_zero_block-loop-k-init : is_zero_block-loop-k-init-goal
+unfolding all_zeros_spec
+is_zero_block-loop-k-init known =
+  let hz = all_zeros_replicate 32 in
+  let hl = length_replicate {A = ℕ} 32 0 in
+  grind_qf
+
+pub is_zero_block-loop-k-preserved : is_zero_block-loop-k-preserved-goal
+is_zero_block-loop-k-preserved known =
+  let k = known.loop-k.k in
+  let bs = known.args.block.now in
+  let hk : known.k.result * 32 ≡ k * 32 + 32 = grind_qf in
+  let hswap = drop_take_swap (k * 32) 32 bs in
+  let htt = take_take_same 32 (drop (k * 32) bs) in
+  let hfrom : known.from_slice.result ≡ take 32 (drop (k * 32) bs) = grind_qf in
+  let hsp = take_add_split (k * 32) 32 bs in
+  let hap = all_zeros_append (take (k * 32) bs) (take 32 (drop (k * 32) bs)) in
+  let hzip = all_zeros_zip_or known.loop-k.acc known.from_slice.result grind_qf in
+  let hlen = length_zip_with bit_or known.loop-k.acc known.from_slice.result grind_qf in
+  grind_qf
+
+pub is_zero_block-returns : is_zero_block-returns-goal
+is_zero_block-returns known =
+  let htake = take_all_of_le 512 known.args.block.now grind_qf in
+  let hleq = list_eq_zeros 32 known.loop-k.acc known.loop-k.invariant.1 in
+  grind_qf
+
+-- ===========================================================================
+-- sum_range
+-- ===========================================================================
+
+pub sum_range-loop-rem-preserved : sum_range-loop-rem-preserved-goal
+unfolding sum_range_spec
+sum_range-loop-rem-preserved known =
+  let hg = get_or_of_get_elem known.args.hdr.now known.loop-rem.i known.element-hdr.value 0 known.element-hdr.is in
+  grind_qf
+
+pub sum_range-returns : sum_range-returns-goal
+unfolding sum_range_spec
+sum_range-returns known = grind_qf
+
+-- ===========================================================================
+-- cstr_prefix_len
+-- ===========================================================================
+
+pub cstr_prefix_len-returns-then-b-eq0 : cstr_prefix_len-returns-then-b-eq0-goal
+unfolding cstr_len_go
+cstr_prefix_len-returns-then-b-eq0 known = grind_qf
+
+pub cstr_prefix_len-loop-rest-preserved : cstr_prefix_len-loop-rest-preserved-goal
+unfolding cstr_len_go
+cstr_prefix_len-loop-rest-preserved known = grind_qf
+
+pub cstr_prefix_len-returns : cstr_prefix_len-returns-goal
+unfolding cstr_len_go
+cstr_prefix_len-returns known =
+  let hnil = nil_of_length_lt_1 known.loop-rest.rest.now known.if-len-ge1.is in
+  grind_qf
+
+-- ===========================================================================
+-- build_header & encode
+-- ===========================================================================
+
+pub build_header-returns : build_header-returns-goal
+build_header-returns known =
+  let hm = bit_and-two-pow-sub-one 12 known.args.mode in
+  let hc1 = all_equal same known.args.path_bytes.now known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
+  let hc2 = all_equal same known.as_slice.result.now known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
+  let hc3 = all_equal same known.as_slice-2.result.now known.extend_from_slice-3.ensures.value.0 known.extend_from_slice-3.ensures.value.1 in
+  let hc4 = all_equal same known.as_slice-3.result.now known.extend_from_slice-4.ensures.value.0 known.extend_from_slice-4.ensures.value.1 in
+  let hc5 = all_equal same known.as_slice-4.result.now known.extend_from_slice-5.ensures.value.0 known.extend_from_slice-5.ensures.value.1 in
+  let hc6 = all_equal same known.as_slice-5.result.now known.extend_from_slice-6.ensures.value.0 known.extend_from_slice-6.ensures.value.1 in
+  let hc7 = all_equal same known.as_slice-6.result.now known.extend_from_slice-7.ensures.value.0 known.extend_from_slice-7.ensures.value.1 in
+  let hc8 = all_equal same known.as_slice-7.result.now known.extend_from_slice-8.ensures.value.0 known.extend_from_slice-8.ensures.value.1 in
+  let hc9 = all_equal same known.as_slice-8.result.now known.extend_from_slice-9.ensures.value.0 known.extend_from_slice-9.ensures.value.1 in
+  let hc10 = all_equal same known.as_slice-9.result.now known.extend_from_slice-10.ensures.value.0 known.extend_from_slice-10.ensures.value.1 in
+  let hc11 = all_equal same known.as_slice-10.result.now known.extend_from_slice-11.ensures.value.0 known.extend_from_slice-11.ensures.value.1 in
+  let hc12 = all_equal same known.args.path_bytes.now known.extend_from_slice-12.ensures.value.0 known.extend_from_slice-12.ensures.value.1 in
+  let hc13 = all_equal same known.as_slice-12.result.now known.extend_from_slice-13.ensures.value.0 known.extend_from_slice-13.ensures.value.1 in
+  let hc14 = all_equal same known.as_slice-13.result.now known.extend_from_slice-14.ensures.value.0 known.extend_from_slice-14.ensures.value.1 in
+  let hc15 = all_equal same known.as_slice-14.result.now known.extend_from_slice-15.ensures.value.0 known.extend_from_slice-15.ensures.value.1 in
+  let hc16 = all_equal same known.as_slice-15.result.now known.extend_from_slice-16.ensures.value.0 known.extend_from_slice-16.ensures.value.1 in
+  let hc17 = all_equal same known.as_slice-16.result.now known.extend_from_slice-17.ensures.value.0 known.extend_from_slice-17.ensures.value.1 in
+  let hc18 = all_equal same known.as_slice-17.result.now known.extend_from_slice-18.ensures.value.0 known.extend_from_slice-18.ensures.value.1 in
+  let hc19 = all_equal same known.as_slice-18.result.now known.extend_from_slice-19.ensures.value.0 known.extend_from_slice-19.ensures.value.1 in
+  let hc20 = all_equal same known.as_slice-19.result.now known.extend_from_slice-20.ensures.value.0 known.extend_from_slice-20.ensures.value.1 in
+  let hc21 = all_equal same known.as_slice-20.result.now known.extend_from_slice-21.ensures.value.0 known.extend_from_slice-21.ensures.value.1 in
+  let hc22 = all_equal same known.as_slice-21.result.now known.extend_from_slice-22.ensures.value.0 known.extend_from_slice-22.ensures.value.1 in
+  grind_qf
+
+pub encode-returns-then-len-gt100 : encode-returns-then-len-gt100-goal
+unfolding encode_entries_go
+encode-returns-then-len-gt100 known = grind_qf
+
+pub encode-returns-then-not-is_safe_rel_path : encode-returns-then-not-is_safe_rel_path-goal
+unfolding encode_entries_go
+encode-returns-then-not-is_safe_rel_path known = grind_qf
+
+pub encode-loop-rest-preserved : encode-loop-rest-preserved-goal
+unfolding encode_entries_go replicate
+encode-loop-rest-preserved known =
+  let hc1 = all_equal same known.as_slice.result.now known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
+  let hc2 = all_equal same known.as_slice-then-len-ge1.result.now known.extend_from_slice-then-len-ge1.ensures.value.0 known.extend_from_slice-then-len-ge1.ensures.value.1 in
+  let ha1 = append_assoc known.loop-rest.out known.build_header-hdr.result known.element-rest.value.data in
+  let hl1 = length_append known.loop-rest.out known.build_header-hdr.result in
+  let hl2 = length_append (known.loop-rest.out ++ known.build_header-hdr.result) known.element-rest.value.data in
+  elim (known.if-rem-ne0.branch) [
+    | inl w ↦
+      let hc3 = all_equal same w.as_slice-then-rem-ne0.result.now w.extend_from_slice-then-rem-ne0.ensures.value.0 w.extend_from_slice-then-rem-ne0.ensures.value.1 in
+      let ha2 = append_assoc known.loop-rest.out (known.build_header-hdr.result ++ known.element-rest.value.data) w.vec!from_zero-zeros.result in
+      let hl3 = length_append ((known.loop-rest.out ++ known.build_header-hdr.result) ++ known.element-rest.value.data) w.vec!from_zero-zeros.result in
+      grind_qf
+    | inr w ↦
+      let hnil = append-nil (known.build_header-hdr.result ++ known.element-rest.value.data) in
+      grind_qf
+  ]
+
+pub encode-returns : encode-returns-goal
+unfolding encode_entries_go
+encode-returns known =
+  let hnil = nil_of_length_lt_1 known.loop-rest.rest.now known.if-len-ge1.is in
+  let hc = all_equal same known.as_slice-2.result.now known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
+  let hl = length_append known.loop-rest.out known.vec!from_zero-eof_blocks.result in
+  grind_qf
+
+-- ===========================================================================
+-- combine_path & check_dir_path
+-- ===========================================================================
+
+pub combine_path-index-requires : combine_path-index-requires-goal
+combine_path-index-requires known =
+  let p = known.if-not-is_empty.path in
+  let h0 = drop_cons_of_get known.as_bytes.result.now 0 known.element-value.value known.element-value.is in
+  let h1 = drop_cons_of_get known.as_bytes-then-as_bytes-eq46.result.now 1 known.element-value-2.value known.element-value-2.is in
+  let hut : IsUtf8 p = known.as_bytes.ensures.is_utf8 in
+  let hstep1 = utf8_after_ascii 46 grind_qf (drop 1 p) (subst IsUtf8 grind_qf hut) in
+  let hstep2 = utf8_after_ascii 47 grind_qf (drop 2 p) (subst IsUtf8 grind_qf hstep1.0) in
+  (grind_qf, λ byte _ hget.
+    let hget0 : get_elem? (drop 2 p) 0 ≡ some byte = grind_qf in
+    hstep2.1 byte hget0)
+
+pub combine_path-returns : combine_path-returns-goal
+combine_path-returns known =
+  let ha = append_assoc known.args.prefix (47 ∷ []) known.args.name in
+  elim (known.if-not-is_empty.branch) [
+    | inl w1 ↦
+      elim (known.after-if-len-ge2.branch) [
+        | inl w2 ↦
+          let h0 = get_or_of_get_elem w2.as_bytes.result.now 0 w2.element-value.value 0 w2.element-value.is in
+          let h1 = get_or_of_get_elem w2.as_bytes-then-as_bytes-eq46.result.now 1 w2.element-value-2.value 0 w2.element-value-2.is in
+          grind_qf
+        | inr w2 ↦
+          elim (w2.not-then-len-ge2.branch) [
+            | inl wa ↦ grind_qf
+            | inr wb ↦
+              elim wb [
+                | inl wba ↦
+                  let h0 = get_or_of_get_elem wba.as_bytes.result.now 0 wba.element-value.value 0 wba.element-value.is in
+                  grind_qf
+                | inr wbb ↦
+                  let h0 = get_or_of_get_elem wbb.as_bytes.result.now 0 wbb.element-value.value 0 wbb.element-value.is in
+                  let h1 = get_or_of_get_elem wbb.as_bytes-then-as_bytes-eq46.result.now 1 wbb.element-value-2.value 0 wbb.element-value-2.is in
+                  grind_qf
+              ]
+          ]
+      ]
+    | inr w1 ↦
+      elim (known.after-if-len-ge2.branch) [
+        | inl w2 ↦
+          let h0 = get_or_of_get_elem w2.as_bytes.result.now 0 w2.element-value.value 0 w2.element-value.is in
+          let h1 = get_or_of_get_elem w2.as_bytes-then-as_bytes-eq46.result.now 1 w2.element-value-2.value 0 w2.element-value-2.is in
+          grind_qf
+        | inr w2 ↦
+          elim (w2.not-then-len-ge2.branch) [
+            | inl wa ↦ grind_qf
+            | inr wb ↦
+              elim wb [
+                | inl wba ↦
+                  let h0 = get_or_of_get_elem wba.as_bytes.result.now 0 wba.element-value.value 0 wba.element-value.is in
+                  grind_qf
+                | inr wbb ↦
+                  let h0 = get_or_of_get_elem wbb.as_bytes.result.now 0 wbb.element-value.value 0 wbb.element-value.is in
+                  let h1 = get_or_of_get_elem wbb.as_bytes-then-as_bytes-eq46.result.now 1 wbb.element-value-2.value 0 wbb.element-value-2.is in
+                  grind_qf
+              ]
+          ]
+      ]
+  ]
+
+pub combine_path-returns-clause-unnamed-2 : combine_path-returns-clause-unnamed-2-goal
+combine_path-returns-clause-unnamed-2 known = known.as_bytes-2.ensures.is_utf8
+
+pub check_dir_path-returns : check_dir_path-returns-goal
+check_dir_path-returns known =
+  let hdot = eq_singleton_iff known.after-if-not-is_empty.dir_str.now 46 in
+  let hsolve : known.after-if-is_empty.value ≡ (eqb (length known.after-if-not-is_empty.dir_str.now) 0 || (eqb (length known.after-if-not-is_empty.dir_str.now) 1 && eqb (get_or known.after-if-not-is_empty.dir_str.now 0 0) 46) || is_safe_rel_path_spec known.after-if-not-is_empty.dir_str.now) =
+    elim (known.after-if-is_empty.branch) [
+      | inl wa ↦
+        elim (wa.after-if-is_empty-2.branch) [
+          | inl w2a ↦
+            elim (w2a.after-if-is_empty-3.branch) [
+              | inl w3a ↦ grind_qf
+              | inr w3b ↦ grind_qf
+            ]
+          | inr w2b ↦ grind_qf
+        ]
+      | inr wb ↦ grind_qf
+    ] in
+  elim (known.after-if-not-is_empty.branch) [
+    | inl w ↦
+      let hg = get_or_of_get_elem known.as_bytes-pbs.result.now (w.len.result - 1) w.element-pbs.value 0 w.element-pbs.is in
+      grind_qf
+    | inr w ↦
+      elim (w.not-then-not-is_empty.branch) [
+        | inl w1 ↦ grind_qf
+        | inr w2 ↦
+          let hg = get_or_of_get_elem known.as_bytes-pbs.result.now (w2.len.result - 1) w2.element-pbs.value 0 w2.element-pbs.is in
+          grind_qf
+      ]
+  ]
+
+-- ===========================================================================
+-- decode helpers & proofs
+-- ===========================================================================
+
+decode_err_goal : (archive : List ℕ) → (e target : Error) → (out : TarDecodeOutcome) →
+  e ≡ target →
+  DecodeSpec archive out →
+  (elim target [
+    | Error.InvalidPath ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidPath
+    | Error.TruncatedArchive ↦ DecodeSpec archive TarDecodeOutcome.DecTruncatedArchive
+    | Error.BadChecksum ↦ DecodeSpec archive TarDecodeOutcome.DecBadChecksum
+    | Error.InvalidOctal ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidOctal
+    | Error.UnsupportedEntryType ↦ DecodeSpec archive TarDecodeOutcome.DecUnsupportedEntryType
+    | Error.UnsafePath ↦ DecodeSpec archive TarDecodeOutcome.DecUnsafePath
+    | Error.PathTooLong ↦ ⊥
+  ] → elim e [
+    | Error.InvalidPath ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidPath
+    | Error.TruncatedArchive ↦ DecodeSpec archive TarDecodeOutcome.DecTruncatedArchive
+    | Error.BadChecksum ↦ DecodeSpec archive TarDecodeOutcome.DecBadChecksum
+    | Error.InvalidOctal ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidOctal
+    | Error.UnsupportedEntryType ↦ DecodeSpec archive TarDecodeOutcome.DecUnsupportedEntryType
+    | Error.UnsafePath ↦ DecodeSpec archive TarDecodeOutcome.DecUnsafePath
+    | Error.PathTooLong ↦ ⊥
+  ])
+decode_err_goal archive e target _ heq _ h =
+  subst (λ err. elim err [
+    | Error.InvalidPath ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidPath
+    | Error.TruncatedArchive ↦ DecodeSpec archive TarDecodeOutcome.DecTruncatedArchive
+    | Error.BadChecksum ↦ DecodeSpec archive TarDecodeOutcome.DecBadChecksum
+    | Error.InvalidOctal ↦ DecodeSpec archive TarDecodeOutcome.DecInvalidOctal
+    | Error.UnsupportedEntryType ↦ DecodeSpec archive TarDecodeOutcome.DecUnsupportedEntryType
+    | Error.UnsafePath ↦ DecodeSpec archive TarDecodeOutcome.DecUnsafePath
+    | Error.PathTooLong ↦ ⊥
+  ]) (sym heq) h
+
+-- Extractors for `parse_octal` and `cstr_to_string` Result contracts
+parse_octal_ok : (bs : List ℕ) → (res : Result ℕ Error) → (v : ℕ) →
+  (elim res [ | Ok x ↦ parse_octal_spec bs ≡ some x | Err e ↦ (parse_octal_spec bs ≡ none) × (e ≡ Error.InvalidOctal) ]) →
+  res ≡ Ok v → parse_octal_spec bs ≡ some v
+parse_octal_ok bs _ v h heq =
+  subst (λ r. elim r [ | Ok x ↦ parse_octal_spec bs ≡ some x | Err e ↦ (parse_octal_spec bs ≡ none) × (e ≡ Error.InvalidOctal) ]) heq h
+
+parse_octal_err : (bs : List ℕ) → (res : Result ℕ Error) → (e : Error) →
+  (elim res [ | Ok x ↦ parse_octal_spec bs ≡ some x | Err e' ↦ (parse_octal_spec bs ≡ none) × (e' ≡ Error.InvalidOctal) ]) →
+  res ≡ Err e → (parse_octal_spec bs ≡ none) × (e ≡ Error.InvalidOctal)
+parse_octal_err bs _ e h heq =
+  subst (λ r. elim r [ | Ok x ↦ parse_octal_spec bs ≡ some x | Err e' ↦ (parse_octal_spec bs ≡ none) × (e' ≡ Error.InvalidOctal) ]) heq h
+
+cstr_ok : (bs : List ℕ) → (res : Result (List ℕ) Error) → (s : List ℕ) →
+  (elim res [ | Ok s' ↦ IsUtf8 (cstr_prefix_spec bs) × (s' ≡ cstr_prefix_spec bs) | Err e ↦ ¬ (IsUtf8 (cstr_prefix_spec bs)) × (e ≡ Error.InvalidPath) ]) →
+  res ≡ Ok s → IsUtf8 (cstr_prefix_spec bs) × (s ≡ cstr_prefix_spec bs)
+cstr_ok bs _ s h heq =
+  subst (λ r. elim r [ | Ok s' ↦ IsUtf8 (cstr_prefix_spec bs) × (s' ≡ cstr_prefix_spec bs) | Err e ↦ ¬ (IsUtf8 (cstr_prefix_spec bs)) × (e ≡ Error.InvalidPath) ]) heq h
+
+cstr_err : (bs : List ℕ) → (res : Result (List ℕ) Error) → (e : Error) →
+  (elim res [ | Ok s' ↦ IsUtf8 (cstr_prefix_spec bs) × (s' ≡ cstr_prefix_spec bs) | Err e' ↦ ¬ (IsUtf8 (cstr_prefix_spec bs)) × (e' ≡ Error.InvalidPath) ]) →
+  res ≡ Err e → ¬ (IsUtf8 (cstr_prefix_spec bs)) × (e ≡ Error.InvalidPath)
+cstr_err bs _ e h heq =
+  subst (λ r. elim r [ | Ok s' ↦ IsUtf8 (cstr_prefix_spec bs) × (s' ≡ cstr_prefix_spec bs) | Err e' ↦ ¬ (IsUtf8 (cstr_prefix_spec bs)) × (e' ≡ Error.InvalidPath) ]) heq h
+
+-- Step into DecodeLoopSpec (suc rem) past header, checksum, and typeflag checks
+decode_past_tf :
+  (rem off : ℕ) → (archive : List ℕ) → (acc : List (List ℕ × ℕ × List ℕ)) → (out : TarDecodeOutcome) →
+  (csum : ℕ) →
+  ltb off (length archive) ≡ true →
+  ltb (length archive) (off + 512) ≡ false →
+  all_zeros_spec (take 512 (drop off archive)) ≡ false →
+  parse_octal_spec (take 8 (drop 148 (take 512 (drop off archive)))) ≡ some csum →
+  eqb csum (header_checksum_spec (take 512 (drop off archive))) ≡ true →
+  let hdr = take 512 (drop off archive) in
+  let tf = get_or hdr 156 0 in
+  (eqb tf 48 || eqb tf 0 || eqb tf 53) ≡ true →
+  (let raw_name = cstr_prefix_spec (take 100 hdr) in
+   let raw_prefix = cstr_prefix_spec (take 155 (drop 345 hdr)) in
+   let full_path = combine_ustar_path raw_name raw_prefix in
+   (¬ (IsUtf8 raw_name) × (out ≡ TarDecodeOutcome.DecInvalidPath))
+   ⊎ (IsUtf8 raw_name × ¬ (IsUtf8 raw_prefix) × (out ≡ TarDecodeOutcome.DecInvalidPath))
+   ⊎ (IsUtf8 raw_name × IsUtf8 raw_prefix × IsUtf8 full_path ×
+      elim (parse_octal_spec (take 8 (drop 100 hdr))) [
+        | none ↦ out ≡ TarDecodeOutcome.DecInvalidOctal
+        | some raw_mode ↦
+          elim (parse_octal_spec (take 12 (drop 124 hdr))) [
+            | none ↦ out ≡ TarDecodeOutcome.DecInvalidOctal
+            | some sz ↦
+              let hdr_end = off + 512 in
+              let padded = pad_to_block_spec sz in
+              let next_off = hdr_end + padded in
+              cond (ltb (length archive) next_off)
+                (out ≡ TarDecodeOutcome.DecTruncatedArchive)
+                (cond (eqb tf 53)
+                  (let dir_p = strip_trailing_slash full_path in
+                   cond (eqb (length dir_p) 0 || (eqb (length dir_p) 1 && eqb (get_or dir_p 0 0) 46) || is_safe_rel_path_spec dir_p)
+                     (DecodeLoopSpec rem next_off archive acc out)
+                     (out ≡ TarDecodeOutcome.DecUnsafePath))
+                  (cond (is_safe_rel_path_spec full_path)
+                    (let payload = take sz (drop hdr_end archive) in
+                     DecodeLoopSpec rem next_off archive (acc ++ ((full_path, raw_mode % 4096, payload) ∷ [])) out)
+                    (out ≡ TarDecodeOutcome.DecUnsafePath)))
+          ]
+      ])) →
+  DecodeLoopSpec (suc rem) off archive acc out
+unfolding DecodeLoopSpec
+decode_past_tf rem off archive acc out csum h1 h2 h3 h4 h5 h6 body =
+  cond_true (ltb off (length archive)) h1
+    (cond_false (ltb (length archive) (off + 512)) h2
+      (cond_false (all_zeros_spec (take 512 (drop off archive))) h3
+        (opt_some (parse_octal_spec (take 8 (drop 148 (take 512 (drop off archive))))) csum h4
+          (cond_true (eqb csum (header_checksum_spec (take 512 (drop off archive)))) h5
+            (cond_true (eqb (get_or (take 512 (drop off archive)) 156 0) 48 || eqb (get_or (take 512 (drop off archive)) 156 0) 0 || eqb (get_or (take 512 (drop off archive)) 156 0) 53) h6
+              body)))))
+
+pub decode-returns-then-off-n : decode-returns-then-off-n-goal
+unfolding DecodeLoopSpec
+decode-returns-then-off-n known =
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) (TarDecodeOutcome.DecOk (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries))) (sym hsuc)
+    (cond_false (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf refl) in
+  (decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep), grind_qf)
+
+pub decode-returns-then-n-lt512 : decode-returns-then-n-lt512-goal
+unfolding DecodeLoopSpec
+decode-returns-then-n-lt512 known =
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecTruncatedArchive) (sym hsuc)
+    (cond_true (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf
+      (cond_true (ltb (length known.args.archive.now) (known.loop-rem_blks.off + 512)) grind_qf refl)) in
+  decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-then-is_zero_block : decode-returns-then-is_zero_block-goal
+unfolding DecodeLoopSpec
+decode-returns-then-is_zero_block known =
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) (TarDecodeOutcome.DecOk (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries))) (sym hsuc)
+    (cond_true (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf
+      (cond_false (ltb (length known.args.archive.now) (known.loop-rem_blks.off + 512)) grind_qf
+        (cond_true (all_zeros_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) grind_qf refl))) in
+  (decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep), grind_qf)
+
+pub decode-returns-in_err-expected_csum : decode-returns-in_err-expected_csum-goal
+unfolding DecodeLoopSpec
+decode-returns-in_err-expected_csum known =
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_err = parse_octal_err known.index.result.now known.parse_octal-expected_csum.result known.in_err-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_err-expected_csum.is in
+  let hcs_none : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ none =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_err) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecInvalidOctal) (sym hsuc)
+    (cond_true (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf
+      (cond_false (ltb (length known.args.archive.now) (known.loop-rem_blks.off + 512)) grind_qf
+        (cond_false (all_zeros_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+          (opt_none (parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) hcs_none refl)))) in
+  let hspec = decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep) in
+  decode_err_goal known.args.archive.now known.in_err-expected_csum.field-0 Error.InvalidOctal TarDecodeOutcome.DecInvalidOctal hcs_err.1 hspec hspec
+
+pub decode-returns-then-expected_csum-actual_csum : decode-returns-then-expected_csum-actual_csum-goal
+unfolding DecodeLoopSpec
+decode-returns-then-expected_csum-actual_csum known =
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecBadChecksum) (sym hsuc)
+    (cond_true (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf
+      (cond_false (ltb (length known.args.archive.now) (known.loop-rem_blks.off + 512)) grind_qf
+        (cond_false (all_zeros_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+          (opt_some (parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-expected_csum.field-0 hcs_some
+            (cond_false (eqb known.in_ok-expected_csum.field-0 (header_checksum_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is)) refl))))) in
+  decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-then-typeflag-ne53 : decode-returns-then-typeflag-ne53-goal
+unfolding DecodeLoopSpec
+decode-returns-then-typeflag-ne53 known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecUnsupportedEntryType) (sym hsuc)
+    (cond_true (ltb known.loop-rem_blks.off (length known.args.archive.now)) grind_qf
+      (cond_false (ltb (length known.args.archive.now) (known.loop-rem_blks.off + 512)) grind_qf
+        (cond_false (all_zeros_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+          (opt_some (parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-expected_csum.field-0 hcs_some
+            (cond_true (eqb known.in_ok-expected_csum.field-0 (header_checksum_spec (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+              (cond_false (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) (grind_qf only (hhdr, hg, known.if-typeflag-ne48.is, known.if-typeflag-ne0.is, known.if-typeflag-ne53.is)) refl)))))) in
+  decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-in_err-name : decode-returns-in_err-name-goal
+decode-returns-in_err-name known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_err = cstr_err known.index-2.result.now known.cstr_to_string-name.result known.in_err-name.field-0 known.cstr_to_string-name.ensures.value known.in_err-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecInvalidPath) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecInvalidPath known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linl (subst (λ l. ¬ (IsUtf8 l)) hn_eq hn_err.0, refl))) in
+  let hspec = decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep) in
+  decode_err_goal known.args.archive.now known.in_err-name.field-0 Error.InvalidPath TarDecodeOutcome.DecInvalidPath hn_err.1 hspec hspec
+
+pub decode-returns-in_err-prefix : decode-returns-in_err-prefix-goal
+decode-returns-in_err-prefix known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_err = cstr_err known.index-3.result.now known.cstr_to_string-prefix.result known.in_err-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_err-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecInvalidPath) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecInvalidPath known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linl (subst IsUtf8 hn_eq hn_ok.0, subst (λ l. ¬ (IsUtf8 l)) hp_eq hp_err.0, refl)))) in
+  let hspec = decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep) in
+  decode_err_goal known.args.archive.now known.in_err-prefix.field-0 Error.InvalidPath TarDecodeOutcome.DecInvalidPath hp_err.1 hspec hspec
+
+pub decode-returns-in_err-raw_mode : decode-returns-in_err-raw_mode-goal
+decode-returns-in_err-raw_mode known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_err = parse_octal_err known.index-4.result.now known.parse_octal-raw_mode.result known.in_err-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_err-raw_mode.is in
+  let hm_none : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ none =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_err) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecInvalidOctal) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecInvalidOctal known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_none (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) hm_none refl)))) in
+  let hspec = decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep) in
+  decode_err_goal known.args.archive.now known.in_err-raw_mode.field-0 Error.InvalidOctal TarDecodeOutcome.DecInvalidOctal hm_err.1 hspec hspec
+
+pub decode-returns-in_err-size_u64 : decode-returns-in_err-size_u64-goal
+decode-returns-in_err-size_u64 known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_err = parse_octal_err known.index-5.result.now known.parse_octal-size_u64.result known.in_err-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_err-size_u64.is in
+  let hsz_none : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ none =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_err) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecInvalidOctal) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecInvalidOctal known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+          (opt_none (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) hsz_none refl))))) in
+  let hspec = decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep) in
+  decode_err_goal known.args.archive.now known.in_err-size_u64.field-0 Error.InvalidOctal TarDecodeOutcome.DecInvalidOctal hsz_err.1 hspec hspec
+
+pub decode-returns-then-size_u64-n : decode-returns-then-size_u64-n-goal
+decode-returns-then-size_u64-n known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_ok = parse_octal_ok known.index-5.result.now known.parse_octal-size_u64.result known.in_ok-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_ok-size_u64.is in
+  let hsz_some : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-size_u64.field-0 =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecTruncatedArchive) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecTruncatedArchive known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+          (opt_some (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-size_u64.field-0 hsz_some
+            (cond_true (ltb (length known.args.archive.now) ((known.loop-rem_blks.off + 512) + pad_to_block_spec known.in_ok-size_u64.field-0)) (grind_qf only (known.len-n.ensures.value, known.if-size_u64-n.is)) refl)))))) in
+  decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-then-n-padded : decode-returns-then-n-padded-goal
+decode-returns-then-n-padded known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_ok = parse_octal_ok known.index-5.result.now known.parse_octal-size_u64.result known.in_ok-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_ok-size_u64.is in
+  let hsz_some : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-size_u64.field-0 =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecTruncatedArchive) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecTruncatedArchive known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+          (opt_some (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-size_u64.field-0 hsz_some
+            (cond_true (ltb (length known.args.archive.now) ((known.loop-rem_blks.off + 512) + pad_to_block_spec known.in_ok-size_u64.field-0)) (grind_qf only (known.len-n.ensures.value, known.hdr_end.is, known.size.is, known.if-n-lt512.is, known.pad_to_block-padded.ensures.value, known.if-n-padded.is)) refl)))))) in
+  decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-then-not-check_dir_path : decode-returns-then-not-check_dir_path-goal
+decode-returns-then-not-check_dir_path known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_ok = parse_octal_ok known.index-5.result.now known.parse_octal-size_u64.result known.in_ok-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_ok-size_u64.is in
+  let hsz_some : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-size_u64.field-0 =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecUnsafePath) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecUnsafePath known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      (grind_qf only (hhdr, hg, known.if-typeflag-eq53.is))
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+          (opt_some (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-size_u64.field-0 hsz_some
+            (cond_false (ltb (length known.args.archive.now) ((known.loop-rem_blks.off + 512) + pad_to_block_spec known.in_ok-size_u64.field-0)) (grind_qf only (known.len-n.ensures.value, known.hdr_end.is, known.size.is, known.if-n-lt512.is, known.pad_to_block-padded.ensures.value, known.if-n-padded.is))
+              (cond_true (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) (grind_qf only (hhdr, hg, known.if-typeflag-eq53.is))
+                (cond_false (check_dir_path_spec (combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))))) (grind_qf only (hfull_eq, known.as_str.ensures.value, known.check_dir_path.ensures.value, known.if-not-check_dir_path.is)) refl)))))))) in
+  decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-returns-then-not-is_safe_rel_path : decode-returns-then-not-is_safe_rel_path-goal
+decode-returns-then-not-is_safe_rel_path known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_ok = parse_octal_ok known.index-5.result.now known.parse_octal-size_u64.result known.in_ok-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_ok-size_u64.is in
+  let hsz_some : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-size_u64.field-0 =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_ok) in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) TarDecodeOutcome.DecUnsafePath) (sym hsuc)
+    (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ TarDecodeOutcome.DecUnsafePath known.in_ok-expected_csum.field-0
+      (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+      (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+      (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+      hcs_some
+      (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+      htf
+      (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+        opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+          (opt_some (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-size_u64.field-0 hsz_some
+            (cond_false (ltb (length known.args.archive.now) ((known.loop-rem_blks.off + 512) + pad_to_block_spec known.in_ok-size_u64.field-0)) (grind_qf only (known.len-n.ensures.value, known.hdr_end.is, known.size.is, known.if-n-lt512.is, known.pad_to_block-padded.ensures.value, known.if-n-padded.is))
+              (cond_false (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) (grind_qf only (hhdr, hg, known.if-typeflag-eq53.is))
+                (cond_false (is_safe_rel_path_spec (combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))))) (grind_qf only (hfull_eq, known.as_str-else-typeflag-eq53.ensures.value, known.is_safe_rel_path.ensures.value, known.if-not-is_safe_rel_path.is)) refl)))))))) in
+  decode_spec_intro known.args.archive.now _ (grind_qf only (known.len-n.ensures.value, known.if-n-ne0.is)) (known.loop-rem_blks.invariant _ hstep)
+
+pub decode-loop-rem_blks-preserved : decode-loop-rem_blks-preserved-goal
+decode-loop-rem_blks-preserved known =
+  let hg = get_or_of_get_elem known.index-hdr.result.now 156 known.element-hdr.value 0 known.element-hdr.is in
+  let hm = bit_and-two-pow-sub-one 12 known.in_ok-raw_mode.field-0 in
+  let hsuc = nat_eq_suc known.loop-rem_blks.rem_blks known.loop-rem_blks-test.is in
+  let hswap = drop_take_swap known.loop-rem_blks.off 512 known.args.archive.now in
+  let hhdr : known.index-hdr.result.now ≡ take 512 (drop known.loop-rem_blks.off known.args.archive.now) =
+    grind_qf only (known.index-hdr.ensures.value, known.hdr_end.is, hswap) in
+  let hcs_sw = drop_take_swap 148 8 known.index-hdr.result.now in
+  let hcs_ok = parse_octal_ok known.index.result.now known.parse_octal-expected_csum.result known.in_ok-expected_csum.field-0 known.parse_octal-expected_csum.ensures.value known.in_ok-expected_csum.is in
+  let hcs_some : parse_octal_spec (take 8 (drop 148 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-expected_csum.field-0 =
+    grind_qf only (hhdr, hcs_sw, known.index.ensures.value, hcs_ok) in
+  let htf : (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 48 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 0 || eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) ≡ true =
+    elim (known.not-then-typeflag-ne48.branch) [
+      | inl w ↦ grind_qf only (hhdr, hg, w)
+      | inr w ↦ elim w [ | inl w1 ↦ grind_qf only (hhdr, hg, w1) | inr w2 ↦ grind_qf only (hhdr, hg, w2) ]
+    ] in
+  let hn_sw = drop_take_swap 0 100 known.index-hdr.result.now in
+  let hn_ok = cstr_ok known.index-2.result.now known.cstr_to_string-name.result known.in_ok-name.field-0 known.cstr_to_string-name.ensures.value known.in_ok-name.is in
+  let hn_eq : cstr_prefix_spec known.index-2.result.now ≡ cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))) =
+    grind_qf only (hhdr, hn_sw, known.index-2.ensures.value) in
+  let hp_sw = drop_take_swap 345 155 known.index-hdr.result.now in
+  let hp_ok = cstr_ok known.index-3.result.now known.cstr_to_string-prefix.result known.in_ok-prefix.field-0 known.cstr_to_string-prefix.ensures.value known.in_ok-prefix.is in
+  let hp_eq : cstr_prefix_spec known.index-3.result.now ≡ cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) =
+    grind_qf only (hhdr, hp_sw, known.index-3.ensures.value) in
+  let hfull_eq : known.combine_path-path.result ≡ combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) =
+    grind_qf only (known.combine_path-path.ensures.value, hn_ok.1, hp_ok.1, hn_eq, hp_eq) in
+  let hm_sw = drop_take_swap 100 8 known.index-hdr.result.now in
+  let hm_ok = parse_octal_ok known.index-4.result.now known.parse_octal-raw_mode.result known.in_ok-raw_mode.field-0 known.parse_octal-raw_mode.ensures.value known.in_ok-raw_mode.is in
+  let hm_some : parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-raw_mode.field-0 =
+    grind_qf only (hhdr, hm_sw, known.index-4.ensures.value, hm_ok) in
+  let hsz_sw = drop_take_swap 124 12 known.index-hdr.result.now in
+  let hsz_ok = parse_octal_ok known.index-5.result.now known.parse_octal-size_u64.result known.in_ok-size_u64.field-0 known.parse_octal-size_u64.ensures.value known.in_ok-size_u64.is in
+  let hsz_some : parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) ≡ some known.in_ok-size_u64.field-0 =
+    grind_qf only (hhdr, hsz_sw, known.index-5.ensures.value, hsz_ok) in
+  λ out hout.
+    let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) out) (sym hsuc)
+      (decode_past_tf (known.loop-rem_blks.rem_blks - 1) known.loop-rem_blks.off known.args.archive.now _ out known.in_ok-expected_csum.field-0
+        (grind_qf only (known.len-n.ensures.value, known.if-off-n.is))
+        (grind_qf only (known.len-n.ensures.value, known.if-n-lt512.is))
+        (grind_qf only (hhdr, known.is_zero_block.ensures.value, known.if-is_zero_block.is))
+        hcs_some
+        (grind_qf only (hhdr, known.header_checksum-actual_csum.ensures.value, known.if-expected_csum-actual_csum.is))
+        htf
+        (linr (linr (subst IsUtf8 hn_eq hn_ok.0, subst IsUtf8 hp_eq hp_ok.0, subst IsUtf8 hfull_eq known.combine_path-path.ensures.unnamed-2,
+          opt_some (parse_octal_spec (take 8 (drop 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-raw_mode.field-0 hm_some
+            (opt_some (parse_octal_spec (take 12 (drop 124 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))) known.in_ok-size_u64.field-0 hsz_some
+              (cond_false (ltb (length known.args.archive.now) ((known.loop-rem_blks.off + 512) + pad_to_block_spec known.in_ok-size_u64.field-0)) (grind_qf only (known.len-n.ensures.value, known.hdr_end.is, known.size.is, known.if-n-lt512.is, known.pad_to_block-padded.ensures.value, known.if-n-padded.is))
+                (elim (known.if-typeflag-eq53.branch) [
+                  | inl w ↦
+                    cond_true (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) (grind_qf only (hhdr, hg, w.if-typeflag-eq53.is))
+                      (cond_true (check_dir_path_spec (combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))))) (grind_qf only (hfull_eq, w.as_str.ensures.value, w.check_dir_path.ensures.value, w.if-not-check_dir_path.is))
+                        (subst (λ (p : ℕ × ℕ × List (List ℕ × ℕ × List ℕ)). DecodeLoopSpec p.0 p.1 known.args.archive.now p.2 out) (grind_qf only (known.rem_blks-2.is, known.next_off.is, known.hdr_end.is, known.size.is, known.pad_to_block-padded.ensures.value, w.entries-is)) hout))
+                  | inr w ↦
+                    let hpay_sw = drop_take_swap known.hdr_end.result known.size.result known.args.archive.now in
+                    let hpay_c = all_equal same w.index-else-typeflag-eq53.result.now w.to_vec-payload.result w.to_vec-payload.ensures.value in
+                    let hmap = map_append {B = List ℕ × ℕ × List ℕ} (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries ((record { path = known.combine_path-path.result; mode = known.mode.result; «data» = w.to_vec-payload.result; }) ∷ []) in
+                    cond_false (eqb (get_or (take 512 (drop known.loop-rem_blks.off known.args.archive.now)) 156 0) 53) (grind_qf only (hhdr, hg, w.if-typeflag-eq53.is))
+                      (cond_true (is_safe_rel_path_spec (combine_ustar_path (cstr_prefix_spec (take 100 (take 512 (drop known.loop-rem_blks.off known.args.archive.now)))) (cstr_prefix_spec (take 155 (drop 345 (take 512 (drop known.loop-rem_blks.off known.args.archive.now))))))) (grind_qf only (hfull_eq, w.as_str-else-typeflag-eq53.ensures.value, w.is_safe_rel_path.ensures.value, w.if-not-is_safe_rel_path.is))
+                        (subst (λ (p : ℕ × ℕ × List (List ℕ × ℕ × List ℕ)). DecodeLoopSpec p.0 p.1 known.args.archive.now p.2 out) (grind_qf only (known.rem_blks-2.is, known.next_off.is, known.hdr_end.is, known.data_end.is, known.size.is, known.mode.is, known.pad_to_block-padded.ensures.value, hm, hfull_eq, hpay_sw, hpay_c, hmap, w.index-else-typeflag-eq53.ensures.value, w.push.ensures.value, w.entries-is)) hout))
+                ]))))))) in
+    known.loop-rem_blks.invariant out hstep
+
+pub decode-returns : decode-returns-goal
+unfolding DecodeLoopSpec
+decode-returns known =
+  let h0 : known.loop-rem_blks.rem_blks ≡ zero = grind_qf in
+  let hstep = subst (λ k. DecodeLoopSpec k known.loop-rem_blks.off known.args.archive.now (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries) (TarDecodeOutcome.DecOk (map (λ e. (e.path, e.mode, e.data)) known.loop-rem_blks.entries))) (sym h0) refl in
+  (decode_spec_intro known.args.archive.now _ grind_qf (known.loop-rem_blks.invariant _ hstep), grind_qf)
