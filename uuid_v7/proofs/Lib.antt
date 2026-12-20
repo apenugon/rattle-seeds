@@ -1,0 +1,24 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.uuid_v7.crate.needs {𝓁} use
+    parse_hex_byte-returns-in_err-hi-goal,
+    parse_hex_byte-returns-in_err-lo-goal,
+    parse_hex_byte-returns-goal
+from Rattle.uuid_v7.specs use hex_byte_spec
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub parse_hex_byte-returns-in_err-hi : parse_hex_byte-returns-in_err-hi-goal
+unfolding hex_byte_spec
+parse_hex_byte-returns-in_err-hi known = grind default_tactic
+
+pub parse_hex_byte-returns-in_err-lo : parse_hex_byte-returns-in_err-lo-goal
+unfolding hex_byte_spec
+parse_hex_byte-returns-in_err-lo known = grind default_tactic
+
+pub parse_hex_byte-returns : parse_hex_byte-returns-goal
+unfolding hex_byte_spec
+parse_hex_byte-returns known = grind default_tactic

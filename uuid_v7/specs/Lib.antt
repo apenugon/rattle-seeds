@@ -1,0 +1,169 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete mathematical RFC 9562 UUIDv7 / UUIDv4 / Nil / Max specification.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub idx : List ℕ → ℕ → ℕ
+idx xs i = elim (get_elem? xs i) [ | none ↦ 0 | some v ↦ v ]
+
+abbrev pub byte_at_shift : ℕ → ℕ → ℕ
+byte_at_shift x s = (x / 2 ^ s) % 256
+
+abbrev pub nil_uuid_spec : List ℕ
+nil_uuid_spec = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+
+abbrev pub max_uuid_spec : List ℕ
+max_uuid_spec = 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ []
+
+abbrev pub all_eq_16 : List ℕ → ℕ → Bool
+all_eq_16 u v =
+  cond (eqb (idx u 0) v) (cond (eqb (idx u 1) v) (cond (eqb (idx u 2) v) (cond (eqb (idx u 3) v)
+  (cond (eqb (idx u 4) v) (cond (eqb (idx u 5) v) (cond (eqb (idx u 6) v) (cond (eqb (idx u 7) v)
+  (cond (eqb (idx u 8) v) (cond (eqb (idx u 9) v) (cond (eqb (idx u 10) v) (cond (eqb (idx u 11) v)
+  (cond (eqb (idx u 12) v) (cond (eqb (idx u 13) v) (cond (eqb (idx u 14) v) (eqb (idx u 15) v)
+  false) false) false) false) false) false) false) false) false) false) false) false) false) false) false
+
+abbrev pub is_nil_spec : List ℕ → Bool
+is_nil_spec u = all_eq_16 u 0
+
+abbrev pub is_max_spec : List ℕ → Bool
+is_max_spec u = all_eq_16 u 255
+
+-- RFC 9562 Section 5.7 UUIDv7 layout:
+--   48-bit big-endian unix_ts_ms | 4-bit version 7 | 12-bit rand_a | 2-bit variant 10 | 62-bit rand_b
+abbrev pub build_v7_spec : ℕ → ℕ → ℕ → List ℕ
+build_v7_spec ts ra rb =
+  byte_at_shift ts 40 ∷
+  byte_at_shift ts 32 ∷
+  byte_at_shift ts 24 ∷
+  byte_at_shift ts 16 ∷
+  byte_at_shift ts 8 ∷
+  byte_at_shift ts 0 ∷
+  bit_or 0x70 (bit_and (ra / 2 ^ 8) 0x0f) ∷
+  (ra % 256) ∷
+  bit_or 0x80 (bit_and (rb / 2 ^ 56) 0x3f) ∷
+  byte_at_shift rb 48 ∷
+  byte_at_shift rb 40 ∷
+  byte_at_shift rb 32 ∷
+  byte_at_shift rb 24 ∷
+  byte_at_shift rb 16 ∷
+  byte_at_shift rb 8 ∷
+  byte_at_shift rb 0 ∷ []
+
+-- RFC 9562 Section 5.4 UUIDv4 layout:
+--   48-bit rand | 4-bit version 4 | 12-bit rand | 2-bit variant 10 | 62-bit rand
+abbrev pub build_v4_spec : ℕ → ℕ → List ℕ
+build_v4_spec rhi rlo =
+  byte_at_shift rhi 56 ∷
+  byte_at_shift rhi 48 ∷
+  byte_at_shift rhi 40 ∷
+  byte_at_shift rhi 32 ∷
+  byte_at_shift rhi 24 ∷
+  byte_at_shift rhi 16 ∷
+  bit_or 0x40 (bit_and (rhi / 2 ^ 8) 0x0f) ∷
+  (rhi % 256) ∷
+  bit_or 0x80 (bit_and (rlo / 2 ^ 56) 0x3f) ∷
+  byte_at_shift rlo 48 ∷
+  byte_at_shift rlo 40 ∷
+  byte_at_shift rlo 32 ∷
+  byte_at_shift rlo 24 ∷
+  byte_at_shift rlo 16 ∷
+  byte_at_shift rlo 8 ∷
+  byte_at_shift rlo 0 ∷ []
+
+abbrev pub get_version_spec : List ℕ → ℕ
+get_version_spec u = idx u 6 / 16
+
+abbrev pub is_rfc_variant_spec : List ℕ → Bool
+is_rfc_variant_spec u = eqb (idx u 8 / 64) 2
+
+abbrev pub v7_timestamp_ms_spec : List ℕ → ℕ
+v7_timestamp_ms_spec u =
+  idx u 0 * 2 ^ 40 + idx u 1 * 2 ^ 32 + idx u 2 * 2 ^ 24 +
+  idx u 3 * 2 ^ 16 + idx u 4 * 2 ^ 8 + idx u 5
+
+-- Lowercase ASCII hex digit
+abbrev pub hex_lower : ℕ → ℕ
+hex_lower n =
+  let v = bit_and n 15 in
+  cond (ltb v 10) (48 + v) (97 + (v - 10))
+
+abbrev pub hex_hi : ℕ → ℕ
+hex_hi b = hex_lower (b / 16)
+
+abbrev pub hex_lo : ℕ → ℕ
+hex_lo b = hex_lower (bit_and b 15)
+
+-- Canonical 8-4-4-4-12 lowercase hyphenated UUID (36 ASCII bytes)
+abbrev pub format_uuid_spec : List ℕ → List ℕ
+format_uuid_spec u =
+  hex_hi (idx u 0) ∷ hex_lo (idx u 0) ∷ hex_hi (idx u 1) ∷ hex_lo (idx u 1) ∷
+  hex_hi (idx u 2) ∷ hex_lo (idx u 2) ∷ hex_hi (idx u 3) ∷ hex_lo (idx u 3) ∷ 45 ∷
+  hex_hi (idx u 4) ∷ hex_lo (idx u 4) ∷ hex_hi (idx u 5) ∷ hex_lo (idx u 5) ∷ 45 ∷
+  hex_hi (idx u 6) ∷ hex_lo (idx u 6) ∷ hex_hi (idx u 7) ∷ hex_lo (idx u 7) ∷ 45 ∷
+  hex_hi (idx u 8) ∷ hex_lo (idx u 8) ∷ hex_hi (idx u 9) ∷ hex_lo (idx u 9) ∷ 45 ∷
+  hex_hi (idx u 10) ∷ hex_lo (idx u 10) ∷ hex_hi (idx u 11) ∷ hex_lo (idx u 11) ∷
+  hex_hi (idx u 12) ∷ hex_lo (idx u 12) ∷ hex_hi (idx u 13) ∷ hex_lo (idx u 13) ∷
+  hex_hi (idx u 14) ∷ hex_lo (idx u 14) ∷ hex_hi (idx u 15) ∷ hex_lo (idx u 15) ∷ []
+
+-- Case-insensitive hex nibble value
+abbrev pub hex_val : ℕ → Option ℕ
+hex_val b =
+  cond (ltb b 48) none
+    (cond (ltb b 58) (some (b - 48))
+      (cond (ltb b 65) none
+        (cond (ltb b 71) (some (b - 65 + 10))
+          (cond (ltb b 97) none
+            (cond (ltb b 103) (some (b - 97 + 10)) none)))))
+
+unfoldable pub hex_byte_spec : ℕ → ℕ → Option ℕ
+hex_byte_spec b0 b1 =
+  elim (hex_val b0) [
+    | none ↦ none
+    | some hi ↦ elim (hex_val b1) [
+      | none ↦ none
+      | some lo ↦ some (hi * 16 + lo)
+    ]
+  ]
+
+abbrev pub opt_bind : {A B : Type 0} → Option A → (A → Option B) → Option B
+opt_bind o f = elim o [ | none ↦ none | some x ↦ f x ]
+
+-- Strict 36-byte canonical hyphenated UUID parser
+abbrev pub parse_uuid_spec : List ℕ → Option (List ℕ)
+parse_uuid_spec s =
+  cond (eqb (length s) 36)
+    (cond (eqb (idx s 8) 45)
+      (cond (eqb (idx s 13) 45)
+        (cond (eqb (idx s 18) 45)
+          (cond (eqb (idx s 23) 45)
+            (opt_bind (hex_byte_spec (idx s 0) (idx s 1)) (λ b0.
+             opt_bind (hex_byte_spec (idx s 2) (idx s 3)) (λ b1.
+             opt_bind (hex_byte_spec (idx s 4) (idx s 5)) (λ b2.
+             opt_bind (hex_byte_spec (idx s 6) (idx s 7)) (λ b3.
+             opt_bind (hex_byte_spec (idx s 9) (idx s 10)) (λ b4.
+             opt_bind (hex_byte_spec (idx s 11) (idx s 12)) (λ b5.
+             opt_bind (hex_byte_spec (idx s 14) (idx s 15)) (λ b6.
+             opt_bind (hex_byte_spec (idx s 16) (idx s 17)) (λ b7.
+             opt_bind (hex_byte_spec (idx s 19) (idx s 20)) (λ b8.
+             opt_bind (hex_byte_spec (idx s 21) (idx s 22)) (λ b9.
+             opt_bind (hex_byte_spec (idx s 24) (idx s 25)) (λ b10.
+             opt_bind (hex_byte_spec (idx s 26) (idx s 27)) (λ b11.
+             opt_bind (hex_byte_spec (idx s 28) (idx s 29)) (λ b12.
+             opt_bind (hex_byte_spec (idx s 30) (idx s 31)) (λ b13.
+             opt_bind (hex_byte_spec (idx s 32) (idx s 33)) (λ b14.
+             opt_bind (hex_byte_spec (idx s 34) (idx s 35)) (λ b15.
+               some (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ b8 ∷ b9 ∷ b10 ∷ b11 ∷ b12 ∷ b13 ∷ b14 ∷ b15 ∷ [])
+             )))))))))))))))))
+            none)
+          none)
+        none)
+      none)
+    none

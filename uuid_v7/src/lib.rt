@@ -1,0 +1,293 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `uuid_v7` — **100% mathematically spec-verified** RFC 9562 UUIDv7, UUIDv4,
+//! Nil, and Max builder, parser, formatter, and inspector for Rattle.
+//!
+//! Every public function is `#[total]`, zero-allocation, zero `unsafe`, zero
+//! axioms, zero proof holes, and proved bit-for-bit identical to the RFC 9562
+//! specification in `specs/Lib.antt`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost {
+    from Rattle.uuid_v7.specs use
+        nil_uuid_spec, max_uuid_spec, is_nil_spec, is_max_spec,
+        build_v7_spec, build_v4_spec, get_version_spec, is_rfc_variant_spec,
+        v7_timestamp_ms_spec, format_uuid_spec, hex_lower, hex_val,
+        hex_byte_spec, parse_uuid_spec
+};
+
+#[total]
+#[inline(always)]
+fn hex_digit_lower(n: u8) -> u8
+    ensures { result ≡ hex_lower n }
+{
+    let v = n & 0x0f;
+    if v < 10 { b'0' + v } else { b'a' + (v - 10) }
+}
+
+#[total]
+#[inline(always)]
+fn hex_nibble(b: u8) -> Option<u8>
+    ensures { result ≡ hex_val b }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+#[total]
+#[inline(always)]
+fn parse_hex_byte(b0: u8, b1: u8) -> Option<u8>
+    ensures { result ≡ hex_byte_spec b0 b1 }
+{
+    let hi = hex_nibble(b0)?;
+    let lo = hex_nibble(b1)?;
+    Some(hi * 16 + lo)
+}
+
+/// RFC 9562 §5.9 Nil UUID (`00000000-0000-0000-0000-000000000000`).
+#[total]
+pub fn nil_uuid() -> [u8; 16]
+    ensures { result ≡ nil_uuid_spec }
+{
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// RFC 9562 §5.10 Max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`).
+#[total]
+pub fn max_uuid() -> [u8; 16]
+    ensures { result ≡ max_uuid_spec }
+{
+    [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+}
+
+/// Exact predicate testing whether `u` is the Nil UUID (all 16 bytes zero).
+#[total]
+pub fn is_nil(u: &[u8; 16]) -> bool
+    ensures { result ≡ is_nil_spec u.now }
+{
+    u[0] == 0 && u[1] == 0 && u[2] == 0 && u[3] == 0
+        && u[4] == 0 && u[5] == 0 && u[6] == 0 && u[7] == 0
+        && u[8] == 0 && u[9] == 0 && u[10] == 0 && u[11] == 0
+        && u[12] == 0 && u[13] == 0 && u[14] == 0 && u[15] == 0
+}
+
+/// Exact predicate testing whether `u` is the Max UUID (all 16 bytes `0xff`).
+#[total]
+pub fn is_max(u: &[u8; 16]) -> bool
+    ensures { result ≡ is_max_spec u.now }
+{
+    u[0] == 255 && u[1] == 255 && u[2] == 255 && u[3] == 255
+        && u[4] == 255 && u[5] == 255 && u[6] == 255 && u[7] == 255
+        && u[8] == 255 && u[9] == 255 && u[10] == 255 && u[11] == 255
+        && u[12] == 255 && u[13] == 255 && u[14] == 255 && u[15] == 255
+}
+
+/// Construct an RFC 9562 §5.7 UUIDv7 from a 48-bit Unix millisecond timestamp,
+/// 12-bit `rand_a`, and 62-bit `rand_b`.
+#[total]
+pub fn build_v7(unix_ts_ms: u64, rand_a: u16, rand_b: u64) -> [u8; 16]
+    ensures { result ≡ build_v7_spec unix_ts_ms rand_a rand_b }
+{
+    [
+        ((unix_ts_ms >> 40) % 256) as u8,
+        ((unix_ts_ms >> 32) % 256) as u8,
+        ((unix_ts_ms >> 24) % 256) as u8,
+        ((unix_ts_ms >> 16) % 256) as u8,
+        ((unix_ts_ms >> 8) % 256) as u8,
+        (unix_ts_ms % 256) as u8,
+        0x70 | (((rand_a >> 8) & 0x0f) as u8),
+        (rand_a % 256) as u8,
+        0x80 | (((rand_b >> 56) & 0x3f) as u8),
+        ((rand_b >> 48) % 256) as u8,
+        ((rand_b >> 40) % 256) as u8,
+        ((rand_b >> 32) % 256) as u8,
+        ((rand_b >> 24) % 256) as u8,
+        ((rand_b >> 16) % 256) as u8,
+        ((rand_b >> 8) % 256) as u8,
+        (rand_b % 256) as u8,
+    ]
+}
+
+/// Construct an RFC 9562 §5.4 UUIDv4 from 128 bits of random entropy
+/// (setting version `4` and RFC variant `0b10`).
+#[total]
+pub fn build_v4(rand_hi: u64, rand_lo: u64) -> [u8; 16]
+    ensures { result ≡ build_v4_spec rand_hi rand_lo }
+{
+    [
+        ((rand_hi >> 56) % 256) as u8,
+        ((rand_hi >> 48) % 256) as u8,
+        ((rand_hi >> 40) % 256) as u8,
+        ((rand_hi >> 32) % 256) as u8,
+        ((rand_hi >> 24) % 256) as u8,
+        ((rand_hi >> 16) % 256) as u8,
+        0x40 | (((rand_hi >> 8) & 0x0f) as u8),
+        (rand_hi % 256) as u8,
+        0x80 | (((rand_lo >> 56) & 0x3f) as u8),
+        ((rand_lo >> 48) % 256) as u8,
+        ((rand_lo >> 40) % 256) as u8,
+        ((rand_lo >> 32) % 256) as u8,
+        ((rand_lo >> 24) % 256) as u8,
+        ((rand_lo >> 16) % 256) as u8,
+        ((rand_lo >> 8) % 256) as u8,
+        (rand_lo % 256) as u8,
+    ]
+}
+
+/// Extract the 4-bit UUID version field (`u[6] >> 4`).
+#[total]
+pub fn get_version(u: &[u8; 16]) -> u8
+    ensures { result ≡ get_version_spec u.now }
+{
+    u[6] >> 4
+}
+
+/// Test whether `u` carries the RFC 9562 / RFC 4122 variant bits (`0b10xx_xxxx`).
+#[total]
+pub fn is_rfc_variant(u: &[u8; 16]) -> bool
+    ensures { result ≡ is_rfc_variant_spec u.now }
+{
+    (u[8] >> 6) == 2
+}
+
+/// Extract the 48-bit big-endian Unix millisecond timestamp from a UUIDv7.
+#[total]
+pub fn v7_timestamp_ms(u: &[u8; 16]) -> u64
+    ensures { result ≡ v7_timestamp_ms_spec u.now }
+{
+    ((u[0] as u64) * 1099511627776)
+        + ((u[1] as u64) * 4294967296)
+        + ((u[2] as u64) * 16777216)
+        + ((u[3] as u64) * 65536)
+        + ((u[4] as u64) * 256)
+        + (u[5] as u64)
+}
+
+/// Format a 16-byte UUID into its canonical 36-byte lowercase hyphenated
+/// ASCII representation (`8-4-4-4-12`).
+#[total]
+pub fn format_uuid(u: &[u8; 16]) -> [u8; 36]
+    ensures { result ≡ format_uuid_spec u.now }
+{
+    [
+        hex_digit_lower(u[0] >> 4), hex_digit_lower(u[0] & 0x0f),
+        hex_digit_lower(u[1] >> 4), hex_digit_lower(u[1] & 0x0f),
+        hex_digit_lower(u[2] >> 4), hex_digit_lower(u[2] & 0x0f),
+        hex_digit_lower(u[3] >> 4), hex_digit_lower(u[3] & 0x0f),
+        b'-',
+        hex_digit_lower(u[4] >> 4), hex_digit_lower(u[4] & 0x0f),
+        hex_digit_lower(u[5] >> 4), hex_digit_lower(u[5] & 0x0f),
+        b'-',
+        hex_digit_lower(u[6] >> 4), hex_digit_lower(u[6] & 0x0f),
+        hex_digit_lower(u[7] >> 4), hex_digit_lower(u[7] & 0x0f),
+        b'-',
+        hex_digit_lower(u[8] >> 4), hex_digit_lower(u[8] & 0x0f),
+        hex_digit_lower(u[9] >> 4), hex_digit_lower(u[9] & 0x0f),
+        b'-',
+        hex_digit_lower(u[10] >> 4), hex_digit_lower(u[10] & 0x0f),
+        hex_digit_lower(u[11] >> 4), hex_digit_lower(u[11] & 0x0f),
+        hex_digit_lower(u[12] >> 4), hex_digit_lower(u[12] & 0x0f),
+        hex_digit_lower(u[13] >> 4), hex_digit_lower(u[13] & 0x0f),
+        hex_digit_lower(u[14] >> 4), hex_digit_lower(u[14] & 0x0f),
+        hex_digit_lower(u[15] >> 4), hex_digit_lower(u[15] & 0x0f),
+    ]
+}
+
+/// Strictly parse a 36-byte hyphenated ASCII UUID (`8-4-4-4-12`, upper or
+/// lower case hex). Returns `None` on wrong length, missing hyphens, or
+/// non-hex characters.
+#[total]
+pub fn parse_uuid(s: &[u8]) -> Option<[u8; 16]>
+    ensures { result ≡ parse_uuid_spec s.now }
+{
+    if s.len() != 36 {
+        return None;
+    }
+    if s[8] != b'-' || s[13] != b'-' || s[18] != b'-' || s[23] != b'-' {
+        return None;
+    }
+    let b0 = parse_hex_byte(s[0], s[1])?;
+    let b1 = parse_hex_byte(s[2], s[3])?;
+    let b2 = parse_hex_byte(s[4], s[5])?;
+    let b3 = parse_hex_byte(s[6], s[7])?;
+    let b4 = parse_hex_byte(s[9], s[10])?;
+    let b5 = parse_hex_byte(s[11], s[12])?;
+    let b6 = parse_hex_byte(s[14], s[15])?;
+    let b7 = parse_hex_byte(s[16], s[17])?;
+    let b8 = parse_hex_byte(s[19], s[20])?;
+    let b9 = parse_hex_byte(s[21], s[22])?;
+    let b10 = parse_hex_byte(s[24], s[25])?;
+    let b11 = parse_hex_byte(s[26], s[27])?;
+    let b12 = parse_hex_byte(s[28], s[29])?;
+    let b13 = parse_hex_byte(s[30], s[31])?;
+    let b14 = parse_hex_byte(s[32], s[33])?;
+    let b15 = parse_hex_byte(s[34], s[35])?;
+    Some([b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15])
+}
+
+// ---------------------------------------------------------------------------
+// Tests (including RFC 9562 Appendix A.6 official UUIDv7 vector)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_rfc9562_appendix_a6_uuidv7() {
+    // RFC 9562 Appendix A.6: 017f22e2-79b0-7cc3-98c4-dc0c0c07398f
+    let ts: u64 = 0x017F_22E2_79B0;
+    let rand_a: u16 = 0x0CC3;
+    let rand_b: u64 = 0x18C4_DC0C_0C07_398F;
+    let u = build_v7(ts, rand_a, rand_b);
+
+    assert_eq!(get_version(&u), 7);
+    assert!(is_rfc_variant(&u));
+    assert_eq!(v7_timestamp_ms(&u), ts);
+    assert!(!is_nil(&u));
+    assert!(!is_max(&u));
+
+    let formatted = format_uuid(&u);
+    assert_eq!(&formatted, b"017f22e2-79b0-7cc3-98c4-dc0c0c07398f");
+    assert_eq!(parse_uuid(&formatted), Some(u));
+    // Uppercase hex also accepted
+    assert_eq!(parse_uuid(b"017F22E2-79B0-7CC3-98C4-DC0C0C07398F"), Some(u));
+}
+
+#[test]
+fn test_nil_max_and_v4() {
+    let n = nil_uuid();
+    assert!(is_nil(&n));
+    assert!(!is_max(&n));
+    assert_eq!(&format_uuid(&n), b"00000000-0000-0000-0000-000000000000");
+    assert_eq!(parse_uuid(b"00000000-0000-0000-0000-000000000000"), Some(n));
+
+    let m = max_uuid();
+    assert!(is_max(&m));
+    assert!(!is_nil(&m));
+    assert_eq!(&format_uuid(&m), b"ffffffff-ffff-ffff-ffff-ffffffffffff");
+    assert_eq!(parse_uuid(b"ffffffff-ffff-ffff-ffff-ffffffffffff"), Some(m));
+
+    let v4 = build_v4(0x9191_08f7_52d1_ffff, 0x3b9b_142f_3b57_3000);
+    assert_eq!(get_version(&v4), 4);
+    assert!(is_rfc_variant(&v4));
+    assert_eq!(parse_uuid(&format_uuid(&v4)), Some(v4));
+}
+
+#[test]
+fn test_parse_rejects_malformed() {
+    assert_eq!(parse_uuid(b""), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0-7cc3-98c4-dc0c0c07398"), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0-7cc3-98c4-dc0c0c07398ff"), None);
+    assert_eq!(parse_uuid(b"017f22e2_79b0-7cc3-98c4-dc0c0c07398f"), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0_7cc3-98c4-dc0c0c07398f"), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0-7cc3_98c4-dc0c0c07398f"), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0-7cc3-98c4_dc0c0c07398f"), None);
+    assert_eq!(parse_uuid(b"017f22e2-79b0-7cc3-98c4-dc0c0c07398g"), None);
+}
