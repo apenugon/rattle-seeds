@@ -1,0 +1,91 @@
+#![targets("x86_64-linux")]
+
+use json::{parse, stringify};
+use std::time::Instant;
+
+const ITERS_PARSE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_json_parse() {
+    // Realistic REST API payload
+    let payload = r#"{
+        "id": 12345,
+        "username": "alice_johnson",
+        "email": "alice@example.com",
+        "profile": {
+            "bio": "Software engineer, coffee enthusiast",
+            "verified": true,
+            "social": {
+                "twitter": "@alicej",
+                "github": "alicej",
+                "linkedin": "alice-johnson-123"
+            }
+        },
+        "posts": [
+            {"id": 1, "title": "Hello World", "likes": 42, "tags": ["intro", "welcome"]},
+            {"id": 2, "title": "My Journey", "likes": 128, "tags": ["career", "story"]},
+            {"id": 3, "title": "Tech Stack", "likes": 256, "tags": ["tech", "tools"]}
+        ],
+        "settings": {
+            "theme": "dark",
+            "notifications": true,
+            "privacy": "public"
+        }
+    }"#;
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        match parse(payload) {
+            Ok(v) => {
+                acc = acc.wrapping_add(1);
+            }
+            Err(_) => acc = acc.wrapping_add(0),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("json_parse_realistic", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_json_stringify() {
+    // Parse once, then repeatedly stringify
+    let payload = r#"{"id":1,"name":"test","active":true}"#;
+    let parsed = match parse(payload) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        let s = stringify(&parsed);
+        acc = acc.wrapping_add(s.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("json_stringify_small", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_json_parse();
+    bench_json_stringify();
+}

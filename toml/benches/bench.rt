@@ -1,0 +1,118 @@
+#![targets("x86_64-linux")]
+
+use toml::{parse, render};
+use std::time::Instant;
+
+const ITERS_PARSE: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_toml_parse() {
+    // Realistic Seed.toml-like manifest with multiple sections
+    let manifest = r#"
+[seed]
+name = "example-crate"
+version = "0.3.1"
+edition = "2026"
+kind = "lib"
+description = "A verified library for cryptographic operations"
+license = "Apache-2.0"
+keywords = ["crypto", "verified", "seed"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+rattle-core = "0.1.0"
+rattle-hex = "0.2.0"
+maraca-registry = "0.3.0"
+
+[dev-dependencies]
+rattle-test = "0.1.0"
+proptest = "0.5.0"
+
+[features]
+default = ["std"]
+std = []
+alloc = []
+
+[build]
+target = "x86_64-linux"
+opt_level = 3
+
+[[bench]]
+name = "bench"
+path = "benches/bench.rt"
+
+[[test]]
+name = "unit_tests"
+path = "tests/unit.rt"
+"#;
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        match parse(manifest) {
+            Ok(doc) => {
+                // Count tables and entries to prevent optimization
+                acc = acc.wrapping_add(doc.tables.len() as u64);
+                acc = acc.wrapping_add(doc.array_tables.len() as u64);
+                acc = acc.wrapping_add(doc.root.len() as u64);
+            }
+            Err(_) => acc = acc.wrapping_add(0),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("toml_parse_manifest", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+fn bench_toml_render() {
+    // Parse once, then repeatedly render
+    let manifest = r#"
+[seed]
+name = "example"
+version = "1.0.0"
+
+[dependencies]
+core = "0.1.0"
+"#;
+
+    let doc = match parse(manifest) {
+        Ok(d) => d,
+        Err(_) => return,
+    };
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for _ in 0..ITERS_PARSE {
+        let rendered = render(&doc);
+        acc = acc.wrapping_add(rendered.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("toml_render_manifest", ns, ITERS_PARSE);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_toml_parse();
+    bench_toml_render();
+}

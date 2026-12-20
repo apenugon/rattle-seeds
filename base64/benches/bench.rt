@@ -1,0 +1,113 @@
+#![targets("x86_64-linux")]
+
+use base64::{decode, encode};
+use std::time::Instant;
+
+const ITERS_64B: u64 = 100000;
+const ITERS_1KB: u64 = 10000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_encode_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        data[0] = (i & 0xff) as u8;
+        let encoded = encode(&data);
+        acc = acc.wrapping_add(encoded.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_encode_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_encode_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        data[0] = (i & 0xff) as u8;
+        let encoded = encode(&data);
+        acc = acc.wrapping_add(encoded.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_encode_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+fn bench_decode_64b() {
+    let mut data = [0u8; 64];
+    for i in 0usize..64usize {
+        data[i] = (i as u8).wrapping_mul(7);
+    }
+    let encoded = encode(&data);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_64B {
+        let decoded = decode(encoded.as_bytes());
+        match decoded {
+            Ok(d) => acc = acc.wrapping_add(d.len() as u64),
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_decode_64b", ns, ITERS_64B);
+}
+
+#[unconfined]
+fn bench_decode_1kb() {
+    let mut data = [0u8; 1024];
+    for i in 0usize..1024usize {
+        data[i] = (i as u8).wrapping_mul(13);
+    }
+    let encoded = encode(&data);
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_1KB {
+        let decoded = decode(encoded.as_bytes());
+        match decoded {
+            Ok(d) => acc = acc.wrapping_add(d.len() as u64),
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("base64_decode_1kb", ns, ITERS_1KB);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_encode_64b();
+    bench_encode_1kb();
+    bench_decode_64b();
+    bench_decode_1kb();
+}

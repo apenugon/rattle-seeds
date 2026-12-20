@@ -1,0 +1,114 @@
+#![targets("x86_64-linux")]
+
+use chacha20poly1305::{chacha20_block, open, seal};
+use std::time::Instant;
+
+const ITERS_ENCRYPT: u64 = 100000;
+const ITERS_DECRYPT: u64 = 100000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_chacha20_block() {
+    let mut key = [0u8; 32];
+    for i in 0..32 {
+        key[i] = (i as u8).wrapping_mul(3);
+    }
+    let mut nonce = [0u8; 12];
+    for i in 0..12 {
+        nonce[i] = (i as u8).wrapping_mul(5);
+    }
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCRYPT {
+        let block = chacha20_block(&key, i as u32, &nonce);
+        acc = acc.wrapping_add(block[0] as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("chacha20_block", ns, ITERS_ENCRYPT);
+}
+
+#[unconfined]
+fn bench_aead_seal_1kb() {
+    let mut key = [0u8; 32];
+    for i in 0..32 {
+        key[i] = (i as u8).wrapping_mul(3);
+    }
+    let mut nonce = [0u8; 12];
+    for i in 0..12 {
+        nonce[i] = (i as u8).wrapping_mul(5);
+    }
+    let mut plaintext = [0u8; 1024];
+    for i in 0..1024 {
+        plaintext[i] = (i as u8).wrapping_mul(7);
+    }
+    let aad = b"header";
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_ENCRYPT {
+        plaintext[0] = (i & 0xff) as u8;
+        let sealed = seal(&key, &nonce, aad.as_slice(), &plaintext);
+        acc = acc.wrapping_add(sealed.len() as u64);
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("chacha20poly1305_seal_1kb", ns, ITERS_ENCRYPT);
+}
+
+#[unconfined]
+fn bench_aead_open_1kb() {
+    let mut key = [0u8; 32];
+    for i in 0..32 {
+        key[i] = (i as u8).wrapping_mul(3);
+    }
+    let mut nonce = [0u8; 12];
+    for i in 0..12 {
+        nonce[i] = (i as u8).wrapping_mul(5);
+    }
+    let mut plaintext = [0u8; 1024];
+    for i in 0..1024 {
+        plaintext[i] = (i as u8).wrapping_mul(7);
+    }
+    let aad = b"header";
+
+    // Seal once to get ciphertext
+    let sealed = seal(&key, &nonce, aad.as_slice(), &plaintext);
+
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS_DECRYPT {
+        match open(&key, &nonce, aad.as_slice(), sealed.as_slice()) {
+            Ok(pt) => acc = acc.wrapping_add(pt.len() as u64),
+            Err(_) => acc = acc.wrapping_add(1),
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("chacha20poly1305_open_1kb", ns, ITERS_DECRYPT);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_chacha20_block();
+    bench_aead_seal_1kb();
+    bench_aead_open_1kb();
+}
