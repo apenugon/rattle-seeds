@@ -1,0 +1,49 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.pbkdf2.crate.given {𝓁} use
+    push_slice-given, take_prefix-given, pbkdf2_block_raw_fn-given, pbkdf2_hmac_sha256-given
+from Rattle.pbkdf2.specs use
+    pbkdf2_block_raw, pbkdf2_derive_blocks_spec, pbkdf2_f_iter_spec
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub push_slice : push_slice-given
+push_slice = record {
+  loop-i = λ now.
+      now.dst.old ++ drop now.i now.args.src.now
+      ≡ now.args.dst.old ++ now.args.src.now;
+  loop-i-measure = λ now. length now.args.src - now.i;
+}
+
+abbrev pub take_prefix : take_prefix-given
+take_prefix = record {
+  loop-i = λ now.
+      (now.i ≤ now.args.n)
+      × (length now.out ≡ now.i)
+      × (now.out ≡ take now.i now.args.src.now);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub pbkdf2_block_raw_fn : pbkdf2_block_raw_fn-given
+pbkdf2_block_raw_fn = record {
+  loop-rem = λ now.
+      pbkdf2_f_iter_spec now.args.password.now now.u now.acc now.rem
+      ≡ pbkdf2_block_raw now.args.password.now now.args.salt.now now.args.iterations now.args.block_index;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub pbkdf2_hmac_sha256 : pbkdf2_hmac_sha256-given
+pbkdf2_hmac_sha256 = record {
+  loop-rem = λ now.
+      (now.b + now.rem ≡ 1 + (now.args.dk_len + 31) / 32)
+      × (1 ≤ now.b)
+      × (length now.full ≡ (now.b - 1) * 32)
+      × (now.full ++ pbkdf2_derive_blocks_spec now.args.password.now now.args.salt.now now.args.iterations now.b now.rem
+         ≡ pbkdf2_derive_blocks_spec now.args.password.now now.args.salt.now now.args.iterations 1 ((now.args.dk_len + 31) / 32));
+  loop-rem-measure = λ now. now.rem;
+}
